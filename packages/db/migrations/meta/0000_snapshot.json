@@ -1,0 +1,208 @@
+{
+  "id": "3c81ff9c-9a6f-4388-a20a-5f9156f9d371",
+  "prevId": "00000000-0000-0000-0000-000000000000",
+  "version": "7",
+  "dialect": "postgresql",
+  "tables": {
+    "coldoutbox.diagnostic_runs": {
+      "name": "diagnostic_runs",
+      "schema": "coldoutbox",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "request_key": {
+          "name": "request_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "hold_ms": {
+          "name": "hold_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "effect_count": {
+          "name": "effect_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "requested_at": {
+          "name": "requested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "completed_at": {
+          "name": "completed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "diagnostic_runs_requested_at_idx": {
+          "name": "diagnostic_runs_requested_at_idx",
+          "columns": [
+            {
+              "expression": "requested_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "diagnostic_runs_request_key_unique": {
+          "name": "diagnostic_runs_request_key_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "request_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "diagnostic_runs_outcome_check": {
+          "name": "diagnostic_runs_outcome_check",
+          "value": "\"coldoutbox\".\"diagnostic_runs\".\"outcome\" in ('succeed', 'fail')"
+        },
+        "diagnostic_runs_status_check": {
+          "name": "diagnostic_runs_status_check",
+          "value": "\"coldoutbox\".\"diagnostic_runs\".\"status\" in ('queued', 'completed')"
+        },
+        "diagnostic_runs_hold_ms_check": {
+          "name": "diagnostic_runs_hold_ms_check",
+          "value": "\"coldoutbox\".\"diagnostic_runs\".\"hold_ms\" between 0 and 30000"
+        },
+        "diagnostic_runs_request_key_check": {
+          "name": "diagnostic_runs_request_key_check",
+          "value": "char_length(\"coldoutbox\".\"diagnostic_runs\".\"request_key\") between 8 and 128"
+        },
+        "diagnostic_runs_completion_check": {
+          "name": "diagnostic_runs_completion_check",
+          "value": "(\"coldoutbox\".\"diagnostic_runs\".\"status\" = 'completed') = (\"coldoutbox\".\"diagnostic_runs\".\"completed_at\" is not null)"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "coldoutbox.service_heartbeats": {
+      "name": "service_heartbeats",
+      "schema": "coldoutbox",
+      "columns": {
+        "instance_id": {
+          "name": "instance_id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "service": {
+          "name": "service",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "version": {
+          "name": "version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "stopped_at": {
+          "name": "stopped_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "service_heartbeats_service_last_seen_idx": {
+          "name": "service_heartbeats_service_last_seen_idx",
+          "columns": [
+            {
+              "expression": "service",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "last_seen_at",
+              "isExpression": false,
+              "asc": false,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "service_heartbeats_service_check": {
+          "name": "service_heartbeats_service_check",
+          "value": "\"coldoutbox\".\"service_heartbeats\".\"service\" in ('worker')"
+        }
+      },
+      "isRLSEnabled": false
+    }
+  },
+  "enums": {},
+  "schemas": {
+    "coldoutbox": "coldoutbox"
+  },
+  "sequences": {},
+  "roles": {},
+  "policies": {},
+  "views": {},
+  "_meta": {
+    "columns": {},
+    "schemas": {},
+    "tables": {}
+  }
+}

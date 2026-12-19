@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+env:
+  CI: 'true'
+  # Tests never call real providers. No secrets are configured for this workflow.
+  APP_ENV: test
+
 jobs:
   docs:
     name: docs
@@ -27,10 +32,160 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm docs:check
 
+  quality:
+    name: quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+      - run: pnpm lint
+      - run: pnpm typecheck
+      - run: pnpm db:check
+
+  unit:
+    name: unit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+        env:
+          JUNIT_OUTPUT: reports/unit/junit.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          # Upload the whole reports/ folder so the archive keeps the unit/ sub-folder.
+          name: report-unit
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+
+  integration:
+    name: integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The same setup path a developer uses: generated .env, isolated Compose
+      # database, owner and runtime roles. Passwords are random for this run.
+      - run: pnpm setup:local
+      - run: pnpm db:migrate
+      - run: pnpm test:integration
+        env:
+          JUNIT_OUTPUT: reports/integration/junit.xml
+      - name: Show database logs on failure
+        if: ${{ failure() }}
+        run: docker compose -f ops/local/compose.yaml --env-file .env logs --tail 200 postgres
+      - name: Stop database
+        if: ${{ always() }}
+        run: docker compose -f ops/local/compose.yaml --env-file .env down --volumes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: report-integration
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+
+  browser:
+    name: browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm setup:local
+      - run: pnpm build
+      - run: pnpm test:e2e
+        env:
+          JUNIT_OUTPUT: reports/browser/junit.xml
+      - name: Stop database
+        if: ${{ always() }}
+        run: docker compose -f ops/local/compose.yaml --env-file .env down --volumes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: report-browser
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+      # Traces and screenshots of synthetic data only, kept briefly for diagnosis.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: browser-traces
+          path: test-results/e2e/
+          if-no-files-found: ignore
+          retention-days: 3
+
+  build-smoke:
+    name: build-smoke
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod
+      - run: pnpm setup:local
+      - run: pnpm build
+      - run: pnpm test:smoke
+        env:
+          JUNIT_OUTPUT: reports/smoke/junit.xml
+      - name: Stop database
+        if: ${{ always() }}
+        run: docker compose -f ops/local/compose.yaml --env-file .env down --volumes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: report-smoke
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+
   gate:
     name: gate
     if: ${{ always() }}
-    needs: [docs]
+    needs: [docs, quality, unit, integration, browser, build-smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -40,8 +195,16 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - name: Require every job to succeed
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Each report artifact holds <suite>/junit.xml. Merging keeps one layout
+          # whether one or many artifacts exist.
+          pattern: report-*
+          merge-multiple: true
+          path: reports
+      - name: Require every job to succeed with real test reports
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          REQUIRED_JOBS: docs
+          REQUIRED_JOBS: docs,quality,unit,integration,browser,build-smoke
+          REQUIRED_REPORTS: unit,integration,browser,smoke
         run: node scripts/ci-gate.ts reports

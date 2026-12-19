@@ -1,0 +1,51 @@
+# Local development database for ColdOutbox.
+# Start through `pnpm setup:local` or `pnpm db:up`, which pass the generated
+# .env file. The project, network, volume and port are dedicated to ColdOutbox
+# so other Compose projects on the machine are not affected.
+name: coldoutbox
+
+services:
+  postgres:
+    # PostgreSQL 18.7, pinned by digest for reproducible local and CI databases.
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Run pnpm setup:local to create .env first}
+      POSTGRES_DB: postgres
+    command:
+      - postgres
+      - -c
+      - max_connections=60
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - log_min_duration_statement=1000
+    ports:
+      # Loopback only. Never publish the database on all interfaces.
+      - '127.0.0.1:${COLDOUTBOX_DB_PORT:-54329}:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql
+    networks:
+      - coldoutbox
+    shm_size: 128mb
+    stop_grace_period: 30s
+    restart: 'no'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d postgres -h 127.0.0.1']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+
+networks:
+  coldoutbox:
+    name: coldoutbox_net
+
+volumes:
+  pgdata:
+    name: coldoutbox_pgdata

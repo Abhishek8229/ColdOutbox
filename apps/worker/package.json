@@ -1,0 +1,22 @@
+{
+  "name": "@coldoutbox/worker",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Background worker: processes queued jobs. No public listener.",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "node --env-file-if-exists=../../.env --conditions=@coldoutbox/source --watch --watch-preserve-output src/main.ts",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@coldoutbox/db": "workspace:*",
+    "@coldoutbox/runtime": "workspace:*",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "typescript": "6.0.3"
+  }
+}

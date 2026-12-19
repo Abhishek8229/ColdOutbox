@@ -1,0 +1,15 @@
+# Owner documents keep their authored formatting.
+AGENTS.md
+PRD.md
+ARCHITECTURE.md
+
+# Generated or external content
+pnpm-lock.yaml
+**/dist/
+**/coverage/
+test-results/
+playwright-report/
+reports/
+.tools/
+.hallmark/
+packages/db/migrations/meta/

@@ -1,0 +1,35 @@
+{
+  "name": "@coldoutbox/db",
+  "version": "0.0.0",
+  "private": true,
+  "description": "PostgreSQL schema, migrations, transactions, queries and the pg-boss job queue.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "@coldoutbox/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "migrations:generate": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@coldoutbox/runtime": "workspace:*",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.23.1",
+    "pg-boss": "12.43.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/pg": "8.23.1",
+    "drizzle-kit": "0.31.11",
+    "typescript": "6.0.3"
+  }
+}
