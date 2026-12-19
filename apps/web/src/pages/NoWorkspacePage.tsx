@@ -2,12 +2,13 @@ import { useMutation } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { createOwnWorkspace } from '../api.ts';
 import { ErrorNotice, useDocumentTitle } from '../components/common.tsx';
+import { SignOutButton } from '../components/SignOutButton.tsx';
 import { useSession, useSignedInSession } from '../session.tsx';
 
 /** Signed in, but a member of no workspace: removed everywhere, or a new account that has not chosen yet. */
 export function NoWorkspacePage() {
   const session = useSignedInSession();
-  const { refresh, signOut } = useSession();
+  const { refresh } = useSession();
   const navigate = useNavigate();
   useDocumentTitle('No workspace');
   const create = useMutation({
@@ -43,17 +44,7 @@ export function NoWorkspacePage() {
             >
               {create.isPending ? 'Creating…' : 'Create my private workspace'}
             </button>
-            <button
-              type="button"
-              className="btn btn--secondary"
-              onClick={() => {
-                void signOut().finally(() => {
-                  void navigate('/', { replace: true });
-                });
-              }}
-            >
-              Sign out
-            </button>
+            <SignOutButton />
           </div>
           {create.isError ? <ErrorNotice error={create.error} onRetry={() => void refresh()} /> : null}
         </section>

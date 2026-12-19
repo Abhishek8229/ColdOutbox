@@ -26,6 +26,30 @@ describe('scrubSecrets', () => {
     expect(value).toMatchObject({ n: 1, nested: { list: [expect.any(String), 3] } });
   });
 
+  it('removes the values of a failed statement and email addresses', () => {
+    const message =
+      'Failed query: insert into "coldoutbox"."users" ("email", "display_name") values ($1, $2)\nparams: ada@example.com,Ada Lovelace';
+    const scrubbed = scrubSecrets(message);
+    expect(scrubbed).not.toContain('ada@example.com');
+    expect(scrubbed).not.toContain('Ada Lovelace');
+    expect(scrubbed).toContain('Failed query: insert into');
+    expect(scrubbed).toContain('params: [REDACTED]');
+    expect(scrubSecrets('Key (email)=(grace.hopper+jobs@example.org) already exists.')).toBe(
+      'Key (email)=([REDACTED-EMAIL]) already exists.',
+    );
+    const error = scrubDeep({
+      message: 'duplicate key',
+      params: ['ada@example.com', 'Ada Lovelace'],
+      cause: { detail: 'Key (display_name)=(Ada Lovelace) already exists.', code: '23505', constraint: 'x' },
+    });
+    expect(JSON.stringify(error)).not.toMatch(/Ada|ada@/);
+    expect(error).toMatchObject({ cause: { code: '23505', constraint: 'x' } });
+    // Package paths in stack traces are not addresses.
+    expect(scrubSecrets('at file:///repo/node_modules/.pnpm/vitest@5.1.2_x/dist/index.js:12')).toContain(
+      'vitest@5.1.2_x',
+    );
+  });
+
   it('leaves ordinary text alone', () => {
     const text = 'worker heartbeat recorded for instance 42 at https://example.com/status';
     expect(scrubSecrets(text)).toBe(text);

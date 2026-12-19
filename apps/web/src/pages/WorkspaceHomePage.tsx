@@ -1,13 +1,16 @@
+import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
+import { getActivity } from '../api.ts';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '@coldoutbox/core';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
-import { formatDate, useDocumentTitle } from '../components/common.tsx';
+import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 
 export function WorkspaceHomePage() {
   const { workspace, session } = useWorkspaceOutlet();
   useDocumentTitle(workspace.name);
   const canManage = workspace.permissions.includes('members.manage');
   const alone = workspace.memberCount === 1;
+  const canSeeActivity = workspace.permissions.includes('activity.view');
 
   return (
     <div className="stack">
@@ -49,6 +52,46 @@ export function WorkspaceHomePage() {
           <p className="tile__meta">Workspace created {formatDate(workspace.createdAt)}.</p>
         </section>
       </div>
+
+      {canSeeActivity ? <RecentActivity workspaceId={workspace.id} /> : null}
     </div>
+  );
+}
+function RecentActivity({ workspaceId }: { workspaceId: string }) {
+  const recent = useQuery({
+    queryKey: ['workspace', workspaceId, 'activity', 'recent'],
+    queryFn: () => getActivity(workspaceId, undefined, 3),
+    refetchInterval: 30_000,
+  });
+  return (
+    <section className="card" aria-labelledby="recent-title">
+      <div className="card__head">
+        <h2 id="recent-title" className="card__title">
+          Recent activity
+        </h2>
+        <Link to={`/w/${workspaceId}/activity`} className="link">
+          See all activity
+        </Link>
+      </div>
+      {recent.isPending ? (
+        <SkeletonRows rows={2} label="Loading recent activity" />
+      ) : recent.isError ? (
+        <ErrorNotice error={recent.error} onRetry={() => void recent.refetch()} />
+      ) : recent.data.entries.length === 0 ? (
+        <p className="tile__text">Nothing has happened here yet.</p>
+      ) : (
+        <ul className="recent">
+          {recent.data.entries.map((entry) => (
+            <li key={entry.id}>
+              <strong>{entry.actionLabel}</strong> by {entry.actor}
+              <span className="tile__meta">
+                {' '}
+                · <time dateTime={entry.occurredAt}>{formatDateTime(entry.occurredAt)}</time>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }

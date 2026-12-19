@@ -126,7 +126,17 @@ export async function revokeInvitation(
 // Invitations (invited person's side, by the link's secret)
 // ---------------------------------------------------------------------------
 
-/** The invitation this secret opens, locked for the rest of the transaction. */
+/** The invitation this secret opens, without a lock. Used to learn its workspace before locking in order. */
+export async function findInvitationByToken(tx: Transaction, tokenHash: string): Promise<InvitationRow | null> {
+  const [row] = await tx.select().from(invitations).where(eq(invitations.tokenHash, tokenHash));
+  return row ?? null;
+}
+
+/**
+ * The invitation this secret opens, locked for the rest of the transaction.
+ * Lock order everywhere is workspace first, then invitation, so accepting
+ * cannot deadlock with withdrawing or re-inviting.
+ */
 export async function lockInvitationByToken(tx: Transaction, tokenHash: string): Promise<InvitationRow | null> {
   const [row] = await tx.select().from(invitations).where(eq(invitations.tokenHash, tokenHash)).for('update');
   return row ?? null;

@@ -67,7 +67,17 @@ Sign-in uses Google Identity Services with your own OAuth **web** client ID. No 
 
 Open <http://localhost:5310/> and choose **Continue with Google**. Keep one sign-in on one host: cookies for `localhost` and `127.0.0.1` are separate. Without a client ID, or with one that does not look like a Google web client ID, the sign-in screen says that sign-in is not set up and nothing else breaks.
 
-Production additionally needs `PUBLIC_ORIGIN` (an `https://` origin). Cookies then use the `__Host-` prefix and `Secure`.
+Production additionally needs `PUBLIC_ORIGIN` (an `https://` origin). Cookies then use the `__Host-` prefix and `Secure`. Behind a reverse proxy, set `TRUST_PROXY` to the proxy's address so rate limits apply per client.
+
+### Checking sign-in and teams by hand
+
+Automated tests never use a real Google account. To check the live flow, use two of your own Google accounts in two separate browser profiles (or one normal and one private window), both on `http://localhost:5310`.
+
+1. **Separate workspaces.** Sign in with account A in profile 1 and account B in profile 2. Each lands in its own private workspace with only itself on the Team page. Copy A's workspace address from the address bar and open it in profile 2: B sees "You no longer have access to this workspace" and nothing of A's.
+2. **Invitation.** In profile 1, open Team, enter B's address, choose a role and select **Create invitation link**. Copy the link. In profile 2, open it, check the workspace, inviter and role, and select **Join**. B now has both workspaces in the Workspace switcher. Opening the same link again says it has already been used.
+3. **Role change.** In profile 1, change B's role on the Team page. In profile 2, reload: the home page shows the new role, and as Viewer or Reviewer the Activity tab disappears.
+4. **Removal.** In profile 1, select **Remove** next to B and confirm. In profile 2, reload: B no longer has access, and the switcher no longer lists A's workspace.
+5. **History.** In profile 1, open Activity. Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
 
 ### Development status page
 

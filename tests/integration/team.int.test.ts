@@ -245,6 +245,29 @@ describe('invitations by private link', () => {
     expect(members.rows[0]?.n).toBe(2);
   });
 
+  it('handles accept, withdraw and re-invite of one invitation at the same moment without a deadlock', async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const owner = await person(`race${String(round)}`);
+      const guest = await person(`racer${String(round)}`);
+      const { invitation, secret } = await invite(owner, guest.who.email);
+      const [accept, withdraw, reinvite] = await Promise.all([
+        guest.browser.request('POST', '/api/v1/invitations/accept', { payload: { secret } }),
+        owner.browser.request('DELETE', `/api/v1/workspaces/${ws(owner)}/invitations/${invitation.id}`),
+        owner.browser.request('POST', `/api/v1/workspaces/${ws(owner)}/invitations`, {
+          payload: { email: guest.who.email, role: 'viewer' },
+        }),
+      ]);
+      // Never a server error: each request either wins or is refused with a reason.
+      for (const res of [accept, withdraw, reinvite]) expect(res.statusCode, res.body).toBeLessThan(500);
+      const joined = accept.statusCode === 200;
+      const members = await admin<{ n: number }>(
+        'select count(*)::int as n from coldoutbox.memberships where workspace_id = $1',
+        [ws(owner)],
+      );
+      expect(members.rows[0]?.n).toBe(joined ? 2 : 1);
+    }
+  });
+
   it('refuses to invite an existing member or a malformed address', async () => {
     const owner = await person('omar');
     const member = await person('mia');
@@ -441,7 +464,7 @@ describe('roles and permissions', () => {
 });
 
 describe('database backstop', () => {
-  it('refuses at commit to leave a workspace without an owner, whatever the code path', async () => {
+  it('refuses at commit to leave a workspace without an owner, even when the API check is skipped', async () => {
     const owner = await person('solo');
     const pg = await import('pg');
     const client = new pg.default.Client({ connectionString: database.url });
@@ -461,6 +484,65 @@ describe('database backstop', () => {
       ws(owner),
     ]);
     expect(roles.rows).toEqual([{ role: 'owner' }]);
+  });
+
+  it('refuses an owner change whose transaction dropped the workspace context before commit', async () => {
+    const a = await person('ctxa');
+    const b = await person('ctxb');
+    await join(a, b);
+    await a.browser.request('PATCH', `/api/v1/workspaces/${ws(a)}/members/${b.signed.userId}`, {
+      payload: { role: 'owner' },
+    });
+    const pg = await import('pg');
+    const client = new pg.default.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      await client.query('begin');
+      await client.query(
+        `select set_config('coldoutbox.user_id', $1, true), set_config('coldoutbox.workspace_id', $2, true)`,
+        [a.signed.userId, ws(a)],
+      );
+      // Demote both owners, then clear the context so the guard could no longer count owners.
+      await client.query(`update coldoutbox.memberships set role = 'viewer' where workspace_id = $1`, [ws(a)]);
+      await client.query(`select set_config('coldoutbox.workspace_id', '', true)`);
+      await expect(client.query('commit')).rejects.toThrow(/without its workspace context/);
+    } finally {
+      await client.end();
+    }
+    const owners = await admin<{ n: number }>(
+      `select count(*)::int as n from coldoutbox.memberships where workspace_id = $1 and role = 'owner'`,
+      [ws(a)],
+    );
+    expect(owners.rows[0]?.n).toBe(2);
+  });
+
+  it('rolls an activity entry back with the change it describes', async () => {
+    const owner = await person('rollback');
+    const pg = await import('pg');
+    const client = new pg.default.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      await client.query('begin');
+      await client.query(
+        `select set_config('coldoutbox.user_id', $1, true), set_config('coldoutbox.workspace_id', $2, true)`,
+        [owner.signed.userId, ws(owner)],
+      );
+      // The same pair of writes a role change makes: the entry, then the change. The change fails at commit.
+      await client.query(
+        `insert into coldoutbox.activity_events
+           (workspace_id, actor_user_id, actor_name, action, reason, subject_type, subject_id, subject_label, correlation_id)
+         values ($1, $2, 'Rollback Example', 'member.role_changed', 'Changed by test.', 'member', $2, 'Rollback Example', 'rollback-test')`,
+        [ws(owner), owner.signed.userId],
+      );
+      await client.query(`update coldoutbox.memberships set role = 'viewer' where workspace_id = $1`, [ws(owner)]);
+      await expect(client.query('commit')).rejects.toThrow(/at least one owner/);
+    } finally {
+      await client.end();
+    }
+    const entries = await admin<{ n: number }>(
+      `select count(*)::int as n from coldoutbox.activity_events where correlation_id = 'rollback-test'`,
+    );
+    expect(entries.rows[0]?.n).toBe(0);
   });
 
   it('keeps activity entries append-only for the runtime role', async () => {

@@ -31,6 +31,8 @@ const admin = <T extends Record<string, unknown>>(text: string, values: unknown[
   adminQuery<T>(cluster.adminUrl, database.name, text, values);
 
 const code = (res: { json: () => unknown }) => errorBody.parse(res.json()).error.code;
+const loginCookies = (browser: TestBrowser) =>
+  [...browser.cookies.keys()].filter((name) => name.startsWith('co_login_'));
 
 beforeAll(async () => {
   database = await createTestDatabase(cluster);
@@ -90,7 +92,7 @@ describe('first sign-in and returning users', () => {
     const who = syntheticIdentity('ada');
     const browser = new TestBrowser(h.app);
     const nonce = await browser.startAttempt();
-    expect(browser.cookies.has('co_login')).toBe(true);
+    expect(loginCookies(browser)).toHaveLength(1);
 
     const res = await browser.postCredential(mintIdToken(h.keys, who, { nonce }));
     expect(res.statusCode).toBe(200);
@@ -100,7 +102,7 @@ describe('first sign-in and returning users', () => {
     expect(body.provisioned).toBe(true);
 
     // The sign-in cookie is spent and the session cookie is host-only, HttpOnly and SameSite=Strict.
-    expect(browser.cookies.has('co_login')).toBe(false);
+    expect(loginCookies(browser)).toHaveLength(0);
     const setCookie = ([] as string[]).concat(res.headers['set-cookie'] ?? []);
     const sessionCookie = setCookie.find((c) => c.startsWith('co_session='));
     expect(sessionCookie).toMatch(/HttpOnly/);
@@ -251,6 +253,22 @@ describe('rejected sign-ins', () => {
     expect(code(await bare.postCredential(attackerToken))).toBe('login_expired');
   });
 
+  it('lets two sign-in tabs in one browser each finish, in either order, once', async () => {
+    const who = syntheticIdentity('tabs');
+    const browser = new TestBrowser(h.app);
+    const first = await browser.startAttempt();
+    const second = await browser.startAttempt();
+    expect(loginCookies(browser)).toHaveLength(2);
+    // The tab that prepared first is used last, and the other way round.
+    expect((await browser.postCredential(mintIdToken(h.keys, who, { nonce: second }))).statusCode).toBe(200);
+    expect(loginCookies(browser)).toHaveLength(1);
+    expect((await browser.postCredential(mintIdToken(h.keys, who, { nonce: first }))).statusCode).toBe(200);
+    expect(loginCookies(browser)).toHaveLength(0);
+    // Each attempt worked once.
+    await browser.startAttempt();
+    expect(code(await browser.postCredential(mintIdToken(h.keys, who, { nonce: first })))).toBe('login_rejected');
+  });
+
   it('refuses an attempt that expired', async () => {
     const browser = new TestBrowser(h.app);
     const nonce = await browser.startAttempt();
@@ -369,6 +387,66 @@ describe('sessions', () => {
     expect(row.rows[0]?.revoked_reason).toBe('expired');
   });
 
+  it('keeps the cookie when a request still carried a session that was just renewed', async () => {
+    const browser = new TestBrowser(h.app);
+    await browser.signIn(h.keys, syntheticIdentity('renewed'));
+    const old = browser.cookies.get('co_session') ?? '';
+    await browser.signIn(h.keys, syntheticIdentity('renewed2'));
+    const late = await h.app.inject({
+      method: 'GET',
+      url: `/api/v1/workspaces/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}`,
+      headers: { host: '127.0.0.1:4310', cookie: `co_session=${old}` },
+    });
+    expect([late.statusCode, code(late)]).toEqual([401, 'session_replaced']);
+    // No Set-Cookie: clearing here would delete the browser's new session cookie.
+    expect(late.headers['set-cookie']).toBeUndefined();
+    const status = await h.app.inject({
+      method: 'GET',
+      url: '/api/v1/session',
+      headers: { host: '127.0.0.1:4310', cookie: `co_session=${old}` },
+    });
+    expect(sessionStatus.parse(status.json()).signedOutReason).toBe('session_replaced');
+    expect(status.headers['set-cookie']).toBeUndefined();
+  });
+
+  it('never rate-limits health checks', async () => {
+    const limited = await apiHarness(database.url, { keys: h.keys, env: { API_RATE_LIMIT_PER_MINUTE: '2' } });
+    try {
+      const browser = new TestBrowser(limited.app);
+      const health = [];
+      for (let i = 0; i < 5; i += 1) health.push((await browser.request('GET', '/api/v1/health/live')).statusCode);
+      expect(health).toEqual([200, 200, 200, 200, 200]);
+      const api = [];
+      for (let i = 0; i < 3; i += 1) api.push((await browser.request('GET', '/api/v1/auth/config')).statusCode);
+      expect(api).toEqual([200, 200, 429]);
+    } finally {
+      await limited.close();
+    }
+  });
+
+  it('limits each client separately behind a trusted proxy, and ignores forwarded addresses otherwise', async () => {
+    for (const trusted of [true, false]) {
+      const limited = await apiHarness(database.url, {
+        keys: h.keys,
+        env: { AUTH_RATE_LIMIT_PER_MINUTE: '1', ...(trusted ? { TRUST_PROXY: '127.0.0.1' } : {}) },
+      });
+      try {
+        const from = (address: string) =>
+          new TestBrowser(limited.app).request('POST', '/api/v1/auth/google/attempts', {
+            headers: { 'x-forwarded-for': address },
+          });
+        const codes = [(await from('203.0.113.1')).statusCode, (await from('203.0.113.2')).statusCode];
+        // Trusted: two clients, one attempt each. Untrusted: one shared address, so the second is limited.
+        expect(codes, String(trusted)).toEqual(trusted ? [201, 201] : [201, 429]);
+      } finally {
+        await limited.close();
+      }
+    }
+    expect(() => loadApiConfig({ APP_ENV: 'test', DATABASE_URL: database.url, TRUST_PROXY: 'not an address' })).toThrow(
+      /TRUST_PROXY/,
+    );
+  });
+
   it('rate-limits sign-in requests per address', async () => {
     const limited = await apiHarness(database.url, { keys: h.keys, env: { AUTH_RATE_LIMIT_PER_MINUTE: '3' } });
     try {
@@ -419,7 +497,7 @@ describe('production', () => {
     ).rejects.toThrow(/production/);
   });
 
-  it('rejects a token from the test issuer, and uses __Host- Secure cookies bound to PUBLIC_ORIGIN', async () => {
+  it('rejects a token signed by keys Google did not publish, and uses __Host- Secure cookies bound to PUBLIC_ORIGIN', async () => {
     const config = loadApiConfig(production);
     // Google's verifier with a stand-in for Google's key endpoint: keys that are not the test issuer's.
     const googleLike = createGoogleIdTokenVerifier({
@@ -449,7 +527,7 @@ describe('production', () => {
       const attempt = await browser.request('POST', '/api/v1/auth/google/attempts');
       expect(attempt.statusCode).toBe(201);
       const loginCookie = ([] as string[]).concat(attempt.headers['set-cookie'] ?? []).join('\n');
-      expect(loginCookie).toMatch(/^__Host-co_login=.*Secure/m);
+      expect(loginCookie).toMatch(/^__Host-co_login_[0-9a-f]{12}=.*Secure/m);
       const { nonce } = attempt.json<{ nonce: string }>();
       const res = await browser.postCredential(mintIdToken(h.keys, syntheticIdentity('prod'), { nonce }));
       expect(res.statusCode).toBe(401);
@@ -464,6 +542,50 @@ describe('production', () => {
 });
 
 describe('privacy of logs', () => {
+  it('keeps the values of a failed database statement out of error logs', async () => {
+    const lines: string[] = [];
+    const logger = createLogger({
+      service: 'test',
+      level: 'info',
+      version: 'test',
+      destination: new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          lines.push(chunk.toString('utf8'));
+          callback();
+        },
+      }),
+    });
+    const config = loadApiConfig({ APP_ENV: 'test', LOG_LEVEL: 'info', DATABASE_URL: database.url });
+    // The shape of a Drizzle query error: every parameter is in the message and in `params`.
+    const failure = Object.assign(
+      new Error(
+        'Failed query: select * from coldoutbox.users where email = $1\nparams: leaked.person@example.com,Leaked Name',
+      ),
+      {
+        params: ['leaked.person@example.com', 'Leaked Name'],
+        cause: Object.assign(new Error('boom'), {
+          detail: 'Key (email)=(leaked.person@example.com) exists.',
+          code: '23505',
+        }),
+      },
+    );
+    const failingDb = { execute: () => Promise.reject(failure) } as unknown as typeof h.db;
+    const app = await buildApp({ config, logger, pool: h.pool, db: failingDb, boss: h.boss, webDist: null });
+    try {
+      const res = await app.inject({
+        method: 'GET',
+        url: `/api/v1/diagnostics/runs/${'0'.repeat(8)}-0000-4000-8000-${'0'.repeat(12)}`,
+      });
+      expect(res.statusCode).toBe(500);
+      const logs = lines.join('');
+      expect(logs).toContain('request failed');
+      expect(logs).not.toContain('leaked.person@example.com');
+      expect(logs).not.toContain('Leaked Name');
+    } finally {
+      await app.close();
+    }
+  });
+
   it('never logs credentials, nonces, cookies or email addresses', async () => {
     const who = syntheticIdentity('private');
     const browser = new TestBrowser(h.app);

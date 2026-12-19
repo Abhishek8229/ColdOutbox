@@ -35,13 +35,32 @@ export const LOGIN_ATTEMPT_SECONDS = 600;
 
 export interface CookieNames {
   session: string;
-  login: string;
+  /** One sign-in attempt cookie per open sign-in tab: prefix plus a random suffix. */
+  loginPrefix: string;
 }
 
 export function cookieNames(config: Pick<ApiConfig, 'APP_ENV'>): CookieNames {
   return config.APP_ENV === 'production'
-    ? { session: '__Host-co_session', login: '__Host-co_login' }
-    : { session: 'co_session', login: 'co_login' };
+    ? { session: '__Host-co_session', loginPrefix: '__Host-co_login_' }
+    : { session: 'co_session', loginPrefix: 'co_login_' };
+}
+
+const LOGIN_SUFFIX = /^[0-9a-f]{12}$/;
+/** At most this many attempt cookies are considered, so a flood of cookies cannot cause many lookups. */
+export const MAX_LOGIN_COOKIES = 8;
+
+export const newLoginCookieName = (names: CookieNames): string =>
+  `${names.loginPrefix}${randomBytes(6).toString('hex')}`;
+
+/** The attempt cookies this browser holds, by cookie name. */
+export function readLoginCookies(request: FastifyRequest, names: CookieNames): { name: string; secret: string }[] {
+  const found: { name: string; secret: string }[] = [];
+  for (const [name, value] of Object.entries(request.cookies)) {
+    if (!name.startsWith(names.loginPrefix) || !LOGIN_SUFFIX.test(name.slice(names.loginPrefix.length))) continue;
+    if (isSecretShape(value)) found.push({ name, secret: value });
+    if (found.length >= MAX_LOGIN_COOKIES) break;
+  }
+  return found;
 }
 
 export function cookieOptions(config: Pick<ApiConfig, 'APP_ENV'>, maxAgeSeconds: number): CookieSerializeOptions {

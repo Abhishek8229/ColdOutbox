@@ -46,6 +46,7 @@ import {
   insertMembership,
   listInvitations,
   loadSession,
+  findInvitationByToken,
   lockInvitationByToken,
   lockWorkspace,
   markInvitationAccepted,
@@ -308,10 +309,16 @@ export function registerTeamRoutes(app: ApiApp, deps: TeamRouteDeps): void {
   // Invitations, invited person's side. The secret travels in the body only.
   // -------------------------------------------------------------------------
 
-  /** Open the invitation by its secret, with the caller's account facts. */
+  /**
+   * Open the invitation by its secret, with the caller's account facts. With
+   * `lock`, the workspace is locked before the invitation (the same order as
+   * withdrawing and re-inviting) and the workspace context is set: the secret
+   * is what entitles a non-member to join this one workspace.
+   */
   async function withInvitation<T>(
     auth: AuthState,
     secret: string,
+    options: { lock: boolean },
     fn: (
       tx: Transaction,
       invitation: InvitationRow,
@@ -321,9 +328,18 @@ export function registerTeamRoutes(app: ApiApp, deps: TeamRouteDeps): void {
     ) => Promise<T>,
   ): Promise<T> {
     const userId = auth.session.userId;
-    return withDbContext(db, { userId, invitationTokenHash: sha256Hex(secret) }, async (tx) => {
-      const invitation = await lockInvitationByToken(tx, sha256Hex(secret));
-      if (!invitation) throw invitationNotFound();
+    const tokenHash = sha256Hex(secret);
+    return withDbContext(db, { userId, invitationTokenHash: tokenHash }, async (tx) => {
+      const found = await findInvitationByToken(tx, tokenHash);
+      if (!found) throw invitationNotFound();
+      let invitation = found;
+      if (options.lock) {
+        await setDbContext(tx, { workspaceId: found.workspaceId });
+        if (!(await lockWorkspace(tx, found.workspaceId))) throw invitationNotFound();
+        const locked = await lockInvitationByToken(tx, tokenHash);
+        if (!locked) throw invitationNotFound();
+        invitation = locked;
+      }
       const account = await getAccount(tx, userId);
       if (!account) throw signedOut();
       const isMember = (await findMembership(tx, invitation.workspaceId, userId)) !== null;
@@ -342,7 +358,7 @@ export function registerTeamRoutes(app: ApiApp, deps: TeamRouteDeps): void {
     },
     async (request): Promise<InvitationPreview> => {
       const { secret } = invitationSecretRequest.parse(request.body);
-      return withInvitation(authOf(request), secret, (_tx, invitation, account, isMember, now) =>
+      return withInvitation(authOf(request), secret, { lock: false }, (_tx, invitation, account, isMember, now) =>
         Promise.resolve({
           workspaceName: invitation.workspaceName,
           invitedBy: invitation.inviterName,
@@ -370,11 +386,10 @@ export function registerTeamRoutes(app: ApiApp, deps: TeamRouteDeps): void {
       const { workspaceId, token } = await withInvitation(
         auth,
         secret,
+        { lock: true },
         async (tx, invitation, account, isMember, now) => {
           const decision = decideInvitationResponse(invitation, { email: account.email, isMember }, now);
           if (!decision.allowed) throw invitationError(decision.reason);
-          await setDbContext(tx, { workspaceId: invitation.workspaceId });
-          if (!(await lockWorkspace(tx, invitation.workspaceId))) throw invitationNotFound();
           await insertMembership(tx, {
             workspaceId: invitation.workspaceId,
             userId: auth.session.userId,
@@ -416,24 +431,28 @@ export function registerTeamRoutes(app: ApiApp, deps: TeamRouteDeps): void {
     async (request) => {
       const auth = authOf(request);
       const { secret } = invitationSecretRequest.parse(request.body);
-      const provisioned = await withInvitation(auth, secret, async (tx, invitation, account, isMember, now) => {
-        const decision = decideInvitationResponse(invitation, { email: account.email, isMember }, now);
-        if (!decision.allowed) throw invitationError(decision.reason);
-        await setDbContext(tx, { workspaceId: invitation.workspaceId });
-        await markInvitationDeclined(tx, invitation.id);
-        await recordActivity(tx, {
-          workspaceId: invitation.workspaceId,
-          actorUserId: auth.session.userId,
-          actorName: account.displayName,
-          action: 'invitation.declined',
-          reason: activityReason.declined(),
-          subjectType: 'invitation',
-          subjectId: invitation.id,
-          subjectLabel: `Invitation (${invitation.role})`,
-          correlationId: request.id,
-        });
-        return account.provisioned;
-      });
+      const provisioned = await withInvitation(
+        auth,
+        secret,
+        { lock: true },
+        async (tx, invitation, account, isMember, now) => {
+          const decision = decideInvitationResponse(invitation, { email: account.email, isMember }, now);
+          if (!decision.allowed) throw invitationError(decision.reason);
+          await markInvitationDeclined(tx, invitation.id);
+          await recordActivity(tx, {
+            workspaceId: invitation.workspaceId,
+            actorUserId: auth.session.userId,
+            actorName: account.displayName,
+            action: 'invitation.declined',
+            reason: activityReason.declined(),
+            subjectType: 'invitation',
+            subjectId: invitation.id,
+            subjectLabel: `Invitation (${invitation.role})`,
+            correlationId: request.id,
+          });
+          return account.provisioned;
+        },
+      );
       // A new account that declined still gets its own private workspace.
       if (provisioned) return { workspaceId: null };
       const result = await ensureOwnWorkspace(

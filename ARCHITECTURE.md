@@ -164,7 +164,7 @@ Match these headings case-insensitively after trimming whitespace. Allow a user 
 
 ## Provider connections
 
-**What to establish first.** Test provider capabilities in a development project with synthetic data or specifically authorized accounts. Separate development and production registrations. Every self-host supplies its own registered client IDs, secrets and redirect addresses. Never ship the public operator’s credentials. Record access eligibility, data flows, privacy disclosures, revocation and costs.
+**What to establish first.** The S01 research record, with permissions, policies, verification, costs, revocation and open risks for Google sign-in, Gmail and Microsoft mail, is [docs/provider-feasibility.md](docs/provider-feasibility.md). Recheck it before S03. Test provider capabilities in a development project with synthetic data or specifically authorized accounts. Separate development and production registrations. Every self-host supplies its own registered client IDs, secrets and redirect addresses. Never ship the public operator’s credentials. Record access eligibility, data flows, privacy disclosures, revocation and costs.
 
 | Provider | Permission and synchronization | Required recovery |
 |---|---|---|

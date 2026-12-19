@@ -1,6 +1,7 @@
 import type { z } from 'zod';
 import {
   API_PREFIX,
+  activityPage,
   authConfig,
   createdInvitation,
   createdWorkspace,
@@ -52,6 +53,15 @@ export function setCsrfToken(token: string | null): void {
   csrfToken = token;
 }
 
+/**
+ * Fetches a fresh CSRF token after another tab rotated the shared session
+ * cookie. Registered by the session provider.
+ */
+let csrfRefresher: (() => Promise<void>) | null = null;
+export function setCsrfRefresher(refresher: (() => Promise<void>) | null): void {
+  csrfRefresher = refresher;
+}
+
 type Listener = (error: ApiError) => void;
 const signedOutListeners = new Set<Listener>();
 /** Called whenever any request learns the session ended, so every screen can react at once. */
@@ -88,8 +98,36 @@ async function failure(response: Response, path: string): Promise<ApiError> {
   return error;
 }
 
-async function request<S extends z.ZodType>(path: string, schema: S, init?: RequestInit): Promise<z.output<S>> {
+/** Peek at the error code without consuming the response body. */
+async function errorCode(response: Response): Promise<string | null> {
+  const body: unknown = await response
+    .clone()
+    .json()
+    .catch(() => null);
+  const parsed = errorBody.safeParse(body);
+  return parsed.success ? parsed.data.error.code : null;
+}
+
+/**
+ * Send once more in the two cases where the first answer is about timing, not
+ * permission: the session was renewed while the request was in flight (the
+ * browser now holds the new cookie), or another tab renewed it and this tab's
+ * CSRF token is out of date.
+ */
+async function sendWithRecovery(path: string, init?: RequestInit): Promise<Response> {
   const response = await send(path, init);
+  if (response.ok || (response.status !== 401 && response.status !== 403)) return response;
+  const code = await errorCode(response);
+  if (code === 'session_replaced') return send(path, init);
+  if (code === 'csrf_failed' && csrfRefresher) {
+    await csrfRefresher();
+    return send(path, init);
+  }
+  return response;
+}
+
+async function request<S extends z.ZodType>(path: string, schema: S, init?: RequestInit): Promise<z.output<S>> {
+  const response = await sendWithRecovery(path, init);
   if (!response.ok) throw await failure(response, path);
   const body: unknown = await response.json().catch(() => null);
   const parsed = schema.safeParse(body);
@@ -103,7 +141,7 @@ async function request<S extends z.ZodType>(path: string, schema: S, init?: Requ
 }
 
 async function requestNoContent(path: string, init: RequestInit): Promise<void> {
-  const response = await send(path, init);
+  const response = await sendWithRecovery(path, init);
   if (!response.ok) throw await failure(response, path);
 }
 
@@ -153,3 +191,9 @@ export const acceptInvitation = (secret: string) =>
   request('/invitations/accept', invitationAccepted, { method: 'POST', body: json({ secret }) });
 export const declineInvitation = (secret: string) =>
   request('/invitations/decline', invitationDeclined, { method: 'POST', body: json({ secret }) });
+// Activity history
+export const getActivity = (workspaceId: string, before?: number, limit = 50) =>
+  request(
+    `/workspaces/${workspaceId}/activity?limit=${String(limit)}${before === undefined ? '' : `&before=${String(before)}`}`,
+    activityPage,
+  );

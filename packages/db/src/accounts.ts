@@ -40,30 +40,49 @@ export async function createLoginAttempt(
 }
 
 export type ConsumeAttemptResult =
-  { ok: true; nonceHash: string } | { ok: false; reason: 'missing' | 'expired' | 'used' };
+  { ok: true; bindingHash: string } | { ok: false; reason: 'missing' | 'expired' | 'used' | 'mismatch' };
 
-/** Use an attempt exactly once. A second call, or a call after expiry, fails. */
-export async function consumeLoginAttempt(db: Database, bindingHash: string): Promise<ConsumeAttemptResult> {
-  return withDbContext(db, { loginBindingHash: bindingHash }, async (tx) => {
-    const [used] = await tx
-      .update(loginAttempts)
-      .set({ consumedAt: sql`now()` })
-      .where(
-        and(
-          eq(loginAttempts.bindingHash, bindingHash),
-          isNull(loginAttempts.consumedAt),
-          gt(loginAttempts.expiresAt, sql`now()`),
-        ),
-      )
-      .returning({ nonceHash: loginAttempts.nonceHash });
-    if (used) return { ok: true, nonceHash: used.nonceHash };
-    const [existing] = await tx
-      .select({ consumedAt: loginAttempts.consumedAt })
-      .from(loginAttempts)
-      .where(eq(loginAttempts.bindingHash, bindingHash));
-    if (!existing) return { ok: false, reason: 'missing' };
-    return { ok: false, reason: existing.consumedAt ? 'used' : 'expired' };
-  });
+/**
+ * Spend the attempt that belongs to this browser AND carries this nonce,
+ * exactly once, before it expires. Each candidate binding (one cookie per open
+ * sign-in tab) is tried in its own narrow context. A second call, a call after
+ * expiry or a nonce from another browser fails.
+ */
+export async function consumeLoginAttempt(
+  db: Database,
+  bindingHashes: readonly string[],
+  nonceHash: string,
+): Promise<ConsumeAttemptResult> {
+  let reason: 'missing' | 'expired' | 'used' | 'mismatch' = 'missing';
+  for (const bindingHash of bindingHashes) {
+    const outcome = await withDbContext(db, { loginBindingHash: bindingHash }, async (tx) => {
+      const [used] = await tx
+        .update(loginAttempts)
+        .set({ consumedAt: sql`now()` })
+        .where(
+          and(
+            eq(loginAttempts.bindingHash, bindingHash),
+            eq(loginAttempts.nonceHash, nonceHash),
+            isNull(loginAttempts.consumedAt),
+            gt(loginAttempts.expiresAt, sql`now()`),
+          ),
+        )
+        .returning({ id: loginAttempts.id });
+      if (used) return 'ok' as const;
+      const [existing] = await tx
+        .select({ consumedAt: loginAttempts.consumedAt, nonceHash: loginAttempts.nonceHash })
+        .from(loginAttempts)
+        .where(eq(loginAttempts.bindingHash, bindingHash));
+      if (!existing) return 'missing' as const;
+      if (existing.nonceHash !== nonceHash) return 'mismatch' as const;
+      return existing.consumedAt ? ('used' as const) : ('expired' as const);
+    });
+    if (outcome === 'ok') return { ok: true, bindingHash };
+    // A matching attempt that was used or expired explains more than a mismatch.
+    if (outcome === 'used' || outcome === 'expired') reason = outcome;
+    else if (outcome === 'mismatch' && reason === 'missing') reason = 'mismatch';
+  }
+  return { ok: false, reason };
 }
 
 // ---------------------------------------------------------------------------
@@ -232,7 +251,12 @@ export interface ActiveSession {
   absoluteExpiresAt: Date;
 }
 
-export type LoadSessionResult = { status: 'active'; session: ActiveSession } | { status: 'expired' | 'missing' };
+/**
+ * `replaced`: the session was rotated or replaced by a newer one in the same browser. A request that
+ * still carried the old cookie must not clear the cookie, because the browser may already hold the new one.
+ */
+export type LoadSessionResult =
+  { status: 'active'; session: ActiveSession } | { status: 'expired' | 'missing' | 'replaced' };
 
 /**
  * Look a session up by its token hash. Expired sessions are revoked on sight.
@@ -254,12 +278,16 @@ export async function loadSession(
         idleExpiresAt: sessions.idleExpiresAt,
         absoluteExpiresAt: sessions.absoluteExpiresAt,
         revokedAt: sessions.revokedAt,
+        revokedReason: sessions.revokedReason,
         expired: sql<boolean>`(${sessions.idleExpiresAt} <= now() or ${sessions.absoluteExpiresAt} <= now())`,
         touch: sql<boolean>`(${sessions.lastSeenAt} < now() - make_interval(secs => ${options.touchAfterSeconds}))`,
       })
       .from(sessions)
       .where(eq(sessions.tokenHash, tokenHash));
-    if (!row || row.revokedAt !== null) return { status: 'missing' };
+    if (!row) return { status: 'missing' };
+    if (row.revokedAt !== null) {
+      return { status: row.revokedReason === 'rotated' || row.revokedReason === 'replaced' ? 'replaced' : 'missing' };
+    }
     if (row.expired) {
       await tx
         .update(sessions)

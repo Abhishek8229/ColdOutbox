@@ -120,6 +120,10 @@ test.describe('sessions across tabs and people', () => {
 
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
     await expect(page.getByText("Tabs' workspace")).toHaveCount(0);
+
+    // Both tabs now show sign-in, each with its own attempt. Signing in from the tab that prepared first still works.
+    await page.getByRole('button', { name: 'Continue with Google' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: "Tabs' workspace" })).toBeVisible();
     await second.close();
   });
 
@@ -138,6 +142,7 @@ test.describe('sessions across tabs and people', () => {
       await expect(
         other.page.getByRole('heading', { level: 1, name: 'You no longer have access to this workspace.' }),
       ).toBeVisible();
+      await expectAccessible(other.page);
       await expect(other.page.getByText("Ann's workspace")).toHaveCount(0);
     } finally {
       await other.context.close();
@@ -168,5 +173,60 @@ test.describe('keyboard', () => {
     expect(stops.slice(0, 2)).toEqual(['Skip to content', 'coldoutbox']);
     expect(stops).toContain('Home');
     expect(stops).toContain('Team');
+  });
+});
+test.describe('a sign-out that does not reach the server', () => {
+  test.use({ expectedFailures: { urls: [/\/api\/v1\/session\/logout$/] } });
+
+  test('says so and keeps the person signed in, then signs out on retry', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('offline'));
+    await expect(page.getByRole('heading', { level: 1, name: "Offline's workspace" })).toBeVisible();
+    let down = true;
+    await page.route('**/api/v1/session/logout', (route) => (down ? route.abort('failed') : route.fallback()));
+    await page.locator('summary', { hasText: 'Account and sign out' }).click();
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByRole('alert')).toContainText('Sign-out did not finish');
+    await expect(page.getByRole('heading', { level: 1, name: "Offline's workspace" })).toBeVisible();
+
+    down = false;
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByText('You signed out.')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
+  });
+});
+
+test.describe('no workspace yet', () => {
+  test('a new account from an invitation can create its own workspace instead', async ({
+    page,
+    google,
+    browser,
+    baseURL,
+    problems,
+  }) => {
+    const newcomer = syntheticIdentity('newcomer');
+    await signInAs(page, google, syntheticIdentity('host'));
+    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await page.getByLabel('Google account email').fill(newcomer.email);
+    await page.getByRole('button', { name: 'Create invitation link' }).click();
+    const link = await page.getByLabel('Invitation link').inputValue();
+
+    const other = await openProfile(browser, baseURL ?? '', problems);
+    try {
+      other.google.as(newcomer);
+      await other.page.goto(link);
+      await other.page.getByRole('button', { name: 'Continue with Google' }).click();
+      await expect(other.page.getByRole('button', { name: "Join Host's workspace" })).toBeVisible();
+      // Leaving the choice for later: the start page offers a private workspace, nothing is created yet.
+      await other.page.goto('/');
+      await expect(
+        other.page.getByRole('heading', { level: 1, name: 'You are not in any workspace yet.' }),
+      ).toBeVisible();
+      await expectAccessible(other.page);
+      await expectNoHorizontalScroll(other.page);
+      await other.page.getByRole('button', { name: 'Create my private workspace' }).click();
+      await expect(other.page.getByRole('heading', { level: 1, name: "Newcomer's workspace" })).toBeVisible();
+    } finally {
+      await other.context.close();
+    }
   });
 });

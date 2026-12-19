@@ -33,8 +33,15 @@ export const apiEnvShape = {
   INVITATION_TTL_HOURS: positiveInt(168, 720),
   /** Per address, per minute, for sign-in requests. */
   AUTH_RATE_LIMIT_PER_MINUTE: positiveInt(20, 10_000),
-  /** Per signed-in user (or address), per minute, for other API requests. */
+  /** Per client address, per minute, for other API requests. */
   API_RATE_LIMIT_PER_MINUTE: positiveInt(300, 100_000),
+  /**
+   * Addresses or CIDR ranges of the reverse proxies in front of the API,
+   * comma-separated, for example 127.0.0.1 or 10.0.0.0/8. Only then is the
+   * client address taken from X-Forwarded-For, so rate limits apply per client
+   * instead of to everyone behind the proxy. Unset: no proxy is trusted.
+   */
+  TRUST_PROXY: z.string().trim().optional(),
   /**
    * Automated tests only: JSON object of key ID to PEM public key used instead
    * of Google's published keys. Refused unless APP_ENV is test.
@@ -71,6 +78,16 @@ export function testIdentityKeys(config: Pick<ApiConfig, 'AUTH_TEST_IDP_KEYS'>):
   return config.AUTH_TEST_IDP_KEYS ? parseTestKeys(config.AUTH_TEST_IDP_KEYS) : null;
 }
 
+const PROXY_ENTRY = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
+
+/** The trusted proxy list, or false when none is configured. */
+export function trustedProxies(config: Pick<ApiConfig, 'TRUST_PROXY'>): string[] | false {
+  if (!config.TRUST_PROXY) return false;
+  return config.TRUST_PROXY.split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
 function isOrigin(value: string): boolean {
   try {
     const url = new URL(value);
@@ -91,6 +108,13 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
           problems.push('AUTH_TEST_IDP_KEYS: test sign-in keys are refused outside APP_ENV=test');
         else if (parseTestKeys(c.AUTH_TEST_IDP_KEYS) === null)
           problems.push('AUTH_TEST_IDP_KEYS: must be a JSON object of key ID to PEM public key');
+      }
+      if (c.TRUST_PROXY !== undefined) {
+        const entries = c.TRUST_PROXY.split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        if (entries.length === 0 || !entries.every((entry) => PROXY_ENTRY.test(entry)))
+          problems.push('TRUST_PROXY: must be a comma-separated list of IP addresses or CIDR ranges');
       }
       if (c.PUBLIC_ORIGIN !== undefined && !isOrigin(c.PUBLIC_ORIGIN))
         problems.push('PUBLIC_ORIGIN: must be an origin such as https://coldoutbox.example.com, with no path');

@@ -37,6 +37,8 @@ import {
   cookieOptions,
   csrfTokenFor,
   newSecret,
+  newLoginCookieName,
+  readLoginCookies,
   readSecretCookie,
   safeEqual,
   sha256Hex,
@@ -116,7 +118,7 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
         nonceHash: sha256Hex(nonce),
         ttlSeconds: LOGIN_ATTEMPT_SECONDS,
       });
-      reply.setCookie(names.login, binding, cookieOptions(config, LOGIN_ATTEMPT_SECONDS));
+      reply.setCookie(newLoginCookieName(names), binding, cookieOptions(config, LOGIN_ATTEMPT_SECONDS));
       return reply.status(201).send({ nonce, expiresAt: expiresAt.toISOString() });
     },
   );
@@ -134,15 +136,9 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
     async (request, reply) => {
       if (!identity) throw signInUnavailable();
       const input = googleSignInRequest.parse(request.body);
-      const binding = readSecretCookie(request, names.login);
-      // The attempt is spent whatever happens next, so a token can never be tried twice.
-      clearCookie(reply, config, names.login);
-      if (!binding) throw loginExpired();
-      const attempt = await consumeLoginAttempt(db, sha256Hex(binding));
-      if (!attempt.ok) {
-        request.log.info({ reason: attempt.reason }, 'sign-in attempt refused');
-        throw loginExpired();
-      }
+      // Every sign-in tab holds its own attempt cookie; the token's nonce says which one it answers.
+      const bindings = readLoginCookies(request, names);
+      if (bindings.length === 0) throw loginExpired();
 
       const verified = await identity.verify(input.credential);
       if (!verified.ok) {
@@ -163,13 +159,22 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
         }
         throw loginRejected();
       }
-      if (!safeEqual(sha256Hex(verified.identity.nonce), attempt.nonceHash)) {
-        request.log.info({ reason: 'nonce_mismatch' }, 'sign-in token refused');
-        throw loginRejected();
+      // Spend the attempt once: it must belong to this browser, carry this nonce and be unexpired.
+      const attempt = await consumeLoginAttempt(
+        db,
+        bindings.map((b) => sha256Hex(b.secret)),
+        sha256Hex(verified.identity.nonce),
+      );
+      if (!attempt.ok) {
+        request.log.info({ reason: attempt.reason }, 'sign-in attempt refused');
+        // A nonce from another browser's attempt is a forged or misdirected sign-in.
+        throw attempt.reason === 'mismatch' ? loginRejected() : loginExpired();
       }
+      const spent = bindings.find((b) => sha256Hex(b.secret) === attempt.bindingHash);
+      if (spent) clearCookie(reply, config, spent.name);
 
       const { identity: who } = verified;
-      const displayName = displayNameFrom({ name: who.name, givenName: who.givenName, email: who.email });
+      const displayName = displayNameFrom({ name: who.name, givenName: who.givenName });
       const previous = readSecretCookie(request, names.session);
       const token = newSecret();
       const result = await signIn(
@@ -204,6 +209,7 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
     const token = readSecretCookie(request, names.session);
     if (!token) return { session: null, signedOutReason: 'signed_out' as const };
     const loaded = await loadSession(db, sha256Hex(token), { idleSeconds: timing.idleSeconds, touchAfterSeconds: 60 });
+    if (loaded.status === 'replaced') return { session: null, signedOutReason: 'session_replaced' as const };
     if (loaded.status !== 'active') {
       clearCookie(reply, config, names.session);
       return {

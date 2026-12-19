@@ -5,6 +5,7 @@ import type { Session, WorkspaceDetail } from '@coldoutbox/contracts';
 import { ApiError, getWorkspace, setActiveWorkspace } from '../api.ts';
 import { useSession, useSignedInSession } from '../session.tsx';
 import { ErrorNotice, Splash, initials } from './common.tsx';
+import { SignOutButton } from './SignOutButton.tsx';
 
 export const workspaceKey = (workspaceId: string) => ['workspace', workspaceId] as const;
 
@@ -32,7 +33,7 @@ function useRouteFocus(target: React.RefObject<HTMLElement | null>) {
 
 export function AppShell() {
   const session = useSignedInSession();
-  const { signOut, refresh } = useSession();
+  const { refresh } = useSession();
   const { workspaceId = '' } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -68,6 +69,7 @@ export function AppShell() {
     void navigate(`/w/${next}${section === 'team' || section === 'activity' ? `/${section}` : ''}`);
   };
 
+  const permissions = new Set(detail.data?.permissions ?? []);
   const other = session.workspaces.find((w) => w.id !== workspaceId);
 
   return (
@@ -115,17 +117,7 @@ export function AppShell() {
               <p className="account__name">{session.user.displayName}</p>
               <p className="account__email">{session.user.email}</p>
               <p className="account__note">Signed in with Google. ColdOutbox has no access to this mailbox.</p>
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() => {
-                  void signOut().finally(() => {
-                    void navigate('/', { replace: true });
-                  });
-                }}
-              >
-                Sign out
-              </button>
+              <SignOutButton />
             </div>
           </details>
         </div>
@@ -137,6 +129,11 @@ export function AppShell() {
             <NavLink to={`/w/${workspaceId}/team`} className="tab">
               Team
             </NavLink>
+            {permissions.has('activity.view') ? (
+              <NavLink to={`/w/${workspaceId}/activity`} className="tab">
+                Activity
+              </NavLink>
+            ) : null}
           </nav>
         ) : null}
       </header>

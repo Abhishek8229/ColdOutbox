@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Link, Navigate, createBrowserRouter, useRouteError } from 'react-router';
 import { AppShell } from './components/AppShell.tsx';
 import { ErrorNotice, Splash, useDocumentTitle } from './components/common.tsx';
+import { ActivityPage } from './pages/ActivityPage.tsx';
 import { DevStatusPage } from './pages/DevStatusPage.tsx';
 import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
@@ -89,6 +90,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <WorkspaceHomePage /> },
           { path: 'team', element: <TeamPage /> },
+          { path: 'activity', element: <ActivityPage /> },
         ],
       },
       { path: '/invite', element: <InvitationPage /> },

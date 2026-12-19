@@ -65,7 +65,9 @@ test.describe('teams across two browser profiles', () => {
       await page.reload();
       const members = page.getByRole('list', { name: 'Members' });
       await expect(members.getByRole('listitem')).toHaveCount(2);
+      // Choosing an option changes nothing until Save.
       await page.getByLabel('Role for Guest Example').selectOption({ label: 'Viewer' });
+      await page.getByRole('button', { name: 'Save role for Guest Example' }).click();
       await expect(page.getByRole('status').filter({ hasText: 'Guest Example is now Viewer.' })).toBeAttached();
 
       await g.goto(link.replace(/\/invite#.*/, '/'));

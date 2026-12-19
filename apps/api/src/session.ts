@@ -71,6 +71,10 @@ export function sessionTools(deps: { config: ApiConfig; db: Database }): Session
       if (!token) throw signedOut();
       const tokenHash = sha256Hex(token);
       const result = await loadSession(db, tokenHash, { idleSeconds, touchAfterSeconds: 60 });
+      if (result.status === 'replaced') {
+        // Keep the cookie: the browser may already hold the session that replaced this one.
+        throw new AppError('session_replaced', 'Your session was just renewed. Try again.', 401);
+      }
       if (result.status !== 'active') {
         clearCookie(reply, config, names.session);
         throw result.status === 'expired'

@@ -36,6 +36,13 @@
       "when": 1797687932565,
       "tag": "0004_s01_team_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797695067716,
+      "tag": "0005_s01_owner_guard_fail_closed",
+      "breakpoints": true
     }
   ]
 }

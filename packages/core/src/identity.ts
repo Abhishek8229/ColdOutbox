@@ -42,9 +42,13 @@ function clean(value: string | undefined | null): string {
     .trim();
 }
 
-/** A readable name from the identity provider's claims, falling back to the address's local part. */
-export function displayNameFrom(claims: { name?: string | null; givenName?: string | null; email: string }): string {
-  const name = clean(claims.name) || clean(claims.givenName) || clean(claims.email.split('@')[0]) || 'ColdOutbox user';
+/**
+ * A readable name from the identity provider's claims. Without one, a neutral
+ * label: never part of the email address, because names are stored in the
+ * activity history, which must hold no addresses.
+ */
+export function displayNameFrom(claims: { name?: string | null; givenName?: string | null }): string {
+  const name = clean(claims.name) || clean(claims.givenName) || 'Google user';
   return name.slice(0, MAX_NAME);
 }
 

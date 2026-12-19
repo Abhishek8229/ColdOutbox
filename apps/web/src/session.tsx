@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@coldoutbox/contracts';
-import { ApiError, getSessionStatus, logout, onSignedOut, setCsrfToken } from './api.ts';
+import { ApiError, getSessionStatus, logout, onSignedOut, setCsrfRefresher, setCsrfToken } from './api.ts';
 
 /**
  * The signed-in session, held in memory. The browser never stores credentials:
@@ -53,9 +53,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const query = useQuery({
     queryKey: SESSION_KEY,
     queryFn: async (): Promise<Session | null> => {
-      const status = await getSessionStatus();
+      let status = await getSessionStatus();
+      // The session was renewed while this request was in flight; the browser now holds the new cookie.
+      if (status.signedOutReason === 'session_replaced') status = await getSessionStatus();
       // Set before any screen renders with this session, so its first change request carries the token.
       setCsrfToken(status.session?.csrfToken ?? null);
+      // A different account (or none): drop the previous account's data before anything renders with it.
+      const userId = status.session?.user.id ?? null;
+      if (lastUserId.current !== null && userId !== lastUserId.current) clearAccountData(client);
       if (status.session === null && status.signedOutReason === 'session_expired') setReason('expired');
       return status.session;
     },
@@ -90,6 +95,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  // Another tab may renew the shared session cookie. A change refused for a stale CSRF token
+  // fetches the current token once and is sent again (api.ts).
+  useEffect(() => {
+    setCsrfRefresher(async () => {
+      const status = await getSessionStatus();
+      setCsrfToken(status.session?.csrfToken ?? null);
+    });
+    return () => {
+      setCsrfRefresher(null);
+    };
+  }, []);
+
   // Another tab signed in or out: re-check this tab's session.
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
@@ -114,17 +131,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [client],
   );
 
+  // Only a confirmed sign-out clears the screen. If the server did not confirm it, the session may still
+  // be live, so the error reaches the caller and the page keeps saying who is signed in.
   const signOut = useCallback(async () => {
-    try {
-      await logout();
-    } finally {
-      setCsrfToken(null);
-      clearAccountData(client);
-      lastUserId.current = null;
-      setReason('signed-out');
-      client.setQueryData(SESSION_KEY, null);
-      broadcast();
-    }
+    await logout();
+    setCsrfToken(null);
+    clearAccountData(client);
+    lastUserId.current = null;
+    setReason('signed-out');
+    client.setQueryData(SESSION_KEY, null);
+    broadcast();
   }, [client]);
 
   const refresh = useCallback(async () => {

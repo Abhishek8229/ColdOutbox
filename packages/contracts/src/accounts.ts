@@ -65,8 +65,11 @@ export type Session = z.infer<typeof session>;
 /** GET /session always answers 200, so a signed-out visit causes no failed request in the browser. */
 export const sessionStatus = z.object({
   session: session.nullable(),
-  /** Why there is no session: never signed in (or signed out), or the session expired. */
-  signedOutReason: z.enum(['signed_out', 'session_expired']).nullable(),
+  /**
+   * Why there is no session: never signed in (or signed out), expired, or replaced by a newer session in
+   * this browser (rotation). After `session_replaced` the browser should simply ask again.
+   */
+  signedOutReason: z.enum(['signed_out', 'session_expired', 'session_replaced']).nullable(),
 });
 export type SessionStatus = z.infer<typeof sessionStatus>;
 

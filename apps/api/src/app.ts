@@ -48,7 +48,14 @@ import { createGoogleIdTokenVerifier, type GoogleIdTokenVerifier } from '@coldou
 import { AppError, isAppError, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import { registerAuthRoutes } from './auth-routes.ts';
-import { diagnosticsEnabled, isLoopbackHost, signInState, testIdentityKeys, type ApiConfig } from './config.ts';
+import {
+  diagnosticsEnabled,
+  isLoopbackHost,
+  signInState,
+  testIdentityKeys,
+  trustedProxies,
+  type ApiConfig,
+} from './config.ts';
 import { checkOrigin, isUnsafeMethod } from './security.ts';
 import { sessionTools } from './session.ts';
 import { registerTeamRoutes } from './team-routes.ts';
@@ -130,6 +137,9 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   const startedAt = Date.now();
   const production = config.APP_ENV === 'production';
   const identity = deps.identity === undefined ? identityFromConfig(config, logger) : deps.identity;
+  if (production && !config.TRUST_PROXY) {
+    logger.warn('TRUST_PROXY is not set: behind a reverse proxy, every client shares one rate limit');
+  }
   if (production && identity?.mode === 'test-keys') {
     throw new Error('A test identity verifier cannot be used in production.');
   }
@@ -140,7 +150,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     genReqId: () => randomUUID(),
     requestIdHeader: false,
     bodyLimit: 16 * 1024,
-    trustProxy: false,
+    // Off unless TRUST_PROXY names the reverse proxies; then the client address comes from X-Forwarded-For.
+    trustProxy: trustedProxies(config),
     return503OnClosing: true,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, allErrors: false } },
   });
@@ -182,7 +193,7 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     max: config.API_RATE_LIMIT_PER_MINUTE,
     timeWindow: 60_000,
     // Health checks and static files are not limited.
-    allowList: (request) => !request.url.startsWith('/api/') || request.url.startsWith(`/health/`),
+    allowList: (request) => !request.url.startsWith('/api/') || request.url.startsWith(`${API_PREFIX}/health/`),
     errorResponseBuilder: (_request, context) =>
       new AppError('rate_limited', 'Too many requests. Wait a minute and try again.', context.statusCode),
   });

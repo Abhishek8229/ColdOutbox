@@ -4,11 +4,13 @@ import { Link, useLocation, useNavigate } from 'react-router';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '@coldoutbox/core';
 import { ApiError, acceptInvitation, createOwnWorkspace, declineInvitation, previewInvitation } from '../api.ts';
 import { ErrorNotice, Splash, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { SignOutButton } from '../components/SignOutButton.tsx';
 import { SESSION_KEY, useSession, useSignedInSession } from '../session.tsx';
 import { SignInPage } from './SignInPage.tsx';
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
-const PREVIEW_KEY = ['invitation-preview'] as const;
+/** Keyed by the secret so a second link pasted into the same tab never shows the first link's details. Memory only. */
+const previewKey = (secret: string) => ['invitation-preview', secret] as const;
 
 /**
  * /invite#<secret>. The secret lives in the URL fragment, which browsers never
@@ -72,17 +74,17 @@ const STATE_TEXT = {
 
 function InvitationDecision({ secret }: { secret: string }) {
   const session = useSignedInSession();
-  const { adopt, signOut, refresh } = useSession();
+  const { adopt, refresh } = useSession();
   const client = useQueryClient();
   const navigate = useNavigate();
 
-  const preview = useQuery({ queryKey: PREVIEW_KEY, queryFn: () => previewInvitation(secret), retry: false });
+  const preview = useQuery({ queryKey: previewKey(secret), queryFn: () => previewInvitation(secret), retry: false });
   // Forget the preview (and with it any trace of the link) when leaving the page.
   useEffect(
     () => () => {
-      client.removeQueries({ queryKey: PREVIEW_KEY });
+      client.removeQueries({ queryKey: previewKey(secret) });
     },
-    [client],
+    [client, secret],
   );
 
   const accept = useMutation({
@@ -170,15 +172,7 @@ function InvitationDecision({ secret }: { secret: string }) {
           until it is used or expires.
         </p>
         <div className="actions">
-          <button
-            type="button"
-            className="btn btn--primary"
-            onClick={() => {
-              void signOut();
-            }}
-          >
-            Sign out and switch account
-          </button>
+          <SignOutButton label="Sign out and switch account" className="btn btn--primary" goHome={false} />
           {session.activeWorkspaceId ? (
             <Link className="btn btn--secondary" to={`/w/${session.activeWorkspaceId}`} replace>
               Back to my workspace

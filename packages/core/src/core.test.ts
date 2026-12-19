@@ -113,9 +113,10 @@ describe('identity helpers', () => {
   });
 
   it('derives readable names without control characters', () => {
-    expect(displayNameFrom({ name: 'Ada\u0000 Lovelace', email: 'ada@example.com' })).toBe('Ada Lovelace');
-    expect(displayNameFrom({ email: 'grace@example.com' })).toBe('grace');
-    expect(displayNameFrom({ name: 'x'.repeat(300), email: 'a@example.com' })).toHaveLength(100);
+    expect(displayNameFrom({ name: 'Ada\u0000 Lovelace' })).toBe('Ada Lovelace');
+    // Never derived from the address: names are stored in the activity history.
+    expect(displayNameFrom({})).toBe('Google user');
+    expect(displayNameFrom({ name: 'x'.repeat(300) })).toHaveLength(100);
     expect(defaultWorkspaceName({ givenName: 'Ada' })).toBe("Ada's workspace");
     expect(defaultWorkspaceName({ givenName: 'Charles' })).toBe("Charles' workspace");
     expect(defaultWorkspaceName({ name: 'Grace Hopper' })).toBe("Grace's workspace");

@@ -219,6 +219,9 @@ function MemberRow({
   onRemove: () => void;
 }) {
   const selectId = useId();
+  // The choice is applied only with Save, so moving through the options with the keyboard changes nothing.
+  const [draft, setDraft] = useState<Role>(member.role);
+  const changed = draft !== member.role;
   return (
     <li className="person">
       <span className="avatar" aria-hidden="true">
@@ -240,10 +243,10 @@ function MemberRow({
           <select
             id={selectId}
             className="select select--compact"
-            value={member.role}
+            value={draft}
             disabled={busy}
             onChange={(event) => {
-              onRole(event.target.value as Role);
+              setDraft(event.target.value as Role);
             }}
           >
             {ROLES.map((role) => (
@@ -252,6 +255,32 @@ function MemberRow({
               </option>
             ))}
           </select>
+          {changed ? (
+            <span className="person__save">
+              <button
+                type="button"
+                className="btn btn--primary btn--small"
+                disabled={busy}
+                aria-label={`Save role for ${member.displayName}`}
+                onClick={() => {
+                  onRole(draft);
+                }}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                disabled={busy}
+                aria-label={`Keep ${ROLE_LABELS[member.role]} for ${member.displayName}`}
+                onClick={() => {
+                  setDraft(member.role);
+                }}
+              >
+                Cancel
+              </button>
+            </span>
+          ) : null}
         </div>
       ) : (
         <p className="person__role">
