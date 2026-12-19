@@ -9,6 +9,7 @@ import {
   INVITABLE_ROLES,
   ROLES,
   can,
+  checkWorkspaceName,
   decideOwnershipTransfer,
   decideRemoval,
   decideRoleChange,
@@ -26,7 +27,14 @@ describe('permissions', () => {
   it('matches the documented roles exactly', () => {
     const table = Object.fromEntries(ROLES.map((role) => [role, permissionsFor(role)]));
     expect(table).toEqual({
-      owner: ['workspace.view', 'members.view', 'members.manage', 'ownership.transfer', 'activity.view'],
+      owner: [
+        'workspace.view',
+        'workspace.rename',
+        'members.view',
+        'members.manage',
+        'ownership.transfer',
+        'activity.view',
+      ],
       operator: ['workspace.view', 'members.view', 'activity.view'],
       reviewer: ['workspace.view', 'members.view'],
       viewer: ['workspace.view', 'members.view'],
@@ -37,6 +45,7 @@ describe('permissions', () => {
     expect(ALL_PERMISSIONS.every((p) => can('owner', p))).toBe(true);
     expect(ROLES.filter((r) => can(r, 'members.manage'))).toEqual(['owner']);
     expect(ROLES.filter((r) => can(r, 'ownership.transfer'))).toEqual(['owner']);
+    expect(ROLES.filter((r) => can(r, 'workspace.rename'))).toEqual(['owner']);
   });
 
   it('never invites straight into ownership', () => {
@@ -124,6 +133,11 @@ describe('identity helpers', () => {
     expect(defaultWorkspaceName({ givenName: 'y'.repeat(200) }).length).toBeLessThanOrEqual(80);
     expect(normalizeWorkspaceName('  Team   One ')).toBe('Team One');
     expect(normalizeWorkspaceName('   ')).toBeNull();
+    expect(checkWorkspaceName('  Acme \u0007 Hiring  ')).toEqual({ ok: true, name: 'Acme Hiring' });
+    expect(checkWorkspaceName('\t\n')).toEqual({ ok: false, problem: 'empty' });
+    expect(checkWorkspaceName('x'.repeat(80))).toMatchObject({ ok: true });
+    expect(checkWorkspaceName('x'.repeat(81))).toEqual({ ok: false, problem: 'too_long' });
+    expect(activityReason.renamed('Old', 'New')).toBe('Renamed from "Old" to "New" by an owner.');
   });
 });
 

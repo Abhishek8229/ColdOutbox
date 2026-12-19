@@ -166,6 +166,8 @@ export const createOwnWorkspace = () => request('/workspaces', createdWorkspace,
 
 // Workspaces
 export const getWorkspace = (workspaceId: string) => request(`/workspaces/${workspaceId}`, workspaceDetail);
+export const renameWorkspace = (workspaceId: string, name: string) =>
+  request(`/workspaces/${workspaceId}`, workspaceDetail, { method: 'PATCH', body: json({ name }) });
 export const getMembers = (workspaceId: string) => request(`/workspaces/${workspaceId}/members`, memberList);
 export const changeMemberRole = (workspaceId: string, userId: string, role: string) =>
   requestNoContent(`/workspaces/${workspaceId}/members/${userId}`, { method: 'PATCH', body: json({ role }) });

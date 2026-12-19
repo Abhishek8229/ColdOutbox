@@ -54,6 +54,15 @@ GIS separates the authentication moment from the authorization moment. Data acce
 - **Cross-Origin-Opener-Policy:** with FedCM enabled the browser renders the popup and no change is needed. With FedCM disabled, use `same-origin-allow-popups`, or popups can open blank (G4). `use_fedcm_for_button` defaults to `false` (G7). **Inference:** set `Cross-Origin-Opener-Policy: same-origin-allow-popups` on the sign-in page so both paths work.
 - **FedCM and third-party cookies:** Chrome is phasing out third-party cookies and GIS integrates FedCM. Google recommends enabling FedCM for new web apps (G1). The FedCM button flow needs Chrome desktop M125+ or Android M128+ (G7). The Chrome "Third-party sign-in" setting affects One Tap only, not the FedCM button flow (G5). A cross-origin iframe needs `allow="identity-credentials-get"` (G5). ColdOutbox does not plan One Tap or iframes.
 
+### Console warning in popup mode (checked 2026-12-19)
+
+During the manual sign-in test, Chrome logged "Cross-Origin-Opener-Policy policy would block the window.postMessage call." Sign-in still completed. The warning is harmless and needs no change:
+
+- ColdOutbox's sign-in page sends `Cross-Origin-Opener-Policy: same-origin-allow-popups`, the value Google asks for when the popup flow runs without FedCM (G4). The Vite development server and the API send the same header; integration tests assert the API's value.
+- Google's own popup pages send a _report-only_ COOP header. Loaded in a browser without an account on 2026-12-19, `accounts.google.com/gsi/select` answered with `Cross-Origin-Opener-Policy-Report-Only: unsafe-none` with a `report-to` group, and the account pages it redirects to answered with `Cross-Origin-Opener-Policy-Report-Only: same-origin`. A report-only policy never blocks anything. Chrome logs what it _would_ block so that Google can collect reports, which is why the wording says "would block".
+- Changing ColdOutbox's header cannot remove the warning, because it comes from Google's policy on Google's pages. Relaxing it to `unsafe-none` would weaken isolation for no benefit, and `same-origin` would break the popup (G4).
+- Turning on the FedCM button (`use_fedcm_for_button: true`) would remove the popup window, and with it the warning, in recent Chrome (G4, G7). It changes the sign-in interface and needs its own manual test with real accounts, so it stays a later decision and is not made in S01.
+
 ### How a user revokes access
 
 - The user removes the app under Google Account "Third-party apps with account access" at `https://myaccount.google.com/permissions` (G6, G26).

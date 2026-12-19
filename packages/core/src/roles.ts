@@ -21,6 +21,8 @@ export type InvitableRole = (typeof INVITABLE_ROLES)[number];
 export const PERMISSIONS = {
   /** Open the workspace and see its name and your own role. */
   'workspace.view': ['owner', 'operator', 'reviewer', 'viewer'],
+  /** Change the workspace's name. */
+  'workspace.rename': ['owner'],
   /** See who belongs to the workspace and their roles. */
   'members.view': ['owner', 'operator', 'reviewer', 'viewer'],
   /** Invite, revoke invitations, change roles and remove members. */

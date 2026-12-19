@@ -189,3 +189,7 @@ export const activityPage = z.object({
   nextCursor: z.number().int().positive().nullable(),
 });
 export type ActivityPage = z.infer<typeof activityPage>;
+
+/** The server trims and checks the name (1 to 80 characters after tidying spaces). */
+export const renameWorkspaceRequest = z.object({ name: z.string().max(500) });
+export type RenameWorkspaceRequest = z.infer<typeof renameWorkspaceRequest>;

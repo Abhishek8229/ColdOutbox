@@ -9,6 +9,7 @@ import { ROLE_LABELS, type Role } from './roles.ts';
 
 export const ACTIVITY_ACTIONS = [
   'workspace.created',
+  'workspace.renamed',
   'invitation.created',
   'invitation.revoked',
   'invitation.accepted',
@@ -25,6 +26,7 @@ export type ActivitySubject = (typeof ACTIVITY_SUBJECTS)[number];
 
 export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'workspace.created': 'Workspace created',
+  'workspace.renamed': 'Workspace renamed',
   'invitation.created': 'Invitation created',
   'invitation.revoked': 'Invitation withdrawn',
   'invitation.accepted': 'Invitation accepted',
@@ -39,6 +41,7 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
 export const activityReason = {
   workspaceCreatedAtSignIn: () => 'Private workspace created at first sign-in.',
   workspaceCreatedOnRequest: () => 'Private workspace created by its owner.',
+  renamed: (from: string, to: string) => `Renamed from "${from}" to "${to}" by an owner.`,
   invited: (role: Role) => `Invited by private link as ${ROLE_LABELS[role]}.`,
   replacedByNewInvitation: () => 'Replaced by a new invitation for the same person.',
   withdrawnByOwner: () => 'Withdrawn by an owner before it was used.',

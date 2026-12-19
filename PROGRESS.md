@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current stage:** S01 Google-only login, teams, data isolation and provider feasibility, in progress on branch `feat/s01-login-teams-isolation`
+- **Current stage:** S01 Google-only login, teams, data isolation and provider feasibility, merged into `main` as `918f16539f38989c5a66e813852469687acd1e86` ([run 50509133937](https://github.com/Abhishek8229/ColdOutbox/actions/runs/50509133937) green), with a cleanup pass on branch `fix/s01-cleanup`
 - **Previous stage:** S00 Engineering foundation, complete and merged (evidence below)
 - **Next stage:** S02 Import, field checks and lead tracker (not started)
 
@@ -10,19 +10,19 @@
 
 Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTURE.md#build-sequence). This list only tracks status.
 
-| Stage | Deliverable                                                          | Status      |
-| ----- | -------------------------------------------------------------------- | ----------- |
-| S00   | Reproducible project and CI                                          | Complete    |
-| S01   | Google-only login, teams, data isolation and provider feasibility    | In progress |
-| S02   | Import, field checks and lead tracker                                | Not started |
-| S03   | Google and Microsoft mailbox adapters, read-only inbox               | Not started |
-| S04   | Domain checks, protection and recipient history                      | Not started |
-| S05   | Manual campaigns, approvals and simulation                           | Not started |
-| S06   | Worker dispatch, manual replies and manual placement tests           | Not started |
-| S07   | Results, variants and optional AI                                    | Not started |
-| S08   | Trial, personal keys and one-time top-ups                            | Not started |
-| S09   | Portable installation, abuse controls, restore and release rehearsal | Not started |
-| S10   | Google Postmaster Tools, last                                        | Not started |
+| Stage | Deliverable                                                          | Status                      |
+| ----- | -------------------------------------------------------------------- | --------------------------- |
+| S00   | Reproducible project and CI                                          | Complete                    |
+| S01   | Google-only login, teams, data isolation and provider feasibility    | Complete, cleanup in review |
+| S02   | Import, field checks and lead tracker                                | Not started                 |
+| S03   | Google and Microsoft mailbox adapters, read-only inbox               | Not started                 |
+| S04   | Domain checks, protection and recipient history                      | Not started                 |
+| S05   | Manual campaigns, approvals and simulation                           | Not started                 |
+| S06   | Worker dispatch, manual replies and manual placement tests           | Not started                 |
+| S07   | Results, variants and optional AI                                    | Not started                 |
+| S08   | Trial, personal keys and one-time top-ups                            | Not started                 |
+| S09   | Portable installation, abuse controls, restore and release rehearsal | Not started                 |
+| S10   | Google Postmaster Tools, last                                        | Not started                 |
 
 ## S00 milestones and CI evidence
 
@@ -117,10 +117,20 @@ An independent review of the whole stage (code reading, before the M3 push) foun
 - **The last-owner trigger trusted the transaction's context.** Migration `0005` makes it refuse an owner change whose transaction no longer carries that workspace's context.
 - **Smaller fixes.** The invitation preview is keyed by its link, the previous account's data is dropped before a new session renders, the activity list stays visible when loading older entries fails, a missing Google name becomes "Google user" instead of part of the address, and several test names were corrected to match what they prove.
 
+### S01 cleanup after the owner's manual test
+
+The owner's manual test with two real Google accounts passed and raised four points. Branch `fix/s01-cleanup`, one pull request.
+
+- **502 on the first sign-in (root cause found).** The development API process was created at 21:50:50 IST by its `node --watch` supervisor, during the first sign-in. The worker, under its own supervisor, did not restart, and no source or `.env` file changed then. Node's `--watch` watches every imported file, including node_modules, and on Windows its watcher also fires when a file is only read and its last-access time changes (this machine has last-access updates enabled). The first sign-in is the first request that loads Google's HTTP library (`google-auth-library` imports `node-fetch` lazily). Those files' last-access times show first reads at 21:50:50.001. Loading them restarted the API mid-request, and the Vite proxy answered 502 for the request it lost. "Try again" reached the restarted API and succeeded, and later sign-ins found the files already loaded. Reproduced on demand: with a stale access time on those files, a probe under `--watch` restarted twice on its first verification and not at all under the new watcher. Development only; production runs `node dist/main.js` without watch mode. **Fix:** `scripts/dev-watch.ts` replaces `--watch` for the API and worker. It watches only `src` folders and restarts only when a file's modification time or size changes or a file appears or disappears, stopping the old process through its IPC shutdown message first. No retry was added: a failed request still fails visibly.
+- **COOP console warning (harmless, no change).** It comes from report-only Cross-Origin-Opener-Policy headers on Google's own popup pages; ColdOutbox already sends the value Google asks for. Evidence and the FedCM option are in [docs/provider-feasibility.md](docs/provider-feasibility.md#console-warning-in-popup-mode-checked-2026-12-19).
+- **Identical workspace names.** Owners now rename a workspace from its home page (`PATCH /api/v1/workspaces/{id}`, permission `workspace.rename`, owners only). The name is tidied (spaces collapsed, control characters removed) and must be 1 to 80 characters. The change is saved with an activity entry that records the old and new name, pending invitations show the new name, and the switcher, page title and history update straight away.
+- **Raw HTTP errors.** The web app turns every failure into a plain message with a next step: a bare 502, 503 or 504 from a proxy reads as "briefly unavailable, wait a few seconds and try again", a lost connection as "could not be reached", and a server error offers its request ID. "Try again" appears only where retrying can help. The API no longer returns validator or parser text ("body/name must be string", "Unsupported Media Type"); it returns a plain reason and logs the technical detail with the request ID.
+- **Also fixed:** after a rename the focus stayed on a control that no longer existed; the browser-test fixture now lets a test simulate a 5xx answer on purpose without hiding real server errors.
+
 ## Known limitations and deferred items
 
 - No mailbox, import, campaign or sending features. S01 adds sign-in, workspaces, teams, isolation and activity history only.
-- Real Google sign-in has been checked automatically only against the local test issuer. The live check with the owner's own Google accounts is a manual step (see README).
+- Live Google sign-in with two real accounts was checked by the owner on 19 December 2026 (isolation, invitations, role changes, removal and history all correct). That is manual proof; automated tests still use the local test issuer only.
 - No production container image, deployment, backup or restore. Planned for S09.
 - GitHub private vulnerability reporting is disabled. SECURITY.md describes a fallback.
 - Local commits use the Git identity configured on the owner's machine. Its email is set to a profile URL, so GitHub cannot link commits to the account.

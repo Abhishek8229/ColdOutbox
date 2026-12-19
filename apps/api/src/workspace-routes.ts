@@ -3,17 +3,34 @@ import { z } from 'zod';
 import {
   API_PREFIX,
   activityPage,
+  renameWorkspaceRequest,
   errorBody,
   memberList,
   workspaceDetail,
   type ActivityPage,
   type WorkspaceDetail,
 } from '@coldoutbox/contracts';
-import { ACTIVITY_LABELS, permissionsFor } from '@coldoutbox/core';
-import { getWorkspaceSummary, listActivity, listMembers } from '@coldoutbox/db';
+import {
+  ACTIVITY_LABELS,
+  WORKSPACE_NAME_MESSAGES,
+  activityReason,
+  checkWorkspaceName,
+  permissionsFor,
+  type Role,
+} from '@coldoutbox/core';
+import {
+  getWorkspaceSummary,
+  listActivity,
+  listMembers,
+  recordActivity,
+  renameWorkspace,
+  type Transaction,
+} from '@coldoutbox/db';
+import { AppError } from '@coldoutbox/runtime';
 import { workspaceNotFound, type SessionTools } from './session.ts';
 
 const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
+const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
 const errorSchema = json(errorBody);
 
 export const workspaceParams = {
@@ -27,6 +44,19 @@ export interface WorkspaceRouteDeps {
 }
 
 /** Workspace reads. Every handler rechecks membership and role in the same transaction as its query. */
+async function workspaceView(tx: Transaction, workspaceId: string, role: Role): Promise<WorkspaceDetail> {
+  const summary = await getWorkspaceSummary(tx, workspaceId);
+  if (!summary) throw workspaceNotFound();
+  return {
+    id: summary.id,
+    name: summary.name,
+    createdAt: summary.createdAt.toISOString(),
+    memberCount: summary.memberCount,
+    role,
+    permissions: permissionsFor(role),
+  };
+}
+
 export function registerWorkspaceRoutes(app: ApiApp, deps: WorkspaceRouteDeps): void {
   const { tools } = deps;
   const errors = { 401: errorSchema, 403: errorSchema, 404: errorSchema };
@@ -38,18 +68,54 @@ export function registerWorkspaceRoutes(app: ApiApp, deps: WorkspaceRouteDeps): 
       schema: { params: workspaceParams, response: { 200: json(workspaceDetail), ...errors } },
     },
     async (request): Promise<WorkspaceDetail> =>
-      tools.inWorkspace(request, request.params.workspaceId, 'workspace.view', async (tx, access) => {
-        const summary = await getWorkspaceSummary(tx, access.workspaceId);
-        if (!summary) throw workspaceNotFound();
-        return {
-          id: summary.id,
-          name: summary.name,
-          createdAt: summary.createdAt.toISOString(),
-          memberCount: summary.memberCount,
-          role: access.role,
-          permissions: permissionsFor(access.role),
-        };
-      }),
+      tools.inWorkspace(request, request.params.workspaceId, 'workspace.view', (tx, access) =>
+        workspaceView(tx, access.workspaceId, access.role),
+      ),
+  );
+
+  // Rename (owners only). Recorded in the history with the old and new name.
+  app.patch<{ Params: { workspaceId: string } }>(
+    `${API_PREFIX}/workspaces/:workspaceId`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: workspaceParams,
+        body: jsonInput(renameWorkspaceRequest),
+        response: { 200: json(workspaceDetail), 422: errorSchema, ...errors },
+      },
+    },
+    async (request): Promise<WorkspaceDetail> => {
+      const checked = checkWorkspaceName(renameWorkspaceRequest.parse(request.body).name);
+      if (!checked.ok) {
+        throw new AppError('invalid_workspace_name', WORKSPACE_NAME_MESSAGES[checked.problem], 422);
+      }
+      const auth = request.auth;
+      return tools.inWorkspace(
+        request,
+        request.params.workspaceId,
+        'workspace.rename',
+        async (tx, access) => {
+          const before = await getWorkspaceSummary(tx, access.workspaceId);
+          if (!before) throw workspaceNotFound();
+          if (before.name !== checked.name) {
+            await renameWorkspace(tx, access.workspaceId, checked.name);
+            await recordActivity(tx, {
+              workspaceId: access.workspaceId,
+              actorUserId: access.userId,
+              actorName: auth?.session.displayName ?? 'Owner',
+              action: 'workspace.renamed',
+              reason: activityReason.renamed(before.name, checked.name),
+              subjectType: 'workspace',
+              subjectId: access.workspaceId,
+              subjectLabel: checked.name,
+              correlationId: request.id,
+            });
+          }
+          return workspaceView(tx, access.workspaceId, access.role);
+        },
+        { lock: true },
+      );
+    },
   );
 
   app.get<{ Params: { workspaceId: string } }>(
