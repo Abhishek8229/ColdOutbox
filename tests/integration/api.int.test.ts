@@ -52,6 +52,8 @@ async function harness(
 }
 
 const requestKey = () => `api-${randomUUID()}`;
+/** Changes must carry the page's own origin. Injected requests use Host localhost:80. */
+const sameOrigin = { origin: 'http://localhost:80' };
 
 let database: TestDatabase;
 let h: Harness;
@@ -160,7 +162,12 @@ describe('development status', () => {
 describe('diagnostic runs', () => {
   it('queues a run (202), returns it again for the same key (200) and lists it', async () => {
     const key = requestKey();
-    const first = await h.app.inject({ method: 'POST', url: '/api/v1/diagnostics/runs', payload: { requestKey: key } });
+    const first = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/diagnostics/runs',
+      headers: sameOrigin,
+      payload: { requestKey: key },
+    });
     expect(first.statusCode).toBe(202);
     const run = diagnosticRun.parse(first.json());
     expect(run).toMatchObject({
@@ -171,7 +178,12 @@ describe('diagnostic runs', () => {
       job: { state: 'created', retryCount: 0 },
     });
 
-    const again = await h.app.inject({ method: 'POST', url: '/api/v1/diagnostics/runs', payload: { requestKey: key } });
+    const again = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/diagnostics/runs',
+      headers: sameOrigin,
+      payload: { requestKey: key },
+    });
     expect(again.statusCode).toBe(200);
     expect(diagnosticRun.parse(again.json()).id).toBe(run.id);
 
@@ -186,10 +198,16 @@ describe('diagnostic runs', () => {
 
   it('rejects a reused key with different settings (409)', async () => {
     const key = requestKey();
-    await h.app.inject({ method: 'POST', url: '/api/v1/diagnostics/runs', payload: { requestKey: key } });
+    await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/diagnostics/runs',
+      headers: sameOrigin,
+      payload: { requestKey: key },
+    });
     const res = await h.app.inject({
       method: 'POST',
       url: '/api/v1/diagnostics/runs',
+      headers: sameOrigin,
       payload: { requestKey: key, outcome: 'fail' },
     });
     expect(res.statusCode).toBe(409);
@@ -204,7 +222,7 @@ describe('diagnostic runs', () => {
     ['a hold beyond the limit', { requestKey: requestKey(), holdMs: 30_001 }],
     ['a string hold', { requestKey: requestKey(), holdMs: '100' }],
   ])('rejects %s with 422', async (_label, payload) => {
-    const res = await h.app.inject({ method: 'POST', url: '/api/v1/diagnostics/runs', payload });
+    const res = await h.app.inject({ method: 'POST', url: '/api/v1/diagnostics/runs', headers: sameOrigin, payload });
     expect(res.statusCode).toBe(422);
     expect(errorBody.parse(res.json()).error.code).toBe('invalid_request');
   });
@@ -213,6 +231,7 @@ describe('diagnostic runs', () => {
     const res = await h.app.inject({
       method: 'POST',
       url: '/api/v1/diagnostics/runs',
+      headers: sameOrigin,
       payload: { requestKey: requestKey(), pad: 'x'.repeat(20_000) },
     });
     expect(res.statusCode).toBe(413);
@@ -263,7 +282,9 @@ describe('errors and headers', () => {
     expect(res.headers['content-security-policy']).toContain("default-src 'self'");
     expect(res.headers['content-security-policy']).toContain("frame-ancestors 'none'");
     expect(res.headers['x-content-type-options']).toBe('nosniff');
-    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    // Google Identity Services needs the origin as referrer (no-referrer-when-downgrade over http://localhost).
+    expect(res.headers['referrer-policy']).toBe('no-referrer-when-downgrade');
+    expect(res.headers['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
     expect(res.headers['x-request-id']).not.toBe('spoofed');
@@ -319,7 +340,12 @@ describe('diagnostics exposure', () => {
 describe('production mode', () => {
   it('serves health checks but no development diagnostics', async () => {
     const strongUrl = new URL(database.url);
-    const config = loadApiConfig({ APP_ENV: 'production', LOG_LEVEL: 'silent', DATABASE_URL: strongUrl.toString() });
+    const config = loadApiConfig({
+      APP_ENV: 'production',
+      LOG_LEVEL: 'silent',
+      DATABASE_URL: strongUrl.toString(),
+      PUBLIC_ORIGIN: 'https://coldoutbox.example.com',
+    });
     const app = await buildApp({ config, logger: silentLogger, pool: h.pool, db: h.db, boss: h.boss, webDist: null });
     try {
       expect((await app.inject({ method: 'GET', url: '/api/v1/health/live' })).statusCode).toBe(200);
@@ -328,6 +354,7 @@ describe('production mode', () => {
       const post = await app.inject({
         method: 'POST',
         url: '/api/v1/diagnostics/runs',
+        headers: { origin: 'https://coldoutbox.example.com' },
         payload: { requestKey: requestKey() },
       });
       expect(post.statusCode).toBe(404);

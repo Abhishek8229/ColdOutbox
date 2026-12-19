@@ -3,6 +3,7 @@ import { connect } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import { BUILT_API, BUILT_WORKER, startStack, type Stack } from '../support/stack.ts';
+import { TEST_GOOGLE_CLIENT_ID, generateFakeGoogleKeys, publicKeysJson } from '../support/fake-google.ts';
 import { startProcess, waitFor } from '../support/processes.ts';
 
 /**
@@ -49,6 +50,20 @@ describe('built stack', () => {
     }
   });
 
+  it('turns sign-in off when no Google client ID is configured', async () => {
+    expect(await (await get('/api/v1/auth/config')).json()).toEqual({ signIn: 'not_configured', googleClientId: null });
+    const session = await get('/api/v1/session');
+    expect(await session.json()).toEqual({ session: null, signedOutReason: 'signed_out' });
+  });
+
+  it('refuses changes from another origin', async () => {
+    const res = await get('/api/v1/auth/google/attempts', {
+      method: 'POST',
+      headers: { origin: 'https://evil.example.com' },
+    });
+    expect(res.status).toBe(403);
+  });
+
   it('reports a live worker heartbeat through the API', async () => {
     const status = await waitFor(
       async () => {
@@ -66,7 +81,8 @@ describe('built stack', () => {
   it('runs a synthetic job from API request to worker completion', async () => {
     const created = await get('/api/v1/diagnostics/runs', {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      // Changes must carry the page's own origin, as a browser sends it.
+      headers: { 'content-type': 'application/json', origin: stack.baseUrl },
       body: JSON.stringify({ requestKey: `smoke-${randomUUID()}` }),
     });
     expect(created.status).toBe(202);
@@ -146,5 +162,27 @@ describe('unsafe configuration', () => {
     expect(code).toBe(2);
     expect(output).toContain('placeholder');
     expect(output).not.toContain('replace-with-generated-value');
+  });
+
+  it('the API refuses test sign-in keys in production, so fake login cannot reach a production build', async () => {
+    const { code, output } = await run(BUILT_API, {
+      APP_ENV: 'production',
+      DATABASE_URL: 'postgres://coldoutbox_app:a-strong-production-password@127.0.0.1:1/coldoutbox',
+      PUBLIC_ORIGIN: 'https://coldoutbox.example.com',
+      GOOGLE_CLIENT_ID: TEST_GOOGLE_CLIENT_ID,
+      AUTH_TEST_IDP_KEYS: publicKeysJson(generateFakeGoogleKeys()),
+    });
+    expect(code).toBe(2);
+    expect(output).toContain('AUTH_TEST_IDP_KEYS');
+    expect(output).not.toContain('a-strong-production-password');
+  });
+
+  it('the API refuses to start in production without an https PUBLIC_ORIGIN', async () => {
+    const { code, output } = await run(BUILT_API, {
+      APP_ENV: 'production',
+      DATABASE_URL: 'postgres://coldoutbox_app:a-strong-production-password@127.0.0.1:1/coldoutbox',
+    });
+    expect(code).toBe(2);
+    expect(output).toContain('PUBLIC_ORIGIN');
   });
 });

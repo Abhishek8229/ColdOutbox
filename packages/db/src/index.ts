@@ -1,5 +1,7 @@
+export * from './accounts.ts';
 export * from './bootstrap.ts';
 export * from './client.ts';
+export * from './context.ts';
 export * from './diagnostics.ts';
 export * from './heartbeats.ts';
 export * from './identifiers.ts';
@@ -7,5 +9,6 @@ export * from './migrate.ts';
 export * from './queue.ts';
 export * from './schema.ts';
 export * from './status.ts';
+export * from './workspaces.ts';
 export { PgBoss } from 'pg-boss';
 export type { Db as QueueDb, Job, WorkOptions } from 'pg-boss';

@@ -25,6 +25,13 @@ export default defineConfig(({ mode }) => {
       host: '127.0.0.1',
       port: webPort,
       strictPort: true,
+      // Match the API's headers that Google Identity Services depends on: popups that can
+      // message back, and the page origin sent as referrer (Google's advice for http://localhost).
+      headers: {
+        'Cross-Origin-Opener-Policy': 'same-origin-allow-popups',
+        'Referrer-Policy': 'no-referrer-when-downgrade',
+        'X-Content-Type-Options': 'nosniff',
+      },
       proxy: { '/api': { target: `http://127.0.0.1:${String(apiPort)}`, changeOrigin: false } },
     },
     build: {

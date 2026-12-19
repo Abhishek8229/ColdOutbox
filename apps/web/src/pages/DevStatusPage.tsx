@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { useId } from 'react';
+import { useEffect, useId } from 'react';
 import type { DiagnosticRunList, DiagnosticRunRequest, SystemStatus } from '@coldoutbox/contracts';
-import { ApiError, createRun, getSystemStatus, listRuns } from './api.ts';
+import { ApiError, createRun, getSystemStatus, listRuns } from '../api.ts';
 import {
   apiUnreachableViews,
   isSettled,
@@ -10,13 +10,17 @@ import {
   serverViews,
   webView,
   type ComponentView,
-} from './status-view.ts';
+} from '../status-view.ts';
 
 const STATUS_INTERVAL_MS = 5_000;
 const appVersion = __APP_VERSION__;
 const mode = import.meta.env.MODE;
 
-export function App() {
+/** S00 development status page. Development and test only: the API serves no status data in production. */
+export function DevStatusPage() {
+  useEffect(() => {
+    document.title = 'ColdOutbox · development preview';
+  }, []);
   return (
     <div className="shell">
       <header className="topbar">
