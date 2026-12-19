@@ -40,7 +40,12 @@ export interface Stack {
   dispose(): Promise<void>;
 }
 
-export async function startStack(options: { port: number; logLevel?: string }): Promise<Stack> {
+export async function startStack(options: {
+  port: number;
+  logLevel?: string;
+  /** Extra API settings, for example the test sign-in issuer. */
+  apiEnv?: Record<string, string>;
+}): Promise<Stack> {
   assertBuilt();
   const cluster = await prepareClusterInChild();
   try {
@@ -63,7 +68,7 @@ export async function startStack(options: { port: number; logLevel?: string }): 
     });
     const api = startProcess({
       entry: BUILT_API,
-      env: { ...common, API_HOST: '127.0.0.1', API_PORT: String(options.port) },
+      env: { ...common, API_HOST: '127.0.0.1', API_PORT: String(options.port), ...options.apiEnv },
     });
     try {
       await Promise.all([waitForReady(worker), waitForReady(api)]);

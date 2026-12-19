@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import cookie from '@fastify/cookie';
 import helmet from '@fastify/helmet';
+import rateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import Fastify, {
   type FastifyError,
   type FastifyInstance,
+  type FastifyRequest,
   type RawReplyDefaultExpression,
   type RawRequestDefaultExpression,
   type RawServerDefault,
@@ -37,10 +40,26 @@ import {
   type DiagnosticRunView,
   type MigrationStatus,
   type PgBoss,
+  type WorkspaceCreatedHook,
+  recordActivity,
 } from '@coldoutbox/db';
+import { activityReason } from '@coldoutbox/core';
+import { createGoogleIdTokenVerifier, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
 import { AppError, isAppError, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
-import { diagnosticsEnabled, isLoopbackHost, type ApiConfig } from './config.ts';
+import { registerAuthRoutes } from './auth-routes.ts';
+import {
+  diagnosticsEnabled,
+  isLoopbackHost,
+  signInState,
+  testIdentityKeys,
+  trustedProxies,
+  type ApiConfig,
+} from './config.ts';
+import { checkOrigin, isUnsafeMethod } from './security.ts';
+import { sessionTools } from './session.ts';
+import { registerTeamRoutes } from './team-routes.ts';
+import { registerWorkspaceRoutes } from './workspace-routes.ts';
 
 export interface AppDependencies {
   config: ApiConfig;
@@ -50,7 +69,37 @@ export interface AppDependencies {
   boss: PgBoss;
   /** Directory with the built web app, or null to serve the API only. */
   webDist: string | null;
+  /** Google ID token verifier. Omit to build it from configuration; null turns sign-in off. */
+  identity?: GoogleIdTokenVerifier | null;
 }
+
+/**
+ * The verifier the configuration asks for, or null when sign-in is not
+ * configured. Test keys replace Google's only when APP_ENV is test (the
+ * configuration refuses them anywhere else).
+ */
+export function identityFromConfig(config: ApiConfig, logger: Logger): GoogleIdTokenVerifier | null {
+  const state = signInState(config);
+  if (state !== 'available' || config.GOOGLE_CLIENT_ID === undefined) {
+    if (state === 'misconfigured')
+      logger.warn('GOOGLE_CLIENT_ID does not look like a Google web client ID; sign-in is turned off');
+    else logger.info('GOOGLE_CLIENT_ID is not set; sign-in is turned off');
+    return null;
+  }
+  const keys = config.APP_ENV === 'test' ? testIdentityKeys(config) : null;
+  return createGoogleIdTokenVerifier({
+    clientId: config.GOOGLE_CLIENT_ID,
+    ...(keys ? { keys: { mode: 'test-keys' as const, load: () => Promise.resolve(keys) } } : {}),
+  });
+}
+
+/** Google Identity Services endpoints the sign-in page loads (developers.google.com/identity/gsi/web/guides/get-google-api-clientid). */
+const GIS = {
+  script: 'https://accounts.google.com/gsi/client',
+  frame: 'https://accounts.google.com/gsi/',
+  connect: 'https://accounts.google.com/gsi/',
+  style: 'https://accounts.google.com/gsi/style',
+};
 
 const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
 const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
@@ -87,6 +136,13 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   const { config, logger, pool, db, boss } = deps;
   const startedAt = Date.now();
   const production = config.APP_ENV === 'production';
+  const identity = deps.identity === undefined ? identityFromConfig(config, logger) : deps.identity;
+  if (production && !config.TRUST_PROXY) {
+    logger.warn('TRUST_PROXY is not set: behind a reverse proxy, every client shares one rate limit');
+  }
+  if (production && identity?.mode === 'test-keys') {
+    throw new Error('A test identity verifier cannot be used in production.');
+  }
 
   const app = Fastify({
     loggerInstance: logger,
@@ -94,7 +150,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     genReqId: () => randomUUID(),
     requestIdHeader: false,
     bodyLimit: 16 * 1024,
-    trustProxy: false,
+    // Off unless TRUST_PROXY names the reverse proxies; then the client address comes from X-Forwarded-For.
+    trustProxy: trustedProxies(config),
     return503OnClosing: true,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, allErrors: false } },
   });
@@ -109,11 +166,12 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
       useDefaults: false,
       directives: {
         defaultSrc: ["'self'"],
-        scriptSrc: ["'self'"],
-        styleSrc: ["'self'"],
+        scriptSrc: ["'self'", GIS.script],
+        styleSrc: ["'self'", GIS.style],
         imgSrc: ["'self'", 'data:'],
         fontSrc: ["'self'"],
-        connectSrc: ["'self'"],
+        connectSrc: ["'self'", GIS.connect],
+        frameSrc: [GIS.frame],
         objectSrc: ["'none'"],
         baseUri: ["'self'"],
         formAction: ["'self'"],
@@ -122,8 +180,39 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
       },
     },
     hsts: production ? { maxAge: 31_536_000, includeSubDomains: true } : false,
-    referrerPolicy: { policy: 'no-referrer' },
+    // Google Identity Services needs the page origin as referrer, and popups that can message back.
+    // Google recommends no-referrer-when-downgrade when testing over http://localhost.
+    referrerPolicy: { policy: production ? 'strict-origin-when-cross-origin' : 'no-referrer-when-downgrade' },
+    crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
     crossOriginEmbedderPolicy: false,
+  });
+
+  await app.register(cookie, { hook: 'onRequest' });
+  await app.register(rateLimit, {
+    global: true,
+    max: config.API_RATE_LIMIT_PER_MINUTE,
+    timeWindow: 60_000,
+    // Health checks and static files are not limited.
+    allowList: (request) => !request.url.startsWith('/api/') || request.url.startsWith(`${API_PREFIX}/health/`),
+    errorResponseBuilder: (_request, context) =>
+      new AppError('rate_limited', 'Too many requests. Wait a minute and try again.', context.statusCode),
+  });
+
+  // Every change must come from this app's own page. Fetch Metadata and Origin
+  // block cross-site requests before any handler, signed in or not.
+  app.addHook('onRequest', async (request, reply) => {
+    if (!request.url.startsWith('/api/') || !isUnsafeMethod(request.method)) return;
+    const problem = checkOrigin(config, request.headers);
+    if (problem) {
+      request.log.info({ problem }, 'request from another origin refused');
+      return reply.status(403).send({
+        error: {
+          code: 'origin_rejected',
+          message: 'This request did not come from ColdOutbox.',
+          requestId: request.id,
+        },
+      });
+    }
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
@@ -294,6 +383,31 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
       },
     );
   }
+
+  // -------------------------------------------------------------------------
+  // Sign-in, sessions and workspaces.
+  // -------------------------------------------------------------------------
+
+  const tools = sessionTools({ config, db });
+  // Every new workspace is recorded in its own history, in the same transaction.
+  const workspaceCreated =
+    (request: FastifyRequest, actorName: string, how: 'sign-in' | 'request'): WorkspaceCreatedHook =>
+    (tx, workspace) =>
+      recordActivity(tx, {
+        workspaceId: workspace.id,
+        actorUserId: workspace.ownerId,
+        actorName,
+        action: 'workspace.created',
+        reason:
+          how === 'sign-in' ? activityReason.workspaceCreatedAtSignIn() : activityReason.workspaceCreatedOnRequest(),
+        subjectType: 'workspace',
+        subjectId: workspace.id,
+        subjectLabel: workspace.name,
+        correlationId: request.id,
+      });
+  registerAuthRoutes(app, { config, db, identity, tools, onWorkspaceCreated: workspaceCreated });
+  registerWorkspaceRoutes(app, { tools });
+  registerTeamRoutes(app, { config, db, tools, workspaceCreated });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

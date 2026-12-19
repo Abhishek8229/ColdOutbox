@@ -8,6 +8,41 @@
       "when": 1797670792792,
       "tag": "0000_s00_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797683513537,
+      "tag": "0001_s01_accounts_workspaces",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797683531856,
+      "tag": "0002_s01_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797687931713,
+      "tag": "0003_s01_invitations_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797687932565,
+      "tag": "0004_s01_team_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797695067716,
+      "tag": "0005_s01_owner_guard_fail_closed",
+      "breakpoints": true
     }
   ]
 }

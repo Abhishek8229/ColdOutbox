@@ -1,53 +1,163 @@
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
+import { mintIdToken, syntheticIdentity, type FakeGoogleKeys, type SyntheticIdentity } from '../support/fake-google.ts';
 
 /**
  * Every test fails on browser console errors, uncaught page errors, failed
  * requests, server errors and any request that leaves the local test server.
  * A test that aborts requests on purpose lists their URLs in `expectedFailures.urls`;
  * only those may fail.
+ *
+ * Google Identity Services is replaced by a local stand-in served at Google's
+ * real script URL, so the production bundle runs unchanged. Its button returns
+ * an ID token signed by the test issuer, which the API verifies with Google's
+ * library against the test keys (accepted only when APP_ENV=test).
  */
+
+export const STATUS_PATH = '/dev/status';
+const GIS_URL = 'https://accounts.google.com/gsi/client';
+
+export type FakeGoogleMode = 'sign-in' | 'cancel' | 'wrong-audience';
+
+/** Controls the fake Google button of one page. */
+export interface FakeGoogle {
+  /** Sign in as this synthetic person on the next click. */
+  as(person: SyntheticIdentity): void;
+  mode(mode: FakeGoogleMode): void;
+  readonly person: SyntheticIdentity;
+}
+
+function keysFromEnv(): FakeGoogleKeys {
+  const raw = process.env.COLDOUTBOX_E2E_GOOGLE_KEYS;
+  if (!raw) throw new Error('COLDOUTBOX_E2E_GOOGLE_KEYS is set by tests/e2e/global-setup.ts.');
+  return JSON.parse(raw) as FakeGoogleKeys;
+}
+
+const FAKE_GIS = `(() => {
+  let config = null;
+  const id = {
+    initialize(c) { config = c; },
+    renderButton(parent) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'fake-gsi-button';
+      button.textContent = 'Continue with Google';
+      button.addEventListener('click', async () => {
+        const credential = await window.__coldoutboxFakeGoogle(config.nonce);
+        if (credential) config.callback({ credential, select_by: 'btn' });
+      });
+      parent.replaceChildren(button);
+    },
+    disableAutoSelect() {},
+    prompt() {},
+    cancel() {},
+  };
+  window.google = { accounts: { id } };
+})();`;
+
+/** Install the problem watcher and the fake Google library on a page. */
+export async function preparePage(page: Page, baseURL: string, problems: string[], expected: RegExp[] = []) {
+  const origin = new URL(baseURL).origin;
+  const isExpected = (url: string) => expected.some((pattern) => pattern.test(url));
+  await page.route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin !== origin && url.protocol !== 'data:') {
+      problems.push(`blocked external request: ${url.href}`);
+      return route.abort('blockedbyclient');
+    }
+    return route.fallback();
+  });
+  // Registered after the blocker, so it is matched first.
+  await page.route(GIS_URL, (route) => route.fulfill({ contentType: 'text/javascript', body: FAKE_GIS }));
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    // Chromium reports an aborted fetch, or an expected 4xx answer, as a console error naming the resource URL.
+    const url = message.location().url;
+    const text = message.text();
+    if (
+      (text.includes('net::ERR_FAILED') || text.includes('the server responded with a status of 4')) &&
+      isExpected(url)
+    )
+      return;
+    problems.push(`console error: ${message.text()} (${url})`);
+  });
+  page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
+  page.on('requestfailed', (request) => {
+    if (!isExpected(request.url()))
+      problems.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ''}`);
+  });
+  page.on('response', (response) => {
+    if (response.status() >= 500) problems.push(`server error ${String(response.status())}: ${response.url()}`);
+  });
+
+  const keys = keysFromEnv();
+  let person = syntheticIdentity('person');
+  let mode: FakeGoogleMode = 'sign-in';
+  await page.exposeFunction('__coldoutboxFakeGoogle', (nonce: string) => {
+    if (mode === 'cancel') return null;
+    return mintIdToken(keys, person, {
+      nonce,
+      ...(mode === 'wrong-audience' ? { clientId: '999999999999-someotherapp.apps.googleusercontent.com' } : {}),
+    });
+  });
+  const google: FakeGoogle = {
+    as(next) {
+      person = next;
+      mode = 'sign-in';
+    },
+    mode(next) {
+      mode = next;
+    },
+    get person() {
+      return person;
+    },
+  };
+  return google;
+}
+
+export interface Profile {
+  context: BrowserContext;
+  page: Page;
+  google: FakeGoogle;
+}
+
+/** A second, separate browser profile (own cookies), like a different Chrome profile. */
+export async function openProfile(
+  browser: Browser,
+  baseURL: string,
+  problems: string[],
+  expected: RegExp[] = [],
+): Promise<Profile> {
+  const context = await browser.newContext({ baseURL, serviceWorkers: 'block' });
+  const page = await context.newPage();
+  const google = await preparePage(page, baseURL, problems, expected);
+  return { context, page, google };
+}
+
 // An object, not a bare array: Playwright reads an array option as [value, options].
-export const test = base.extend<{ expectedFailures: { urls: RegExp[] }; problems: string[] }>({
+export const test = base.extend<{ expectedFailures: { urls: RegExp[] }; problems: string[]; google: FakeGoogle }>({
   expectedFailures: [{ urls: [] }, { option: true }],
   problems: [
     async ({ page, baseURL, expectedFailures }, use) => {
       const problems: string[] = [];
-      const origin = new URL(baseURL ?? 'http://127.0.0.1').origin;
-      const expected = (url: string) => expectedFailures.urls.some((pattern) => pattern.test(url));
-      await page.route('**/*', (route) => {
-        const url = new URL(route.request().url());
-        if (url.origin !== origin && url.protocol !== 'data:') {
-          problems.push(`blocked external request: ${url.href}`);
-          return route.abort('blockedbyclient');
-        }
-        return route.fallback();
-      });
-      page.on('console', (message) => {
-        if (message.type() !== 'error') return;
-        // Chromium reports an aborted fetch as a console error naming the resource URL.
-        const url = message.location().url;
-        if (message.text().includes('net::ERR_FAILED') && expected(url)) return;
-        problems.push(`console error: ${message.text()} (${url})`);
-      });
-      page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
-      page.on('requestfailed', (request) => {
-        if (!expected(request.url()))
-          problems.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ''}`);
-      });
-      page.on('response', (response) => {
-        if (response.status() >= 500) problems.push(`server error ${String(response.status())}: ${response.url()}`);
-      });
+      const google = await preparePage(page, baseURL ?? 'http://127.0.0.1', problems, expectedFailures.urls);
+      (page as Page & { fakeGoogle?: FakeGoogle }).fakeGoogle = google;
       await use(problems);
       expect(problems, 'browser problems during the test').toEqual([]);
     },
     { auto: true },
   ],
+  // The auto problems fixture runs first and installs the stand-in on the page.
+  google: async ({ page }, use) => {
+    const google = (page as Page & { fakeGoogle?: FakeGoogle }).fakeGoogle;
+    if (!google) throw new Error('The fake Google library was not installed.');
+    await use(google);
+  },
 });
 
 export { expect };
 
 export async function openStatus(page: Page): Promise<void> {
-  await page.goto('/');
+  await page.goto(STATUS_PATH);
   await expect(page.getByRole('heading', { level: 1, name: 'cold email made simple.' })).toBeVisible();
 }
 
@@ -65,4 +175,11 @@ export async function startJob(page: Page, button: 'run a synthetic job' | 'run 
   expect(response.status()).toBe(202);
   const { id } = (await response.json()) as { id: string };
   return page.getByRole('row').filter({ has: page.locator(`[title="${id}"]`) });
+}
+
+/** Sign in through the sign-in screen as `person` and wait for the workspace home. */
+export async function signInAs(page: Page, google: FakeGoogle, person: SyntheticIdentity, path = '/') {
+  google.as(person);
+  await page.goto(path);
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
 }

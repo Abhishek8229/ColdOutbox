@@ -1,0 +1,64 @@
+import { sql } from 'drizzle-orm';
+import type { Database, Transaction } from './client.ts';
+
+/**
+ * Row security context. Every query on an S01 table runs inside
+ * withDbContext(), which opens a transaction and sets the context with
+ * set_config(name, value, true). The settings are transaction-local, so they
+ * disappear at commit or rollback and a pooled connection never carries one
+ * request's identity or workspace into the next. Without context, row security
+ * denies everything.
+ */
+export interface DbContext {
+  userId?: string | null;
+  workspaceId?: string | null;
+  sessionTokenHash?: string | null;
+  loginBindingHash?: string | null;
+  loginIssuer?: string | null;
+  loginSubject?: string | null;
+  invitationTokenHash?: string | null;
+}
+
+const SETTINGS: Record<keyof DbContext, string> = {
+  userId: 'coldoutbox.user_id',
+  workspaceId: 'coldoutbox.workspace_id',
+  sessionTokenHash: 'coldoutbox.session_token_hash',
+  loginBindingHash: 'coldoutbox.login_binding_hash',
+  loginIssuer: 'coldoutbox.login_issuer',
+  loginSubject: 'coldoutbox.login_subject',
+  invitationTokenHash: 'coldoutbox.invitation_token_hash',
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HASH = /^[0-9a-f]{64}$/;
+
+function validate(key: keyof DbContext, value: string): void {
+  const ok =
+    key === 'userId' || key === 'workspaceId'
+      ? UUID.test(value)
+      : key.endsWith('Hash')
+        ? HASH.test(value)
+        : value.length > 0 && value.length <= 300;
+  if (!ok) throw new Error(`Invalid database context value for ${key}.`);
+}
+
+/** Set (or change) context keys inside an open transaction. Keys not given are left as they are. */
+export async function setDbContext(tx: Transaction, ctx: DbContext): Promise<void> {
+  const parts = (Object.keys(ctx) as (keyof DbContext)[]).map((key) => {
+    const value = ctx[key] ?? '';
+    if (value !== '') validate(key, value);
+    return sql`set_config(${SETTINGS[key]}, ${value}, true)`;
+  });
+  if (parts.length === 0) return;
+  await tx.execute(sql`select ${sql.join(parts, sql`, `)}`);
+}
+
+/** Run `fn` in a transaction that carries exactly this context. */
+export function withDbContext<T>(db: Database, ctx: DbContext, fn: (tx: Transaction) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    const full: DbContext = {};
+    for (const key of Object.keys(SETTINGS) as (keyof DbContext)[]) full[key] = ctx[key] ?? null;
+    await setDbContext(tx, full);
+    return fn(tx);
+  });
+}

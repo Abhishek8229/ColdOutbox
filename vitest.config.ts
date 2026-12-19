@@ -18,6 +18,8 @@ const shared = {
       '@coldoutbox/runtime': source('./packages/runtime/src/index.ts'),
       '@coldoutbox/db': source('./packages/db/src/index.ts'),
       '@coldoutbox/contracts': source('./packages/contracts/src/index.ts'),
+      '@coldoutbox/core': source('./packages/core/src/index.ts'),
+      '@coldoutbox/providers': source('./packages/providers/src/index.ts'),
     },
   },
 };

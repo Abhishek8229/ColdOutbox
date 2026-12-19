@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, node, openStatus, startJob, test } from './fixtures.ts';
+import { STATUS_PATH, expect, node, openStatus, startJob, test } from './fixtures.ts';
 
 test.describe('development status page', () => {
   test('shows the identity, the preview label and the real state of every component', async ({ page }) => {
@@ -88,7 +88,7 @@ test.describe('loading, error and recovery states', () => {
       await gate;
       await route.fallback();
     });
-    await page.goto('/');
+    await page.goto(STATUS_PATH);
     await expect(page.getByRole('status')).toHaveText('Checking each part.');
     await expect(page.locator('.node--skeleton')).toHaveCount(4);
     release();
@@ -98,7 +98,7 @@ test.describe('loading, error and recovery states', () => {
   test('explains an unreachable API, without guessing, and recovers on retry', async ({ page }) => {
     let down = true;
     await page.route('**/api/v1/system/status', (route) => (down ? route.abort('failed') : route.fallback()));
-    await page.goto('/');
+    await page.goto(STATUS_PATH);
     await expect(node(page, 'api')).toContainText('not answering');
     await expect(node(page, 'database')).toContainText('unknown');
     await expect(node(page, 'background worker')).toContainText('unknown');

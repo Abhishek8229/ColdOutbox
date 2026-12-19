@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development. Not usable for email yet.** Stage S00, the engineering foundation, is in final review: a reproducible workspace, an isolated local database, migrations, a background job queue and worker, an API, a development status page and automated tests with CI. No product feature exists yet. There is no sign-in, mailbox connection, contact import, campaign or sending.
+**Early development. Not usable for email yet.** Stage S00, the engineering foundation, is complete. Stage S01 is in progress: Continue with Google, private workspaces, teams with roles, data isolation between workspaces and an activity history. There is still no mailbox connection, contact import, campaign or sending. Signing in never gives ColdOutbox access to your email.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -42,7 +42,7 @@ These are planned, not available. See the PRD for the full register of 72 confir
 - pnpm through Corepack or any pnpm 10+. The repository pins pnpm 12.30.1 in `package.json`, and pnpm switches to it automatically.
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) with Linux containers (Docker Compose v2).
 
-No email, AI, payment or cloud account is needed.
+No email, AI, payment or cloud account is needed. To sign in you need your own Google OAuth web client ID (below). Everything else, including every automated test, works without one.
 
 ### First run
 
@@ -57,7 +57,31 @@ pnpm dev
 - `pnpm db:migrate` applies migrations and installs the job queue schema.
 - `pnpm dev` starts the API, the worker and the web dev server with reload on change.
 
-Open <http://127.0.0.1:5310/> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.
+### Google sign-in
+
+Sign-in uses Google Identity Services with your own OAuth **web** client ID. No client secret or API key is used.
+
+1. In your own Google Cloud project, create an OAuth client of type _Web application_.
+2. Add these Authorized JavaScript origins: `http://localhost`, `http://localhost:5310` and `http://127.0.0.1:5310`. No redirect URI is needed.
+3. Put the client ID in `.env` as `GOOGLE_CLIENT_ID=...`. `pnpm setup:local` never overwrites it. Restart `pnpm dev` after changing it.
+
+Open <http://localhost:5310/> and choose **Continue with Google**. Keep one sign-in on one host: cookies for `localhost` and `127.0.0.1` are separate. Without a client ID, or with one that does not look like a Google web client ID, the sign-in screen says that sign-in is not set up and nothing else breaks.
+
+Production additionally needs `PUBLIC_ORIGIN` (an `https://` origin). Cookies then use the `__Host-` prefix and `Secure`. Behind a reverse proxy, set `TRUST_PROXY` to the proxy's address so rate limits apply per client.
+
+### Checking sign-in and teams by hand
+
+Automated tests never use a real Google account. To check the live flow, use two of your own Google accounts in two separate browser profiles (or one normal and one private window), both on `http://localhost:5310`.
+
+1. **Separate workspaces.** Sign in with account A in profile 1 and account B in profile 2. Each lands in its own private workspace with only itself on the Team page. Copy A's workspace address from the address bar and open it in profile 2: B sees "You no longer have access to this workspace" and nothing of A's.
+2. **Invitation.** In profile 1, open Team, enter B's address, choose a role and select **Create invitation link**. Copy the link. In profile 2, open it, check the workspace, inviter and role, and select **Join**. B now has both workspaces in the Workspace switcher. Opening the same link again says it has already been used.
+3. **Role change.** In profile 1, change B's role on the Team page. In profile 2, reload: the home page shows the new role, and as Viewer or Reviewer the Activity tab disappears.
+4. **Removal.** In profile 1, select **Remove** next to B and confirm. In profile 2, reload: B no longer has access, and the switcher no longer lists A's workspace.
+5. **History.** In profile 1, open Activity. Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
+
+### Development status page
+
+Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.
 
 Stop `pnpm dev` with Ctrl+C. Stop the database with `pnpm db:down`. `pnpm db:reset` deletes the local database volume and all local data.
 
@@ -81,7 +105,7 @@ The development status page and synthetic jobs are only available when `APP_ENV`
 | `pnpm db:check`                  | The committed SQL migrations match the Drizzle schema. Needs no database.                                                 |
 | `pnpm audit --prod`              | Known advisories in production dependencies. Needs the npm registry, so a new advisory can fail it without a code change. |
 | `pnpm test`                      | Unit tests.                                                                                                               |
-| `pnpm test:integration`          | Database, migration, queue, worker, shutdown, crash-recovery and API tests on real PostgreSQL.                            |
+| `pnpm test:integration`          | Database, migration, row security, sign-in, session, team, queue, worker, shutdown and API tests on real PostgreSQL.      |
 | `pnpm build`                     | Production build of every package and the web app.                                                                        |
 | `pnpm test:smoke`                | Starts the built API and worker, checks readiness, heartbeat, a synthetic job and clean shutdown.                         |
 | `pnpm test:e2e`                  | Browser tests with Playwright on desktop and phone sizes, including accessibility checks with axe-core.                   |
@@ -89,18 +113,20 @@ The development status page and synthetic jobs are only available when `APP_ENV`
 
 Integration, smoke and browser tests need `pnpm setup:local` first. They create their own temporary databases and roles and remove them afterwards. Browser tests need Chromium once: `pnpm exec playwright install chromium`. Smoke and browser tests run the production build, so run `pnpm build` before them.
 
-All tests use synthetic data and local processes only.
+All tests use synthetic data and local processes only. Sign-in tests use a signing key generated for each run instead of Google's; the API accepts such keys only when `APP_ENV=test`. Browser tests serve a local stand-in at Google's script address, so no test needs a real Google account or network access to Google.
 
 ## Repository structure
 
 ```text
 apps/
   api/        Fastify API. Serves the built web app, health checks and development diagnostics.
-  web/        React and Vite status page (development preview).
+  web/        React and Vite app: sign-in, workspaces, team and activity, plus the development status page.
   worker/     Background worker. Processes queued jobs. No public listener.
 packages/
   contracts/  Request and response schemas shared by the API and the web app.
-  db/         Schema, migrations, roles, transactions, the pg-boss job queue and query functions.
+  core/       Pure business rules: roles, permissions and membership decisions.
+  db/         Schema, migrations, row security, transactions, the pg-boss job queue and query functions.
+  providers/  Provider adapters. S01: Google ID token verification.
   runtime/    Configuration validation, logging with redaction and graceful shutdown.
 ops/local/    Docker Compose file for the local database.
 scripts/      Setup, verification, documentation and CI gate scripts.
@@ -113,7 +139,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 
 ## Current limitations
 
-- Only the engineering foundation exists. Every product feature is still planned.
+- Only sign-in, workspaces and teams exist. Mailboxes, contacts, campaigns and sending are still planned.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.

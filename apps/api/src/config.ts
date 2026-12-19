@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { isPlausibleGoogleClientId } from '@coldoutbox/providers';
 import { commonEnvShape, databaseUrlRules, parseEnv, port, positiveInt, postgresUrl } from '@coldoutbox/runtime';
 
 /** Built web assets, relative to this file in both src/ and dist/. */
@@ -16,9 +17,85 @@ export const apiEnvShape = {
   WEB_DIST_DIR: z.string().trim().min(1).optional(),
   /** A worker heartbeat older than this is reported as stale. */
   WORKER_STALE_AFTER_SECONDS: positiveInt(30, 3600),
+
+  /**
+   * Public OAuth web client ID for "Continue with Google". No client secret is
+   * used. Missing or malformed: sign-in is turned off and the API says why.
+   */
+  GOOGLE_CLIENT_ID: z.string().trim().optional(),
+  /** The exact browser origin in production, for example https://coldoutbox.example.com. Required in production. */
+  PUBLIC_ORIGIN: z.string().trim().optional(),
+  /** Sign out after this long without activity. */
+  SESSION_IDLE_MINUTES: positiveInt(720, 10_080),
+  /** Sign out after this long regardless of activity. */
+  SESSION_ABSOLUTE_HOURS: positiveInt(168, 720),
+  /** How long an invitation link stays usable. */
+  INVITATION_TTL_HOURS: positiveInt(168, 720),
+  /** Per address, per minute, for sign-in requests. */
+  AUTH_RATE_LIMIT_PER_MINUTE: positiveInt(20, 10_000),
+  /** Per client address, per minute, for other API requests. */
+  API_RATE_LIMIT_PER_MINUTE: positiveInt(300, 100_000),
+  /**
+   * Addresses or CIDR ranges of the reverse proxies in front of the API,
+   * comma-separated, for example 127.0.0.1 or 10.0.0.0/8. Only then is the
+   * client address taken from X-Forwarded-For, so rate limits apply per client
+   * instead of to everyone behind the proxy. Unset: no proxy is trusted.
+   */
+  TRUST_PROXY: z.string().trim().optional(),
+  /**
+   * Automated tests only: JSON object of key ID to PEM public key used instead
+   * of Google's published keys. Refused unless APP_ENV is test.
+   */
+  AUTH_TEST_IDP_KEYS: z.string().trim().optional(),
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;
+
+export type SignInState = 'available' | 'not_configured' | 'misconfigured';
+
+/** Whether real sign-in can run with this configuration. Never returns the value itself. */
+export function signInState(config: Pick<ApiConfig, 'GOOGLE_CLIENT_ID'>): SignInState {
+  if (config.GOOGLE_CLIENT_ID === undefined) return 'not_configured';
+  return isPlausibleGoogleClientId(config.GOOGLE_CLIENT_ID) ? 'available' : 'misconfigured';
+}
+
+function parseTestKeys(raw: string): Record<string, string> | null {
+  try {
+    const value = JSON.parse(raw) as unknown;
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+    const entries = Object.entries(value as Record<string, unknown>);
+    if (entries.length === 0) return null;
+    for (const [kid, pem] of entries) {
+      if (kid.length === 0 || typeof pem !== 'string' || !pem.includes('-----BEGIN PUBLIC KEY-----')) return null;
+    }
+    return Object.fromEntries(entries) as Record<string, string>;
+  } catch {
+    return null;
+  }
+}
+
+export function testIdentityKeys(config: Pick<ApiConfig, 'AUTH_TEST_IDP_KEYS'>): Record<string, string> | null {
+  return config.AUTH_TEST_IDP_KEYS ? parseTestKeys(config.AUTH_TEST_IDP_KEYS) : null;
+}
+
+const PROXY_ENTRY = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
+
+/** The trusted proxy list, or false when none is configured. */
+export function trustedProxies(config: Pick<ApiConfig, 'TRUST_PROXY'>): string[] | false {
+  if (!config.TRUST_PROXY) return false;
+  return config.TRUST_PROXY.split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+}
+
+function isOrigin(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === value && (url.protocol === 'https:' || url.protocol === 'http:');
+  } catch {
+    return false;
+  }
+}
 
 export function loadApiConfig(env: Record<string, string | undefined>) {
   return parseEnv(apiEnvShape, env, {
@@ -26,6 +103,25 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
       const problems = databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL });
       if (c.WEB_DIST_DIR !== undefined && !existsSync(c.WEB_DIST_DIR))
         problems.push('WEB_DIST_DIR: directory does not exist');
+      if (c.AUTH_TEST_IDP_KEYS !== undefined) {
+        if (c.APP_ENV !== 'test')
+          problems.push('AUTH_TEST_IDP_KEYS: test sign-in keys are refused outside APP_ENV=test');
+        else if (parseTestKeys(c.AUTH_TEST_IDP_KEYS) === null)
+          problems.push('AUTH_TEST_IDP_KEYS: must be a JSON object of key ID to PEM public key');
+      }
+      if (c.TRUST_PROXY !== undefined) {
+        const entries = c.TRUST_PROXY.split(',')
+          .map((entry) => entry.trim())
+          .filter(Boolean);
+        if (entries.length === 0 || !entries.every((entry) => PROXY_ENTRY.test(entry)))
+          problems.push('TRUST_PROXY: must be a comma-separated list of IP addresses or CIDR ranges');
+      }
+      if (c.PUBLIC_ORIGIN !== undefined && !isOrigin(c.PUBLIC_ORIGIN))
+        problems.push('PUBLIC_ORIGIN: must be an origin such as https://coldoutbox.example.com, with no path');
+      if (c.APP_ENV === 'production') {
+        if (c.PUBLIC_ORIGIN === undefined) problems.push('PUBLIC_ORIGIN: required in production');
+        else if (!c.PUBLIC_ORIGIN.startsWith('https://')) problems.push('PUBLIC_ORIGIN: production requires https');
+      }
       return problems;
     },
   });

@@ -30,11 +30,13 @@
     "build": "pnpm -r build"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
     "@coldoutbox/contracts": "workspace:*",
+    "@coldoutbox/core": "workspace:*",
     "@coldoutbox/db": "workspace:*",
+    "@coldoutbox/providers": "workspace:*",
     "@coldoutbox/runtime": "workspace:*",
     "@eslint/js": "10.0.1",
-    "@axe-core/playwright": "4.14.1",
     "@playwright/test": "1.66.1",
     "@types/node": "24.19.5",
     "@types/pg": "8.23.1",
@@ -42,6 +44,7 @@
     "eslint": "10.17.0",
     "eslint-config-prettier": "10.2.0",
     "eslint-plugin-react-hooks": "7.1.1",
+    "fastify": "5.12.10",
     "globals": "17.15.0",
     "markdownlint-cli2": "0.25.0",
     "pg": "8.23.1",

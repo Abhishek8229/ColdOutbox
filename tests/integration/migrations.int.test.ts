@@ -55,14 +55,24 @@ describe('migrations on a fresh database', () => {
     expect(report).toMatchObject({
       appliedBefore: 0,
       appliedAfter: readMigrationJournal().length,
-      latest: '0000_s00_foundation',
+      latest: readMigrationJournal().at(-1)?.tag,
     });
 
     const tables = await query<{ table_name: string }>(
       database.url,
       `select table_name from information_schema.tables where table_schema = 'coldoutbox' order by table_name`,
     );
-    expect(tables.rows.map((r) => r.table_name)).toEqual(['diagnostic_runs', 'service_heartbeats']);
+    expect(tables.rows.map((r) => r.table_name)).toEqual([
+      'activity_events',
+      'diagnostic_runs',
+      'invitations',
+      'login_attempts',
+      'memberships',
+      'service_heartbeats',
+      'sessions',
+      'users',
+      'workspaces',
+    ]);
 
     const boss = createBoss({ connectionString: database.url, role: 'api', logger: silentLogger, max: 2 });
     await boss.start();
@@ -238,6 +248,87 @@ function migrationsFolderWith(extra: { tag: string; when: number; sql: string }[
     },
   };
 }
+
+/** A copy of the real migrations folder cut back to the release that ended with lastTag. */
+function migrationsFolderUpTo(lastTag: string): { folder: string; cleanup: () => void } {
+  const folder = mkdtempSync(join(tmpdir(), 'coldoutbox-migrations-'));
+  cpSync(MIGRATIONS_FOLDER, folder, { recursive: true });
+  const journalPath = join(folder, 'meta', '_journal.json');
+  const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { tag: string }[] };
+  const keep = journal.entries.findIndex((entry) => entry.tag === lastTag);
+  if (keep < 0) throw new Error(`No migration ${lastTag}`);
+  for (const entry of journal.entries.slice(keep + 1)) rmSync(join(folder, `${entry.tag}.sql`));
+  journal.entries = journal.entries.slice(0, keep + 1);
+  writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+  return {
+    folder,
+    cleanup: () => {
+      rmSync(folder, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('upgrade from the S00 release', () => {
+  it('keeps S00 data and adds the S01 tables with row security', async () => {
+    const database = await createTestDatabase(cluster, { migrated: false });
+    const s00 = migrationsFolderUpTo('0000_s00_foundation');
+    try {
+      await runMigrations({
+        migrationUrl: database.migrationUrl,
+        runtimeRole: cluster.runtime.name,
+        logger: silentLogger,
+        folder: s00.folder,
+      });
+      await query(
+        database.url,
+        `insert into coldoutbox.diagnostic_runs (request_key, outcome) values ('upgrade-check', 'succeed')`,
+      );
+      await query(
+        database.url,
+        `insert into coldoutbox.service_heartbeats (instance_id, service, version, started_at, last_seen_at)
+         values (gen_random_uuid(), 'worker', 's00', now(), now())`,
+      );
+
+      const report = await runMigrations({
+        migrationUrl: database.migrationUrl,
+        runtimeRole: cluster.runtime.name,
+        logger: silentLogger,
+      });
+      expect(report).toMatchObject({ appliedBefore: 1, appliedAfter: readMigrationJournal().length });
+
+      const kept = await query<{ n: number }>(
+        database.url,
+        `select (select count(*) from coldoutbox.diagnostic_runs where request_key = 'upgrade-check')::int
+              + (select count(*) from coldoutbox.service_heartbeats where version = 's00')::int as n`,
+      );
+      expect(kept.rows[0]?.n).toBe(2);
+      const secured = await query<{ relname: string }>(
+        database.url,
+        `select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'coldoutbox' and c.relkind = 'r' and c.relrowsecurity and c.relforcerowsecurity
+          order by 1`,
+      );
+      expect(secured.rows.map((r) => r.relname)).toEqual(
+        expect.arrayContaining([
+          'activity_events',
+          'invitations',
+          'login_attempts',
+          'memberships',
+          'sessions',
+          'users',
+          'workspaces',
+        ]),
+      );
+      expect(
+        (await getMigrationStatus({ query: (text: string, values?: unknown[]) => query(database.url, text, values) }))
+          .consistent,
+      ).toBe(true);
+    } finally {
+      s00.cleanup();
+      await database.drop();
+    }
+  });
+});
 
 describe('failed and invalid migrations', () => {
   const latest = () => readMigrationJournal().at(-1)!.createdAt;
