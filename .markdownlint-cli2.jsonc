@@ -1,0 +1,27 @@
+{
+  // Structural Markdown checks. Line length, table alignment, heading-level
+  // jumps, bold subtitles and bare URLs are prose style choices used in the
+  // owner documents (AGENTS.md, PRD.md, ARCHITECTURE.md), so they are not
+  // enforced. The owner documents are not reformatted by tooling.
+  "config": {
+    "default": true,
+    "MD001": false,
+    "MD013": false,
+    "MD034": false,
+    "MD036": false,
+    "MD024": { "siblings_only": true },
+    "MD033": false,
+    "MD041": false,
+    "MD060": false
+  },
+  "globs": ["**/*.md"],
+  "ignores": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/test-results/**",
+    "**/playwright-report/**",
+    ".tools/**",
+    ".hallmark/**",
+    "reports/**"
+  ]
+}

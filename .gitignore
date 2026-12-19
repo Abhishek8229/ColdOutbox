@@ -1,0 +1,98 @@
+# ---------------------------------------------------------------------------
+# ColdOutbox ignore rules. Keep secrets, personal data and generated output out
+# of the public repository. Safe examples are re-included explicitly below.
+# ---------------------------------------------------------------------------
+
+# Private owner documents and personal data
+Cold-Email-Platform-Features.docx
+*.docx
+*.xlsx
+*.xls
+*.numbers
+/private/
+/exports/
+/leads/
+/personal/
+*lead*export*.csv
+*leads*.csv
+# Intentionally generated synthetic fixtures are allowed.
+!tests/fixtures/**
+
+# Environment files and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+*.keystore
+credentials*.json
+client_secret*.json
+service-account*.json
+token*.json
+*.secret
+.npmrc.local
+
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build output
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+.vite/
+.turbo/
+.cache/
+
+# Test artifacts (may contain screenshots, traces or logs)
+test-results/
+playwright-report/
+blob-report/
+reports/
+*.trace.zip
+
+# Logs and temporary files
+logs/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+tmp/
+temp/
+*.tmp
+*.temp
+
+# Local databases and Docker data
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.backup
+pgdata/
+docker-data/
+volumes/
+
+# Local tools, editor and OS files
+/.tools/
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local AI agent session data and design-tool caches
+.kiro/sessions/
+.kiro/settings/
+.claude/
+.cursor/
+.codex/
+.aider*
+.hallmark/

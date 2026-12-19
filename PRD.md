@@ -1,0 +1,237 @@
+# ColdOutbox — Product requirements
+
+*Cold email made simple. Built for inboxes. No cost to start. Low cost to run.*
+
+**Planned product, 19 December 2026**
+
+[How it works and build order](ARCHITECTURE.md) · [Instructions for coding agents](AGENTS.md)
+
+ColdOutbox lets someone bring their own contacts, connect mailboxes, prepare a campaign and handle replies in one place. A person can do the entire job without AI. The most important result is knowing **who will receive what, why it is allowed, and when sending will stop**.
+
+This is the product contract for the public service and the self-hosted edition. All features below still need implementation and testing. The numbers below come from the approved feature document. Later decisions about public access and AI payments are listed separately so the original 110 decisions remain traceable.
+
+| Original decision | Count | Meaning |
+|---|---:|---|
+| Confirmed | 72 | 60 core features and 12 additions. Google Postmaster Tools comes last. |
+| Postponed | 6 | Do not build until the owner reopens them. |
+| Rejected | 32 | Excluded practices and promises the product cannot make. |
+| Undecided | 0 | The original feature review is complete. |
+
+**Reading guide.** Start with sections 1–4 for the user experience. Section 5 is the build checklist. Sections 6–8 explain what stays out, how to test success and what must be proven before launch.
+
+## 1. Who this serves
+
+- **An individual looking for work** can organize contacts, write in their own voice and see which conversations led to interest, referrals or interviews. A job-search campaign allows one follow-up at most.
+- **A public user** can sign up with Google, start in a private workspace and use the manual features for free. No invitation or owner approval is required to sign up.
+- **A small team** can share a workspace while controlling who may read replies, approve drafts, spend credits or start campaigns.
+- **A self-hosting operator** can fork the public repository, use their own accounts and run the core product without the original operator’s server, secrets, credits or permission.
+
+### First workload and boundaries
+
+Design and test for three sending domains, nine Google Workspace mailboxes and 10,000–12,000+ imported records. These are the founder’s limits and test case. Other workspaces have configurable limits. At 12,000 distinct eligible recipients, one initial message and one follow-up would mean **at most 24,000 planned messages** before exclusions. This calculation sets test size only.
+
+The founder originally targeted the start of readiness checks around 28 December 2026, first outreach around 11 January 2027 and completion by early April 2027. Mailbox purchase was still pending. Dates never authorize a send. There is no 14-day automatic unlock. The personal Gmail account stays outside outreach, including tests, fallback senders and Reply-To. The owner may use Google identity alone to sign in.
+
+**Provider rules can prevent the original campaign.** A professional address, an import marked VALID, and an AI-written introduction do not establish permission. [AWS](https://aws.amazon.com/aup/) prohibits facilitating unsolicited mass email. [Google’s Workspace rules](https://developers.google.com/workspace/workspace-api-user-data-developer-policy) restrict unsolicited commercial mail and using multiple accounts to bypass controls. [Microsoft](https://learn.microsoft.com/en-us/defender-office-365/outbound-spam-protection-about) also restricts abusive sending. A third-party list must never be scheduled for unsolicited bulk outreach. Import, organize, draft and simulate remain useful when sending is unavailable.
+
+## 2. The experience
+
+A **workspace** is a private area for one user or team. A **mailbox** is an email account they connect. A **campaign** is a group of messages with an audience, review method and schedule. A **bounce** is a delivery failure. A **hold** keeps a message from leaving until someone resolves the reason.
+
+The home screen offers three actions in order. Returning users see replies needing attention, paused work and the next scheduled messages first. Keep the emergency stop visible wherever sending is possible.
+
+1. **Connect inboxes.** Sign in with Google. Separately choose Google Workspace or Microsoft under Mailboxes. Explain what the user is allowing, which mailbox was selected and how to disconnect it. Show missing safety checks plainly.
+2. **Load leads.** Upload a spreadsheet, confirm columns, preview duplicates and exclusions, then save a list. No contacts are discovered for the user. No message is scheduled by importing a file.
+3. **Launch a campaign.** Pick a saved audience and approved sender accounts. Choose timing, follow-ups and supervision. Type the email or request a draft. Preview the actual recipient, subject, body and links. Simulate first. Launch only the eligible, approved set after an explicit confirmation.
+
+The inbox then becomes the daily work area. A reply cancels outstanding follow-ups as soon as it is observed. A human handles the conversation. A referral, interview or offer is a user-entered outcome, never inferred from a site visit.
+
+**Example.** A user imports 100 contacts. Four are repeated rows, six distinct contacts previously opted out, and another ten have no evidence supporting this campaign. With no other problems the preview shows 80 eligible people and at most 160 messages for a one-follow-up campaign. A reply before the follow-up cancels that reminder. The history tells the user why.
+
+### Screens and interaction
+
+| Area | What the user sees first |
+|---|---|
+| Overview | Needs attention, incoming replies, upcoming sends, current pauses and a stop button. |
+| Mailboxes and deliverability | Domains grouped above mailboxes, evidence, last check time, problems and next action. |
+| Leads | A searchable table with saved filters, count of unique results, list membership and contact/company details. |
+| Campaigns | Audience, sequence, schedule, approval mode, test, simulation and launch. Make research opt-in per campaign. |
+| Approvals | Exact draft alongside the facts used, changes since review, warnings, approve, edit and reject. |
+| Inbox | Conversations by sender, unread state, manual response, interested handoff and stop contact. |
+| Results and settings | Campaign outcomes, activity history, team permissions, AI balance, connections, privacy and export. |
+
+Use plain language, readable spacing and restrained motion. On a phone, expose the next action and a compact contact card before secondary details. Support keyboard navigation, visible focus, text alongside color, reduced motion and screen reader announcements for errors and long jobs. Target [WCAG 2.2 AA](https://www.w3.org/TR/WCAG22/). Every main view has loading, empty, incomplete, error and retry states.
+
+## 3. Decisions made after the feature review
+
+These requirements apply alongside the original register. They do not reopen subscription billing or the general cost dashboard.
+
+| Key | Decision | Acceptance example |
+|---|---|---|
+| PUB | Public signup through **Continue with Google** only. No password accounts, Microsoft login or approval queue. | A new Google user gets an empty private workspace. Signing in grants no Gmail read or send access. |
+| OWN | Public code, self-hosting and a free manual path. Users provide their own service accounts. | On a fresh installation without AI or payment credentials, manual drafting, approvals and simulation work. Mail use still requires an authorized provider. |
+| TRY | Offer **10 successful hosted AI email drafts** to one eligible account per IP address and once per Google identity. | Two simultaneous first requests cannot create two grants. The 11th draft offers manual writing, a personal provider key or a one-time top-up. Shared-network users retain free manual access. |
+| KEY | Wiro is the initial candidate for hosted drafting. Also support a user-supplied AI key and text pasted from another tool. | A personal-key request cannot consume operator funds. A failed key never switches to a different paid account. |
+| PAY | One-time packs of ColdOutbox drafting units. No subscription, automatic recharge or charge for sending. | A confirmed payment adds units once, even when the payment provider repeats the notice. A failed payment adds none. |
+| BUD | Protect the personal AI balance and shared hosting budget. | When the operator’s separate trial allowance is exhausted, say so before any paid call. Manual use and existing purchased balances remain visible. Never debit an undisclosed source. |
+
+**Where these ship.** PUB starts in S01. OWN spans S00 through S09. KEY starts in S07. TRY, PAY and BUD are S08. Each applies to the public release tests in S09.
+
+**Counting AI use.** One usable new email draft costs one draft unit. Show the count before starting a batch. An explicit regeneration counts again, an edit does not. A failed or empty result costs the user zero. Reserve a unit while an outcome is uncertain. Show pending status and a support route. Company research and reply labels must not silently consume draft units. Offer them using a supported personal key or a separately approved allowance with clear terms.
+
+The proposed trial is a product target. Enable it only after funding, usage rights and privacy checks. [Wiro’s terms](https://wiro.ai/agreement/terms-of-service) restrict spam and certain promotional uses. Its [service credits](https://wiro.ai/agreement/service-credit-terms/) cannot be sold or transferred. Do not promise a funded trial, take payments or resell provider credits before clearing the model, provider and payment arrangements. The tagline describes the free software and manual tier. Users may still pay for mailboxes, hosting and optional services.
+
+## 4. What approval means
+
+| Mode | What the person approves | What happens after a change |
+|---|---|---|
+| Individual, the default | One rendered message to one recipient from one sender, including each follow-up. | Editing, regeneration or sender/recipient changes require fresh approval. |
+| Batch | The selected, visible versions with an explicit count and a reviewable list. | Unselected or newly added contacts stay out. Changed items return for review. |
+| Campaign | A frozen audience, sender set, schedule, templates, allowed facts, writing style, sequence, variants and automation settings. | A changed plan returns for approval. Automatic drafts outside the approved boundaries go to individual review. |
+| Per-campaign choice | Each campaign chooses its own mode. | Changing the mode never grants approval retroactively. |
+
+The quality checker uses ordinary rules initially. Example warning — “The subject is all capitals.” Users can tick **I reviewed this warning** and proceed. Missing details are identified. An unresolved required recipient or an unrendered placeholder must be fixed before a message exists for approval. The warning checkbox never changes contact permission, suppression, sender restrictions, privacy rules or the emergency stop.
+
+**Example of a hard stop.** A reviewed email is queued at 9:00. The contact opts out at 9:02. The worker checks at 9:05 and records “Cancelled — opted out.” Even an owner cannot tick a box to send it. No other campaign can pick it up later.
+
+**Three separate decisions** govern an email. The contact must be eligible, the message must be approved, and sending must still be safe at the moment of dispatch. A user can pause a campaign, a mailbox, a domain or the workspace. Stop prevents new handoffs. A message already handed to a provider may still arrive. Resume is explicit and repeats the checks.
+
+## 5. Feature register and acceptance checks
+
+Every row is a planned requirement. The last column names the first stage that must prove it, as defined in [the build sequence](ARCHITECTURE.md#build-sequence). Provider tests start with simulated accounts. Real connections have an additional release check.
+
+### Accounts and protection
+
+| ID | Feature | What must be demonstrably true | Stage |
+|---|---|---|---|
+| 1.01 | Multiple mailboxes | Connect nine independent test mailboxes and show each once. Aliases do not create extra capacity. | S03 |
+| 1.02 | Domain management | Group three mailboxes under each test domain and show combined activity. | S03 |
+| 1.03 | Domain health checks | Explain SPF, DKIM, DMARC and receiving checks. Separate a published record from a passing message test. | S04 |
+| 1.04 | Connection monitoring | Revoked access marks the mailbox disconnected and stops its work. | S03 |
+| 1.05 | Daily limits | Concurrent work respects the mailbox, domain, campaign and workspace budgets together. | S06 |
+| 1.06 | Mailbox activity | Show accepted messages, failures and human replies for the selected sender and period. | S07 |
+| 1.07 | Emergency stop | Stop all new outbound work in the workspace, including scheduled sends and test sends. Show any already in progress. | S06 |
+| 1.08 | Bounce detection | A matched delivery failure stops that contact’s remaining sequence. | S04 |
+| 1.09 | Failure reasons | Separate permanent address failures, temporary delays, sender restrictions and unclear results. | S04 |
+| 1.10 | Automatic safety pause | A simulated spike pauses the affected work, shows the evidence and requires review. | S06 |
+| 1.11 | Duplicate prevention | Two campaigns cannot both claim the same contact for overlapping outreach. | S06 |
+| 1.12 | Company limits | Count staff across mailboxes and campaigns. Unrelated users of a public mail service are separate. | S06 |
+| 1.13 | Stop on reply | A reply observed before handoff cancels outstanding automatic follow-ups. | S06 |
+| 1.14 | Global opt-out list | A stop request survives deletion, restoration, another import and a sender change across the whole workspace. | S04 |
+| 1.15 | Plain-text email | The outgoing message has direct links and no embedded tracking, including in signatures or follow-ups. | S05 |
+| 1.16 | Pre-launch checks | Show who is eligible, held, blocked and awaiting approval with reasons and counts. | S05 |
+| 1.17 | Provider warnings | A provider restriction pauses the affected sender or domain and never routes work around the restriction. | S04 |
+
+### Checks and lead tracker
+
+| ID | Feature | What must be demonstrably true | Stage |
+|---|---|---|---|
+| 1.18 | Email format | Flag missing parts and invalid format with a row-level reason. | S02 |
+| 1.19 | Domain existence | Separate an absent domain from a temporary lookup failure. | S02 |
+| 1.20 | Mail routing | Distinguish receiving capability, explicit refusal and uncertainty. Never infer an individual mailbox exists. | S02 |
+| 1.21 | Disposable addresses | Flag temporary domains with a reason and list version. | S02 |
+| 1.22 | Shared addresses | Mark addresses such as careers@ for attention. Do not label them invalid solely for being shared. | S02 |
+| 1.23 | Imported verification | Preserve source, original result and independent checks separately. | S02 |
+| 1.24 | Verification age | Show the last known verification date or “Unknown.” An import timestamp is not a check date. | S02 |
+| 1.25 | Company mismatch | Show both domains for review without silently replacing either. | S02 |
+| 1.26 | CSV and Excel import | Preview CSV and XLSX rows, confirm import, see progress and download row errors. | S02 |
+| 1.27 | Column matching | Correct suggested mappings and retain unmapped fields when requested. | S02 |
+| 1.28 | Advanced filters | Combine title, location, source, company, status and check results. | S02 |
+| 1.29 | Custom lists | Save overlapping lists without inflating the count of unique people. | S02 |
+| 1.30 | Contact profile | View facts, sources, notes, activity, permission and previous conversations in one place. | S03 |
+| 1.31 | Company profile | Review people, prior contact and current company holds before selecting colleagues. | S04 |
+| 1.32 | Activity timeline | See import, approval, sending, reply and outcome changes in order. | S07 |
+| 1.33 | Bulk actions | Preview affected count before edit, move, archive or export. | S02 |
+| 1.34 | Custom statuses | Add stages such as Referred or Interview without overriding a safety state. | S02 |
+| 1.35 | Import history | Trace each contact to one or more source files, batches and import dates. | S02 |
+| 1.36 | CSV export | Export a selection or list with safe spreadsheet values and correct characters. | S02 |
+| 1.37 | Recycle bin | Restore archived contacts without reviving stopped work or opt-outs. | S04 |
+
+### Campaigns, inbox and operations
+
+| ID | Feature | What must be demonstrably true | Stage |
+|---|---|---|---|
+| 1.38 | Campaign builder | Save separate audiences and sequences without scheduling a draft. | S05 |
+| 1.39 | Sender assignment | Show and enforce the chosen mailbox set. Never use the login account implicitly. | S05 |
+| 1.40 | Scheduling | Show a time-zone-aware preview including quiet days, time changes and the next eligible time. | S05 |
+| 1.41 | Follow-ups | The personal preset supports zero or one reminder. A reply, failure or stop cancels remaining automation. | S06 |
+| 1.42 | Same-thread follow-up | Use the original sender and thread. If the thread cannot be established, hold for review. | S06 |
+| 1.43 | AI email writer | Use permitted facts to produce an editable draft. The manual path works with AI disabled. | S07 |
+| 1.44 | Writing samples | Add, inspect and remove examples supplied by the user. No automatic inbox training. | S07 |
+| 1.45 | Individual approval | A new campaign defaults to reviewing each exact draft. | S05 |
+| 1.46 | Batch approval | Approve only the selected versions and see a count of items left out. | S05 |
+| 1.47 | Campaign approval | Confirm the plan before automation. A changed audience or writing policy invalidates it. | S05 |
+| 1.48 | Per-campaign controls | Two campaigns in the same workspace can run with different supervision. | S05 |
+| 1.49 | Draft editor | Edit, reject or regenerate without losing the previous approval history. | S07 |
+| 1.50 | Missing details | Show the missing field and affected draft before launch. | S05 |
+| 1.51 | Unified inbox | Combine authorized work conversations. Filter by sender without exposing unrelated personal mail. | S03 |
+| 1.52 | Manual replies | A person reviews and explicitly sends their reply from the correct connected account. | S06 |
+| 1.53 | Interested handoff | A person marks interest, selects a conversation and confirms exactly what to move to personal Gmail. No bulk forwarding. | S06 |
+| 1.54 | Out-of-office detection | Hold reminders on automated absences and exclude them from human replies. | S04 |
+| 1.55 | Campaign results | Reconcile unique contacts, submissions, failures, human replies and positive outcomes to events. | S07 |
+| 1.56 | Notifications | Show new replies, disconnected accounts, ambiguous sends and urgent safety pauses in the app. | S06 |
+| 1.57 | Activity log | Show actor, action, time and reason for changes and automated decisions. | S01 |
+| 1.58 | Backup and restore | Restore into an isolated installation with sending disabled. Check suppression and payment history before resuming. | S09 |
+| 1.59 | Privacy and security | One workspace cannot read, edit, export or spend from another. Test again as each module lands. | S01 |
+| 1.60 | Self-hosting | A fresh operator can install, update, back up and roll back without the original operator’s credentials. | S09 |
+
+### Confirmed additions
+
+| ID | Feature | What must be demonstrably true | Stage |
+|---|---|---|---|
+| 2.04 | Optional manual inbox test | Send only to authorized test accounts after confirmation. Record the folder a person observed, with provider and date. | S06 |
+| 2.05 | HetrixTools Free | Surface blocklist alerts for monitored domains. Show the last check, limited coverage and any missing data. | S04 |
+| 2.07 | Mailbox readiness | Explain setup, actual activity, failures and unknowns. Never issue a fabricated reputation score. | S04 |
+| 2.08 | Optional gradual sending | Off by default. Increases stay inside all limits and freeze on warnings. No artificial messages. | S06 |
+| 2.10 | Optional company research | Ask during setup. Show sources and dates. If unavailable, omit unsupported claims and never find contacts. | S07 |
+| 2.11 | AI reply labels | Suggest interest, negative, referral or uncertain. Let a person correct the label. Never trigger a reply. | S07 |
+| 2.12 | A/B testing | Allocate people once and compare reply outcomes. A contact cannot receive both variants of a test. | S07 |
+| 2.13 | Simulation | Estimate workload, time and conflicts without sending mail, consuming AI units or changing live budgets. | S05 |
+| 2.14 | Rule-based quality warnings | Explain the warning, accept an acknowledgment for that version and let the user continue. No AI needed. | S05 |
+| 2.18 | Microsoft mailboxes | Connect supported Outlook and Microsoft 365 senders independently of Google login. | S03 |
+| 2.20 | Team collaboration | Invite, change role and revoke access. An old session cannot keep the former permissions. | S01 |
+| 2.06 | Google Postmaster Tools | Build last. For verified domains, show available complaint and delivery data, dates and gaps. | S10 |
+
+## 6. Guardrails and exclusions
+
+**No email engagement tracking.** No pixels, images used as beacons, link rewriting, recipient tags, analytics query parameters, read receipts or hidden campaign markers. Use direct links and plain text. Normal provider threading and a functional unsubscribe mechanism must never become analytics. Portfolio analytics are a separate later website decision. Never attribute site visits back to contacts.
+
+**Keep the tracker honest.** The legacy export has 34 columns. Reproduce its shape with generated people and reserved test domains. A fixture with 6,225 rows must yield 6,224 distinct addresses. Its 1,365 remote-friendly contacts belong within the 3,317 GetLeads rows. The other source groups are 708 Instantly and 2,200 other. Preserve 5,839 VALID, 292 good, 88 blank and six Verifying labels as imported evidence. The 2,900 MX_VALID notes do not confirm that individual mailboxes exist or that any company is hiring. Flag 360 domain differences in the matching fixture. Ignore stale hiring signals. A fresh list is still user-supplied and requires review.
+
+### Postponed
+
+| IDs | Decision |
+|---|---|
+| 2.01, 2.02, 2.03 | Individual mailbox probing, catch-all detection and third-party verification services wait. Domain checks and imported evidence remain available. |
+| 2.09, 2.17, 2.19 | AI delivery assistant, general cost dashboard and unrelated integrations wait. A visible draft balance and spending protections are required for AI. |
+
+### Rejected
+
+| IDs | Exclusion and reason |
+|---|---|
+| 2.15, 2.16 | Open and link tracking violate the privacy decision. |
+| 3.01, 3.02, 3.03 | No worldwide bounce database, shared customer bounce list or global mailbox reputation database. Keep each workspace’s data private. |
+| 3.04, 3.05 | No Primary-tab guarantee or inspection of a recipient’s private inbox. |
+| 3.06, 3.07, 3.08, 3.09 | No perfect verification, exact internal Google score, guaranteed spam-trap detection or guaranteed suspension prevention. |
+| 3.10, 3.11, 3.12 | No large test network, predictive delivery AI or promise of unlimited enterprise verification for free. |
+| 4.01, 4.02, 4.03, 4.04, 4.18 | No automatic warm-up, invented conversations, simulated replies, spam-folder manipulation or artificial engagement. |
+| 4.05, 4.06, 4.14 | No private prediction model, AI auto-replies or automatic forwarding. Remember actual failures and honor opt-outs. |
+| 4.07, 4.08, 4.09 | No lead finder, scraping or built-in prospect database. Optional company research must stay within that boundary. |
+| 4.10, 4.11, 4.12, 4.13 | No mailbox purchasing, domain purchasing, pre-warmed accounts or switching accounts to bypass a restriction. |
+| 4.15, 4.16, 4.17 | No recurring subscriptions, marketing suite for the operator or agency management. One-time AI usage purchases and normal team roles remain in scope. |
+
+## 7. How to judge success
+
+| Measure | Definition and release test |
+|---|---|
+| Safe operation | Zero cross-workspace reads, unintended paid calls, duplicate submissions from retries or handoffs after a known stop in automated tests. Check queued and interrupted work. |
+| Useful without AI | A fresh user can go from synthetic import to approval, simulated send, human response and recorded outcome with no AI key or card. |
+| Honest results | Report attempted, provider-accepted, uncertain and failed separately. For a closed cohort, human reply rate is distinct contacts with a matched human reply divided by distinct contacts with an accepted initial message. Positive rate uses the same denominator and human-confirmed interest. Show counts, window and “No data” for a zero denominator. |
+| Operational confidence | A user can find the reason for a hold, correct it, rerun checks and choose whether to resume. A provider acceptance is never labeled “Inbox.” |
+| Scale | A 12,000-contact synthetic rehearsal finishes without a duplicate, lost decision or real email. A second workspace stays usable. Record elapsed time, peak memory and the limits used. |
+
+## 8. Release decisions still requiring evidence
+
+A confirmed feature is a commitment to build and test. It does not authorize spending, deployment, provider access or sending. Before public release, the owner must clear provider eligibility, applicable recipient and privacy obligations, the AI data path, trial funding, payment terms, infrastructure capacity and the open-source license. Unavailable capabilities must explain why and leave independent workflows usable. Record the result of each check with the release.
+
+For real campaigns, determine the sender, recipient location, purpose, source and permission before enabling a route. Do not assume that a job inquiry is always commercial or always exempt. Cross-border review starts with applicable official guidance, including [India’s commencement timeline](https://www.meity.gov.in/documents/act-and-policies/enforcement-timeline-for-the-dpdp-act-2025-gDOxUjMtQWa?pageTitle=Enforcement-Timeline-for-the-DPDP-Act-2025.pdf) and the [US FTC guide for commercial email](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business). These are starting points, not clearance for the whole list.
