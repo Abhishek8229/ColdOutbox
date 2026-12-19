@@ -53,6 +53,8 @@ export const apiEnvShape = {
   IMPORT_MAX_ROWS: positiveInt(25_000, 100_000),
   /** A queued or running import without progress for this long can be retried. */
   IMPORT_STALLED_MINUTES: positiveInt(15, 1_440),
+  /** Same setting as the worker's: whether domain checks run (dns or fixture) or are off. */
+  DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;
@@ -143,3 +145,9 @@ export const isLoopbackHost = (host: string): boolean => LOOPBACK_HOSTS.has(host
  */
 export const diagnosticsEnabled = (config: ApiConfig): boolean =>
   config.APP_ENV !== 'production' && isLoopbackHost(config.API_HOST);
+
+/** Domain checks run unless turned off; tests are off unless they ask for the fixture resolver. */
+export function domainChecksEnabled(config: Pick<ApiConfig, 'DOMAIN_CHECKS' | 'APP_ENV'>): boolean {
+  const mode = config.DOMAIN_CHECKS ?? (config.APP_ENV === 'test' ? 'off' : 'dns');
+  return mode !== 'off';
+}

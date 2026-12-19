@@ -6,11 +6,27 @@ import {
   leadFacets,
   leadPage,
   leadQuery,
+  doNotContactRequest,
+  domainCheckQueued,
+  withdrawDoNotContactRequest,
   type LeadDetail,
   type LeadListItem,
 } from '@coldoutbox/contracts';
-import { LEAD_TEXT_FIELDS, type SupplierClass } from '@coldoutbox/core';
 import {
+  LEAD_TEXT_FIELDS,
+  activityReason,
+  type DomainState,
+  type MailRoute,
+  type SupplierClass,
+} from '@coldoutbox/core';
+import {
+  addManualSuppressions,
+  domainSummary,
+  enqueueDomainChecks,
+  getLeadRow,
+  recordActivity,
+  withdrawManualSuppression,
+  type PgBoss,
   getLeadDetail,
   leadFacets as loadFacets,
   queryLeads,
@@ -21,6 +37,7 @@ import {
 } from '@coldoutbox/db';
 import { AppError } from '@coldoutbox/runtime';
 import type { ApiApp } from './app.ts';
+import { domainChecksEnabled, type ApiConfig } from './config.ts';
 import type { SessionTools } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
 
@@ -83,6 +100,14 @@ export function listItem(row: LeadListRow): LeadListItem {
       disposable: row.is_disposable,
       companyMatch: row.company_match as LeadListItem['checks']['companyMatch'],
       suppressed: row.suppressed,
+      domain:
+        row.domain_state && row.mail_route && row.domain_checked_at
+          ? {
+              state: row.domain_state as DomainState,
+              route: row.mail_route as MailRoute,
+              checkedAt: isoText(row.domain_checked_at) ?? '',
+            }
+          : null,
     },
     prior: {
       state: row.prior_state as LeadListItem['prior']['state'],
@@ -144,6 +169,17 @@ export function detailView(data: LeadDetailData): LeadDetail {
     colleagues: data.colleagues,
     possibleDuplicates: data.possibleDuplicates,
     history: data.history.map((h) => ({ ...h, occurredAt: isoText(h.occurredAt) ?? '' })),
+    domain: data.domain
+      ? {
+          state: data.domain.domainState as DomainState,
+          route: data.domain.mailRoute as MailRoute,
+          mxHosts: data.domain.mxHosts,
+          failure: data.domain.failure,
+          method: data.domain.method as 'dns' | 'fixture' | 'none',
+          checkedAt: isoText(data.domain.checkedAt) ?? '',
+          expiresAt: isoText(data.domain.expiresAt) ?? '',
+        }
+      : null,
     archived: lead.archivedAt !== null,
     archivedAt: lead.archivedAt ? lead.archivedAt.toISOString() : null,
     createdVia: lead.createdVia,
@@ -165,10 +201,13 @@ export function toLeadFilter(input: z.infer<typeof leadQuery>): LeadFilter {
 
 export interface LeadRouteDeps {
   tools: SessionTools;
+  config: ApiConfig;
+  boss: PgBoss;
 }
 
 export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
-  const { tools } = deps;
+  const { tools, config, boss } = deps;
+  const checksOn = domainChecksEnabled(config);
 
   // A read with a structured filter. POST keeps long filters out of URLs and logs.
   app.post<{ Params: { workspaceId: string } }>(
@@ -206,7 +245,12 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'leads.view', async (tx, access) => {
         const facets = await loadFacets(tx, access.workspaceId);
-        return { ...facets, imports: facets.imports.map((i) => ({ ...i, createdAt: isoText(i.createdAt) ?? '' })) };
+        const domains = await domainSummary(tx, access.workspaceId);
+        return {
+          ...facets,
+          imports: facets.imports.map((i) => ({ ...i, createdAt: isoText(i.createdAt) ?? '' })),
+          domains: { enabled: checksOn, ...domains, lastCheckedAt: isoText(domains.lastCheckedAt) },
+        };
       }),
   );
 
@@ -222,5 +266,139 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
         if (!data) throw leadNotFound();
         return detailView(data);
       }),
+  );
+
+  // Queue domain checks for every email domain without a current result.
+  app.post<{ Params: { workspaceId: string } }>(
+    `${API_PREFIX}/workspaces/:workspaceId/leads/domain-checks`,
+    {
+      preHandler: tools.requireSession,
+      config: { rateLimit: { max: 10, timeWindow: 60_000 } },
+      schema: { params: workspaceParams, response: { 202: json(domainCheckQueued), 409: errorSchema, ...errors } },
+    },
+    async (request, reply) => {
+      if (!checksOn) {
+        throw new AppError('domain_checks_off', 'Domain checks are turned off on this ColdOutbox server.', 409);
+      }
+      const actor = request.auth;
+      const result = await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', async (tx, access) => {
+        const summary = await domainSummary(tx, access.workspaceId);
+        const queued = summary.dueDomains > 0 ? await enqueueDomainChecks(tx, boss, access.workspaceId) : false;
+        if (summary.dueDomains > 0) {
+          await recordActivity(tx, {
+            workspaceId: access.workspaceId,
+            actorUserId: access.userId,
+            actorName: actor?.session.displayName ?? 'Member',
+            action: 'leads.domain_checks_requested',
+            reason: activityReason.domainChecksRequested(summary.dueDomains),
+            subjectType: 'leads',
+            subjectId: access.workspaceId,
+            subjectLabel: 'Domain checks',
+            correlationId: request.id,
+          });
+        }
+        return { queued, dueDomains: summary.dueDomains };
+      });
+      return reply.status(202).send(result);
+    },
+  );
+
+  // Put one lead's address on the do-not-contact list. Any operator may stop contact.
+  app.post<{ Params: { workspaceId: string; leadId: string } }>(
+    `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId/do-not-contact`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: leadParams,
+        body: jsonInput(doNotContactRequest),
+        response: { 200: json(leadDetail), ...errors },
+      },
+    },
+    async (request) => {
+      const note =
+        doNotContactRequest
+          .parse(request.body ?? {})
+          .note?.replace(/\s+/g, ' ')
+          .trim() || null;
+      const actor = request.auth;
+      return tools.inWorkspace(request, request.params.workspaceId, 'leads.suppress', async (tx, access) => {
+        const lead = await getLeadRow(tx, access.workspaceId, request.params.leadId);
+        if (!lead) throw leadNotFound();
+        const added = await addManualSuppressions(tx, {
+          workspaceId: access.workspaceId,
+          emailHashes: [lead.emailHash],
+          note,
+          createdBy: access.userId,
+        });
+        if (added > 0) {
+          await recordActivity(tx, {
+            workspaceId: access.workspaceId,
+            actorUserId: access.userId,
+            actorName: actor?.session.displayName ?? 'Member',
+            action: 'leads.do_not_contact',
+            reason: activityReason.doNotContact(1),
+            subjectType: 'lead',
+            subjectId: lead.id,
+            subjectLabel: 'Lead',
+            correlationId: request.id,
+          });
+        }
+        const data = await getLeadDetail(tx, access.workspaceId, lead.id);
+        if (!data) throw leadNotFound();
+        return detailView(data);
+      });
+    },
+  );
+
+  // Withdraw a mistaken manual entry (owners only, with a reason). Imported refusals stay.
+  app.post<{ Params: { workspaceId: string; leadId: string } }>(
+    `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId/do-not-contact/withdraw`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: leadParams,
+        body: jsonInput(withdrawDoNotContactRequest),
+        response: { 200: json(leadDetail), 409: errorSchema, 422: errorSchema, ...errors },
+      },
+    },
+    async (request) => {
+      const note = withdrawDoNotContactRequest.parse(request.body).note.replace(/\s+/g, ' ').trim();
+      if (note.length < 3) throw new AppError('reason_required', 'Say why this entry was a mistake.', 422);
+      const actor = request.auth;
+      return tools.inWorkspace(request, request.params.workspaceId, 'leads.unsuppress', async (tx, access) => {
+        const lead = await getLeadRow(tx, access.workspaceId, request.params.leadId);
+        if (!lead) throw leadNotFound();
+        const result = await withdrawManualSuppression(tx, {
+          workspaceId: access.workspaceId,
+          emailHash: lead.emailHash,
+          withdrawnBy: access.userId,
+          note,
+        });
+        if (result === 'not_suppressed') {
+          throw new AppError('not_suppressed', 'This address is not on the do-not-contact list.', 409);
+        }
+        if (result === 'imported_refusal') {
+          throw new AppError(
+            'imported_refusal',
+            'A refusal recorded in an imported file cannot be withdrawn here. It stays on the do-not-contact list.',
+            409,
+          );
+        }
+        await recordActivity(tx, {
+          workspaceId: access.workspaceId,
+          actorUserId: access.userId,
+          actorName: actor?.session.displayName ?? 'Owner',
+          action: 'lead.do_not_contact_withdrawn',
+          reason: activityReason.doNotContactWithdrawn(),
+          subjectType: 'lead',
+          subjectId: lead.id,
+          subjectLabel: 'Lead',
+          correlationId: request.id,
+        });
+        const data = await getLeadDetail(tx, access.workspaceId, lead.id);
+        if (!data) throw leadNotFound();
+        return detailView(data);
+      });
+    },
   );
 }

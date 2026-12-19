@@ -368,6 +368,9 @@ importers:
       '@coldoutbox/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@coldoutbox/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
       '@coldoutbox/runtime':
         specifier: workspace:*
         version: link:../../packages/runtime

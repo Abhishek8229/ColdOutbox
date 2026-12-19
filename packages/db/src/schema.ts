@@ -655,3 +655,37 @@ export const suppressions = appSchema.table(
     ),
   ],
 );
+
+export const DOMAIN_STATES = ['exists', 'not_found', 'unknown', 'reserved'] as const;
+export const MAIL_ROUTES = ['mx', 'implicit', 'null_mx', 'none', 'unknown'] as const;
+
+/**
+ * Domain checks per workspace (1.19, 1.20): whether each email domain exists
+ * and how it says it receives mail, with the time of the check and when to
+ * check again. Kept per workspace, so one customer's list never reveals
+ * anything to another. Never a statement about one mailbox.
+ */
+export const domainChecks = appSchema.table(
+  'domain_checks',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    domain: text('domain').notNull(),
+    domainState: text('domain_state').$type<(typeof DOMAIN_STATES)[number]>().notNull(),
+    mailRoute: text('mail_route').$type<(typeof MAIL_ROUTES)[number]>().notNull(),
+    mxHosts: jsonb('mx_hosts').$type<string[]>().notNull().default([]),
+    failure: text('failure'),
+    method: text('method').$type<'dns' | 'fixture' | 'none'>().notNull(),
+    attempts: integer('attempts').notNull().default(1),
+    checkedAt: timestamp('checked_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'domain_checks_pkey', columns: [table.workspaceId, table.domain] }),
+    foreignKey({ name: 'domain_checks_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    index('domain_checks_expiry_idx').on(table.workspaceId, table.expiresAt),
+    check('domain_checks_state_check', inList('domain_state', DOMAIN_STATES)),
+    check('domain_checks_route_check', inList('mail_route', MAIL_ROUTES)),
+    check('domain_checks_method_check', sql`${table.method} in ('dns', 'fixture', 'none')`),
+    check('domain_checks_domain_check', sql`char_length(${table.domain}) between 3 and 253`),
+  ],
+);

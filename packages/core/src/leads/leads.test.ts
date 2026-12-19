@@ -5,6 +5,8 @@ import {
   NO_PRIOR_OUTREACH,
   assessQuality,
   canStartStep,
+  classifyDomain,
+  isDomainProblem,
   checkStepOrder,
   classifySupplierResult,
   cleanText,
@@ -423,5 +425,40 @@ describe('spreadsheet safety (1.36)', () => {
   it('quotes and keeps characters', () => {
     expect(csvLine(['a,b', 'say "hi"', 'José 日本', null])).toBe('"a,b","say ""hi""",José 日本,\r\n');
     expect(toCsv(['h'], [['x']]).startsWith('\uFEFFh\r\n')).toBe(true);
+  });
+});
+
+describe('domain checks (1.19, 1.20)', () => {
+  it('separates a missing domain from an unfinished lookup', () => {
+    expect(classifyDomain({ kind: 'not_found' }, null)).toMatchObject({
+      domainState: 'not_found',
+      mailRoute: 'none',
+      failure: null,
+    });
+    expect(classifyDomain({ kind: 'failed', code: 'ETIMEOUT' }, null)).toMatchObject({
+      domainState: 'unknown',
+      mailRoute: 'unknown',
+      failure: 'ETIMEOUT',
+    });
+  });
+  it('distinguishes receiving, refusing and uncertain mail routes', () => {
+    expect(classifyDomain({ kind: 'mx', hosts: ['mx.a.example'] }, null)).toMatchObject({
+      mailRoute: 'mx',
+      ttlHours: 168,
+    });
+    expect(classifyDomain({ kind: 'null_mx' }, null).mailRoute).toBe('null_mx');
+    expect(classifyDomain({ kind: 'no_records' }, { kind: 'found' }).mailRoute).toBe('implicit');
+    expect(classifyDomain({ kind: 'no_records' }, { kind: 'no_records' }).mailRoute).toBe('none');
+    expect(classifyDomain({ kind: 'no_records' }, { kind: 'failed', code: 'ESERVFAIL' })).toMatchObject({
+      domainState: 'exists',
+      mailRoute: 'unknown',
+    });
+    expect(isDomainProblem('exists', 'null_mx')).toBe(true);
+    expect(isDomainProblem('exists', 'implicit')).toBe(false);
+  });
+  it('backs off failed lookups and caps the wait at a day', () => {
+    expect(classifyDomain({ kind: 'failed', code: 'X' }, null, 0).ttlHours).toBe(1);
+    expect(classifyDomain({ kind: 'failed', code: 'X' }, null, 3).ttlHours).toBe(8);
+    expect(classifyDomain({ kind: 'failed', code: 'X' }, null, 9).ttlHours).toBe(24);
   });
 });

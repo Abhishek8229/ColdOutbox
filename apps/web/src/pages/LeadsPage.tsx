@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
@@ -10,7 +10,7 @@ import {
   type LeadSortKey,
 } from '@coldoutbox/contracts';
 import { PRIOR_STATE_LABELS, SUPPLIER_CLASS_LABELS, type PriorState, type SupplierClass } from '@coldoutbox/core';
-import { getLeadFacets, queryLeads } from '../api.ts';
+import { getLeadFacets, queryLeads, requestDomainChecks } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, formatDate, useDocumentTitle } from '../components/common.tsx';
 import {
@@ -421,6 +421,14 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const [sideOpen, setSideOpen] = useState(() => !window.matchMedia('(max-width: 60rem)').matches);
   const openedFrom = useRef<HTMLElement | null>(null);
   const canImport = workspace.permissions.includes('leads.import');
+  const client = useQueryClient();
+  const refreshLeads = () => {
+    void client.invalidateQueries({ queryKey: leadsKey(workspace.id) });
+  };
+  const checks = useMutation({
+    mutationFn: () => requestDomainChecks(workspace.id),
+    onSuccess: refreshLeads,
+  });
 
   // Follow the address when something else changes the search (Back, All leads, a chip).
   if ((query.search ?? '') !== followed) {
@@ -488,9 +496,32 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
             {facets.data ? `${plural(facets.data.active, 'lead')} in this workspace` : 'Loading…'}
             {data && activeFilters > 0 ? ` · ${plural(data.total, 'match', 'matches')}` : ''}
           </p>
+          {facets.data ? <DomainStatus facets={facets.data} /> : null}
+          {checks.isSuccess ? (
+            <p className="tool-head__lead" role="status">
+              {checks.data.dueDomains > 0
+                ? `Checking ${plural(checks.data.dueDomains, 'domain')} in the background.`
+                : 'Every domain already has a current result.'}
+            </p>
+          ) : null}
+          {checks.isError ? <ErrorNotice error={checks.error} /> : null}
         </div>
         <div className="actions">
           {extras.headActions}
+          {facets.data?.domains.enabled &&
+          workspace.permissions.includes('leads.edit') &&
+          facets.data.domains.dueDomains > 0 ? (
+            <button
+              type="button"
+              className="btn btn--secondary"
+              disabled={checks.isPending}
+              onClick={() => {
+                checks.mutate();
+              }}
+            >
+              Check domains
+            </button>
+          ) : null}
           {canImport ? (
             <Link className="btn btn--primary" to={`/w/${workspace.id}/imports/new`}>
               Import a file
@@ -713,6 +744,8 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
         workspaceId={workspace.id}
         leadId={leadId}
         onClose={closeLead}
+        permissions={workspace.permissions}
+        onChanged={refreshLeads}
         {...(extras.drawer ? { extras: extras.drawer } : {})}
       />
     </div>
@@ -979,5 +1012,20 @@ function ActiveFilters({
         </li>
       ))}
     </ul>
+  );
+}
+
+function DomainStatus({ facets }: { facets: LeadFacetsView }) {
+  const d = facets.domains;
+  if (!d.enabled) {
+    return <p className="tool-head__lead faint">Domain checks are turned off on this server.</p>;
+  }
+  if (d.checkedDomains === 0 && d.dueDomains === 0) return null;
+  return (
+    <p className="tool-head__lead faint">
+      Domains checked: {n(d.checkedDomains)}
+      {d.dueDomains > 0 ? ` · ${n(d.dueDomains)} waiting` : ''}
+      {d.lastCheckedAt ? ` · last ${formatDate(d.lastCheckedAt)}` : ''}. Checks look at domains only, never one mailbox.
+    </p>
   );
 }

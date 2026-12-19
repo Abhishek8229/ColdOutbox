@@ -57,6 +57,20 @@
       "when": 1797703929056,
       "tag": "0007_s02_leads_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797708475153,
+      "tag": "0008_s02_domain_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797708476321,
+      "tag": "0009_s02_domain_checks_row_security",
+      "breakpoints": true
     }
   ]
 }

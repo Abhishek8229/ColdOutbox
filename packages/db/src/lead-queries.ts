@@ -33,6 +33,8 @@ export const ATTENTION_FILTERS = [
   'supplier_unverified',
   'no_name',
   'no_company',
+  'domain_problem',
+  'domain_unchecked',
 ] as const;
 export type AttentionFilter = (typeof ATTENTION_FILTERS)[number];
 
@@ -92,6 +94,11 @@ const ATTENTION_SQL: Record<AttentionFilter, SQL> = {
     where r.workspace_id = l.workspace_id and r.supplier_class <> 'none')`,
   no_name: sql`l.full_name is null and l.first_name is null and l.last_name is null`,
   no_company: sql`l.company is null and l.company_domain is null`,
+  domain_problem: sql`exists (select 1 from coldoutbox.domain_checks d
+    where d.workspace_id = l.workspace_id and d.domain = l.email_domain
+      and (d.domain_state = 'not_found' or d.mail_route in ('null_mx', 'none')))`,
+  domain_unchecked: sql`not exists (select 1 from coldoutbox.domain_checks d
+    where d.workspace_id = l.workspace_id and d.domain = l.email_domain and d.failure is null)`,
 };
 
 /** The WHERE clause for a filter, always limited to one workspace. */
@@ -163,8 +170,13 @@ const ORDER: Record<LeadSort, string> = {
   domain: 'l.email_domain',
 };
 
-export function leadOrder(sort: LeadSort = 'created', direction: 'asc' | 'desc' = 'desc'): SQL {
-  const dir = direction === 'asc' ? 'asc' : 'desc';
+/** Newest, latest and highest first by default; names and text A to Z. */
+export function defaultDirection(sort: LeadSort): 'asc' | 'desc' {
+  return sort === 'created' || sort === 'updated' || sort === 'priority' ? 'desc' : 'asc';
+}
+
+export function leadOrder(sort: LeadSort = 'created', direction?: 'asc' | 'desc'): SQL {
+  const dir = (direction ?? defaultDirection(sort)) === 'asc' ? 'asc' : 'desc';
   return sql.raw(`${ORDER[sort]} ${dir}, l.id ${dir}`);
 }
 
@@ -204,6 +216,9 @@ export interface LeadListRow {
   sources: string[] | null;
   supplier: string | null;
   supplier_class: string | null;
+  domain_state: string | null;
+  mail_route: string | null;
+  domain_checked_at: string | null;
 }
 
 /** Columns every list query returns. Later stages add their own (stage, lists, domain checks). */
@@ -228,7 +243,8 @@ export const LIST_COLUMNS = sql`
     order by r.added_at desc limit 1) as supplier,
   (select r.supplier_class from coldoutbox.lead_source_rows r
     where r.workspace_id = l.workspace_id and r.lead_id = l.id and r.supplier_class <> 'none'
-    order by r.added_at desc limit 1) as supplier_class`;
+    order by r.added_at desc limit 1) as supplier_class,
+  d.domain_state, d.mail_route, d.checked_at::text as domain_checked_at`;
 
 export interface LeadPage {
   rows: LeadListRow[];
@@ -253,6 +269,7 @@ export async function queryLeads(
   const page = Math.min(Math.max(query.page ?? 1, 1), lastPage);
   const rows = await tx.execute<LeadListRow & Record<string, unknown>>(sql`
     select ${columns} from coldoutbox.leads l
+      left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
      where ${where}
      order by ${leadOrder(query.sort, query.direction)}
      limit ${pageSize} offset ${(page - 1) * pageSize}`);

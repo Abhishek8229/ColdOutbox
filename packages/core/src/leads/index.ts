@@ -11,3 +11,4 @@ export * from './rows.ts';
 export * from './spreadsheet.ts';
 export * from './text.ts';
 export * from './verification.ts';
+export * from './domain-check.ts';

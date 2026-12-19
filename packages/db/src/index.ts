@@ -17,3 +17,4 @@ export * from './imports.ts';
 export * from './leads.ts';
 export * from './lead-queries.ts';
 export * from './lead-details.ts';
+export * from './domain-checks.ts';

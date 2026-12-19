@@ -65,6 +65,7 @@ describe('migrations on a fresh database', () => {
     expect(tables.rows.map((r) => r.table_name)).toEqual([
       'activity_events',
       'diagnostic_runs',
+      'domain_checks',
       'import_rows',
       'imports',
       'invitations',

@@ -16,6 +16,13 @@ export interface DiagnosticJobData {
   runId: string;
 }
 
+/** Checks the email domains of one workspace's leads (S02, 1.19 and 1.20). */
+export const DOMAIN_CHECK_QUEUE = 'domain-checks';
+
+export interface DomainCheckJobData {
+  workspaceId: string;
+}
+
 /** Runs one confirmed import (S02). The job carries IDs only; the rows are read from import_rows. */
 export const LEAD_IMPORT_QUEUE = 'lead-import';
 export const LEAD_IMPORT_RETRY_LIMIT = 2;
@@ -27,6 +34,16 @@ export interface LeadImportJobData {
 
 /** Every queue the application uses. Created and updated by db:migrate. */
 export const QUEUE_DEFINITIONS: readonly Queue[] = [
+  {
+    name: DOMAIN_CHECK_QUEUE,
+    // One waiting and one running job per workspace (singletonKey = workspace ID).
+    policy: 'stately',
+    retryLimit: 3,
+    retryDelay: 30,
+    retryBackoff: true,
+    expireInSeconds: 300,
+    heartbeatSeconds: 30,
+  },
   {
     name: LEAD_IMPORT_QUEUE,
     policy: 'standard',

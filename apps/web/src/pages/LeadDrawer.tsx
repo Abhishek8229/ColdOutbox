@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import type { LeadDetail } from '@coldoutbox/contracts';
@@ -10,10 +10,19 @@ import {
   SUPPLIER_CLASS_LABELS,
   TARGETS,
 } from '@coldoutbox/core';
-import { getLead } from '../api.ts';
+import { getLead, markDoNotContact, withdrawDoNotContact } from '../api.ts';
 import { workspaceKey } from '../components/AppShell.tsx';
-import { ErrorNotice, SkeletonRows, formatDateTime } from '../components/common.tsx';
-import { Badge, CheckBadges, formatDay, priorSteps, priorityLabel, supplierTone } from '../components/leads.tsx';
+import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import {
+  Badge,
+  CheckBadges,
+  domainText,
+  formatDay,
+  priorSteps,
+  priorityLabel,
+  supplierTone,
+} from '../components/leads.tsx';
 
 export const leadKey = (workspaceId: string, leadId: string) => [...workspaceKey(workspaceId), 'lead', leadId] as const;
 
@@ -82,11 +91,15 @@ export function LeadDrawer({
   leadId,
   onClose,
   extras = {},
+  permissions = [],
+  onChanged,
 }: {
   workspaceId: string;
   leadId: string | null;
   onClose: () => void;
   extras?: DrawerExtras;
+  permissions?: readonly string[];
+  onChanged?: () => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -105,7 +118,15 @@ export function LeadDrawer({
 
   const d = lead.data;
   return (
-    <dialog ref={ref} className="drawer" aria-labelledby={titleId} onClose={onClose}>
+    <dialog
+      ref={ref}
+      className="drawer"
+      aria-labelledby={titleId}
+      // React passes a nested dialog's close event up the tree; only this dialog's own close counts.
+      onClose={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
       <div className="drawer__bar">
         <h2 id={titleId} className="drawer__title">
           {d ? (d.fields.fullName ?? d.email) : 'Lead'}
@@ -146,6 +167,7 @@ export function LeadDrawer({
               On the do-not-contact list. No campaign can include this address, whatever its stage or tags.
             </p>
           ) : null}
+          <SuppressionActions lead={d} workspaceId={workspaceId} permissions={permissions} onChanged={onChanged} />
           {extras.renderActions?.(d)}
 
           {extras.renderEditor ? (
@@ -187,6 +209,12 @@ export function LeadDrawer({
                 ],
                 ['Shared mailbox', d.checks.shared ? 'Yes. A team or function reads this address.' : 'No'],
                 ['Temporary inbox', d.checks.disposable ? `Yes (list ${d.checks.disposableList ?? ''})` : 'No'],
+                [
+                  'Email domain',
+                  d.domain
+                    ? `${domainText({ state: d.domain.state, route: d.domain.route, checkedAt: d.domain.checkedAt })} Checked ${formatDateTime(d.domain.checkedAt)}${d.domain.method === 'fixture' ? ' with test answers' : ''}. This is about the domain only, never one mailbox.`
+                    : 'Not checked yet. Domain checks run in the background after an import.',
+                ],
                 [
                   'Colleagues here',
                   d.colleagues > 0
@@ -312,5 +340,98 @@ export function LeadDrawer({
         </div>
       ) : null}
     </dialog>
+  );
+}
+
+/** Stop contact (any operator) and, for a mistaken manual entry, withdraw it (owners, with a reason). */
+function SuppressionActions({
+  lead,
+  workspaceId,
+  permissions,
+  onChanged,
+}: {
+  lead: LeadDetail;
+  workspaceId: string;
+  permissions: readonly string[];
+  onChanged: (() => void) | undefined;
+}) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState<'mark' | 'withdraw' | null>(null);
+  const [note, setNote] = useState('');
+  const noteId = useId();
+  const action = useMutation({
+    mutationFn: () =>
+      open === 'withdraw'
+        ? withdrawDoNotContact(workspaceId, lead.id, note)
+        : markDoNotContact(workspaceId, lead.id, note.trim() || undefined),
+    onSuccess: (next) => {
+      client.setQueryData(leadKey(workspaceId, lead.id), next);
+      setOpen(null);
+      setNote('');
+      onChanged?.();
+    },
+  });
+  const active = lead.suppressions.find((s) => s.withdrawnAt === null);
+  const canMark = permissions.includes('leads.suppress') && !lead.suppressed;
+  const canWithdraw = permissions.includes('leads.unsuppress') && active?.reason === 'manual';
+  if (!canMark && !canWithdraw) return null;
+  return (
+    <div className="actions">
+      {canMark ? (
+        <button
+          type="button"
+          className="btn btn--secondary btn--small"
+          onClick={() => {
+            setOpen('mark');
+          }}
+        >
+          Do not contact
+        </button>
+      ) : null}
+      {canWithdraw ? (
+        <button
+          type="button"
+          className="btn btn--secondary btn--small"
+          onClick={() => {
+            setOpen('withdraw');
+          }}
+        >
+          Withdraw do-not-contact
+        </button>
+      ) : null}
+      <ConfirmDialog
+        open={open !== null}
+        title={open === 'withdraw' ? 'Withdraw this do-not-contact entry?' : 'Stop all contact with this address?'}
+        confirmLabel={open === 'withdraw' ? 'Withdraw entry' : 'Do not contact'}
+        tone={open === 'withdraw' ? 'primary' : 'danger'}
+        busy={action.isPending}
+        error={action.isError ? errorText(action.error) : null}
+        onConfirm={() => {
+          action.mutate();
+        }}
+        onClose={() => {
+          setOpen(null);
+          action.reset();
+        }}
+      >
+        <p>
+          {open === 'withdraw'
+            ? 'Only for an entry made by mistake. The history keeps both the entry and its withdrawal.'
+            : 'The address goes on the workspace do-not-contact list. It stays there through archiving, re-imports and later campaigns.'}
+        </p>
+        <div className="field">
+          <label htmlFor={noteId}>{open === 'withdraw' ? 'Why was it a mistake? (required)' : 'Note (optional)'}</label>
+          <input
+            id={noteId}
+            className="input"
+            value={note}
+            maxLength={300}
+            onChange={(e) => {
+              setNote(e.target.value);
+            }}
+          />
+        </div>
+      </ConfirmDialog>
+    </div>
   );
 }

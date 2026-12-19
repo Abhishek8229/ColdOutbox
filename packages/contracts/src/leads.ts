@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
+  DOMAIN_STATES,
   IMPORT_TARGETS,
+  MAIL_ROUTES,
   LEAD_TEXT_FIELDS,
   MAX_TAG_LENGTH,
   PRIOR_STATES,
@@ -29,6 +31,8 @@ export const ATTENTION = [
   'supplier_unverified',
   'no_name',
   'no_company',
+  'domain_problem',
+  'domain_unchecked',
 ] as const;
 export type Attention = (typeof ATTENTION)[number];
 
@@ -237,6 +241,12 @@ export const priorView = z.object({
   followUp2On: isoDate.nullable(),
 });
 
+export const domainCheckBrief = z.object({
+  state: z.enum(DOMAIN_STATES),
+  route: z.enum(MAIL_ROUTES),
+  checkedAt: isoDateTime,
+});
+
 export const leadListItem = z.object({
   id: z.uuid(),
   email: z.string(),
@@ -260,6 +270,7 @@ export const leadListItem = z.object({
     disposable: z.boolean(),
     companyMatch: z.enum(['match', 'mismatch', 'personal', 'unknown']),
     suppressed: z.boolean(),
+    domain: domainCheckBrief.nullable(),
   }),
   prior: priorView,
   archived: z.boolean(),
@@ -296,6 +307,12 @@ export const leadFacets = z.object({
       count: z.number().int(),
     }),
   ),
+  domains: z.object({
+    enabled: z.boolean(),
+    checkedDomains: z.number().int(),
+    dueDomains: z.number().int(),
+    lastCheckedAt: isoDateTime.nullable(),
+  }),
 });
 export type LeadFacetsView = z.infer<typeof leadFacets>;
 
@@ -368,6 +385,17 @@ export const leadDetail = z.object({
   history: z.array(
     z.object({ id: z.uuid(), occurredAt: isoDateTime, actor: z.string(), action: z.string(), reason: z.string() }),
   ),
+  domain: z
+    .object({
+      state: z.enum(DOMAIN_STATES),
+      route: z.enum(MAIL_ROUTES),
+      mxHosts: z.array(z.string()),
+      failure: z.string().nullable(),
+      method: z.enum(['dns', 'fixture', 'none']),
+      checkedAt: isoDateTime,
+      expiresAt: isoDateTime,
+    })
+    .nullable(),
   archived: z.boolean(),
   archivedAt: isoDateTime.nullable(),
   createdVia: z.enum(['import', 'manual']),
@@ -378,3 +406,7 @@ export const leadDetail = z.object({
 export type LeadDetail = z.infer<typeof leadDetail>;
 
 export const TAG_MAX = MAX_TAG_LENGTH;
+
+export const doNotContactRequest = z.object({ note: z.string().max(300).optional() });
+export const withdrawDoNotContactRequest = z.object({ note: z.string().min(1).max(300) });
+export const domainCheckQueued = z.object({ queued: z.boolean(), dueDomains: z.number().int() });

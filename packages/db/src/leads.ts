@@ -428,3 +428,41 @@ export async function lockLeadWrites(tx: Transaction, workspaceId: string): Prom
 export async function refreshLeadStatistics(db: { execute: Transaction['execute'] }): Promise<void> {
   await db.execute(sql`analyze coldoutbox.leads, coldoutbox.lead_source_rows, coldoutbox.lead_tags`);
 }
+
+/** Put addresses on the do-not-contact list by hand. Returns how many were not already there. */
+export async function addManualSuppressions(
+  tx: Transaction,
+  input: { workspaceId: string; emailHashes: readonly string[]; note: string | null; createdBy: string },
+): Promise<number> {
+  if (input.emailHashes.length === 0) return 0;
+  const res = await tx.execute(sql`
+    insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, created_by)
+    select ${input.workspaceId}, h, 'manual', ${input.note}, ${input.createdBy}
+      from unnest(${textArray(input.emailHashes)}) as h
+    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
+  return res.rowCount ?? 0;
+}
+
+export type WithdrawResult = 'withdrawn' | 'not_suppressed' | 'imported_refusal';
+
+/**
+ * Withdraw a mistaken manual entry, with a reason. A refusal recorded in an
+ * imported file stays: only a later stage with recipient history may review it.
+ */
+export async function withdrawManualSuppression(
+  tx: Transaction,
+  input: { workspaceId: string; emailHash: string; withdrawnBy: string; note: string },
+): Promise<WithdrawResult> {
+  const active = await tx.execute<{ id: string; reason: string }>(sql`
+    select id, reason from coldoutbox.suppressions
+     where workspace_id = ${input.workspaceId} and email_hash = ${input.emailHash} and withdrawn_at is null
+       for update`);
+  const row = active.rows[0];
+  if (!row) return 'not_suppressed';
+  if (row.reason !== 'manual') return 'imported_refusal';
+  await tx.execute(sql`
+    update coldoutbox.suppressions
+       set withdrawn_at = now(), withdrawn_by = ${input.withdrawnBy}, withdrawn_note = ${input.note}
+     where id = ${row.id}`);
+  return 'withdrawn';
+}

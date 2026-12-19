@@ -21,6 +21,7 @@ import {
   importDetail,
   importList,
   importPreview,
+  domainCheckQueued,
   leadDetail,
   leadFacets,
   leadPage,
@@ -315,3 +316,15 @@ export const queryLeads = (workspaceId: string, query: LeadQueryInput) =>
 export const getLeadFacets = (workspaceId: string) => request(`/workspaces/${workspaceId}/leads/facets`, leadFacets);
 export const getLead = (workspaceId: string, leadId: string) =>
   request(`/workspaces/${workspaceId}/leads/${leadId}`, leadDetail);
+export const markDoNotContact = (workspaceId: string, leadId: string, note?: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/do-not-contact`, leadDetail, {
+    method: 'POST',
+    body: json(note ? { note } : {}),
+  });
+export const withdrawDoNotContact = (workspaceId: string, leadId: string, note: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/do-not-contact/withdraw`, leadDetail, {
+    method: 'POST',
+    body: json({ note }),
+  });
+export const requestDomainChecks = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/leads/domain-checks`, domainCheckQueued, { method: 'POST' });

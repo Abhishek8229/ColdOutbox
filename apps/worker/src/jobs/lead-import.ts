@@ -25,6 +25,8 @@ import {
   type Database,
   type Job,
   type LeadImportJobData,
+  type PgBoss,
+  enqueueDomainChecks,
 } from '@coldoutbox/db';
 import type { Logger } from '@coldoutbox/runtime';
 import { JobFailure } from './diagnostic-run.ts';
@@ -59,7 +61,7 @@ interface ImportOptions {
  * The workspace context comes from the job, and every query also names the
  * workspace, so a job can never touch another workspace's rows.
  */
-export function createLeadImportHandler(db: Database, logger: Logger) {
+export function createLeadImportHandler(db: Database, logger: Logger, deps: { boss: PgBoss; domainChecks: boolean }) {
   return async (jobs: Job<LeadImportJobData>[]): Promise<{ status: string }> => {
     const [job] = jobs;
     const workspaceId = job?.data.workspaceId;
@@ -176,6 +178,8 @@ export function createLeadImportHandler(db: Database, logger: Logger) {
           correlationId: `job:${job.id}`.slice(0, 64),
         });
         await purgeFinishedImportRows(tx, workspaceId, 24);
+        // New addresses get their domain checked in the background, in the same transaction as the import.
+        if (deps.domainChecks && plan.counts.created > 0) await enqueueDomainChecks(tx, deps.boss, workspaceId);
         return summary;
       });
       log.info(

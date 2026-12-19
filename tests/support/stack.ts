@@ -45,6 +45,8 @@ export async function startStack(options: {
   logLevel?: string;
   /** Extra API settings, for example the test sign-in issuer. */
   apiEnv?: Record<string, string>;
+  /** Extra worker settings, for example fixed DNS answers. */
+  workerEnv?: Record<string, string>;
 }): Promise<Stack> {
   assertBuilt();
   const cluster = await prepareClusterInChild();
@@ -64,6 +66,7 @@ export async function startStack(options: {
         WORKER_POLL_INTERVAL_SECONDS: '0.5',
         WORKER_HEARTBEAT_SECONDS: '2',
         WORKER_MONITOR_INTERVAL_SECONDS: '5',
+        ...options.workerEnv,
       },
     });
     const api = startProcess({

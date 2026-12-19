@@ -45,6 +45,17 @@ export interface LeadDetailData {
   colleagues: number;
   possibleDuplicates: { id: string; email: string; fullName: string | null; reason: 'linkedin' | 'name_company' }[];
   history: { id: string; occurredAt: string; actor: string; action: string; reason: string }[];
+  domain: DomainCheckView | null;
+}
+
+export interface DomainCheckView {
+  domainState: string;
+  mailRoute: string;
+  mxHosts: string[];
+  failure: string | null;
+  method: string;
+  checkedAt: string;
+  expiresAt: string;
 }
 
 export async function getLeadRow(tx: Transaction, workspaceId: string, leadId: string): Promise<LeadRowFull | null> {
@@ -111,8 +122,13 @@ export async function getLeadDetail(
       from coldoutbox.activity_events
      where workspace_id = ${workspaceId} and subject_id = ${leadId}
      order by seq desc limit 50`);
+  const domain = await tx.execute<DomainCheckView & Record<string, unknown>>(sql`
+    select domain_state as "domainState", mail_route as "mailRoute", mx_hosts as "mxHosts", failure, method,
+           checked_at::text as "checkedAt", expires_at::text as "expiresAt"
+      from coldoutbox.domain_checks where workspace_id = ${workspaceId} and domain = ${lead.emailDomain}`);
   return {
     lead,
+    domain: domain.rows[0] ?? null,
     tags: tags.rows,
     sources: sources.rows,
     suppressions: suppressions.rows,
@@ -154,6 +170,14 @@ export async function leadFacets(tx: Transaction, workspaceId: string): Promise<
              count(*) filter (where archived_at is null and exists (select 1 from coldoutbox.suppressions s
                where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null))::int as do_not_contact
         from coldoutbox.leads l where l.workspace_id = ${workspaceId}`)
+  ).rows;
+  const [domains] = (
+    await tx.execute<{ problem: number; unchecked: number }>(sql`
+      select count(*) filter (where d.domain_state = 'not_found' or d.mail_route in ('null_mx', 'none'))::int as problem,
+             count(*) filter (where d.domain is null or d.failure is not null)::int as unchecked
+        from coldoutbox.leads l
+        left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
+       where l.workspace_id = ${workspaceId} and l.archived_at is null`)
   ).rows;
   const [dup] = (
     await tx.execute<{ n: number }>(sql`
@@ -229,6 +253,8 @@ export async function leadFacets(tx: Transaction, workspaceId: string): Promise<
     supplier_unverified: unverified?.n ?? 0,
     no_name: base?.no_name ?? 0,
     no_company: base?.no_company ?? 0,
+    domain_problem: domains?.problem ?? 0,
+    domain_unchecked: domains?.unchecked ?? 0,
   };
   return {
     active: base?.active ?? 0,

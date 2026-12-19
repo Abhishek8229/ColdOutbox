@@ -207,3 +207,45 @@ test.describe('who can see and import leads', () => {
     }
   });
 });
+
+test.describe('lead safety', () => {
+  test('shows domain results and stops contact with one address', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('wren'));
+    await uploadFile(
+      page,
+      'domains.csv',
+      'Email,First Name\nok@fine-mx.test,Ok\ngone@lost-nxdomain.test,Gone\nno@refuse-nullmx.test,No\n',
+    );
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    // Domain checks run in the background with fixed test answers.
+    await expect(page.getByText(/Domains checked: 3/)).toBeVisible({ timeout: 20_000 });
+    await page.reload();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
+    // On a phone the filters start folded away.
+    const fold = page.getByText('Views and filters', { exact: true });
+    if (await fold.isVisible()) await fold.click();
+    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    await sidebar.getByRole('button', { name: /Domain cannot receive mail/ }).click();
+    const table = page.getByRole('region', { name: /^Leads, 2 results/ });
+    await expect(table).toContainText('Domain not found');
+    await expect(table).toContainText('Refuses mail');
+    await expectAccessible(page);
+
+    await page.getByRole('button', { name: 'Remove filter Domain cannot receive mail' }).click();
+    await page.getByRole('button', { name: /^Ok ok@fine-mx\.test/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Ok' });
+    await expect(panel).toContainText('The domain names mail servers (MX).');
+    await expect(panel).toContainText('never one mailbox');
+    await panel.getByRole('button', { name: 'Do not contact' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Stop all contact with this address?' });
+    await confirm.getByLabel('Note (optional)').fill('Asked to stop');
+    await expectAccessible(page);
+    await confirm.getByRole('button', { name: 'Do not contact' }).click();
+    await expect(panel).toContainText('On the do-not-contact list.');
+    // An owner can withdraw a mistaken manual entry, with a reason.
+    await expect(panel.getByRole('button', { name: 'Withdraw do-not-contact' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Do not contact');
+  });
+});

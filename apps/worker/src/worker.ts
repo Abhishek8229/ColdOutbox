@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   DIAGNOSTIC_QUEUE,
+  DOMAIN_CHECK_QUEUE,
   LEAD_IMPORT_QUEUE,
   createBoss,
   createDatabase,
@@ -15,7 +16,9 @@ import type { Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
+import { createDomainCheckHandler } from './jobs/domain-checks.ts';
 import { createLeadImportHandler } from './jobs/lead-import.ts';
+import { fixtureResolver, systemResolver } from '@coldoutbox/providers';
 
 export interface RunningWorker {
   instanceId: string;
@@ -113,8 +116,16 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     await boss.work(
       LEAD_IMPORT_QUEUE,
       { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
-      createLeadImportHandler(db, log),
+      createLeadImportHandler(db, log, { boss, domainChecks: config.DOMAIN_CHECKS !== 'off' }),
     );
+    if (config.DOMAIN_CHECKS !== 'off') {
+      const resolver = config.DOMAIN_CHECKS === 'fixture' ? fixtureResolver() : systemResolver();
+      await boss.work(
+        DOMAIN_CHECK_QUEUE,
+        { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createDomainCheckHandler(db, boss, resolver, log),
+      );
+    }
     log.info(
       { queues: [DIAGNOSTIC_QUEUE, LEAD_IMPORT_QUEUE], concurrency: config.WORKER_CONCURRENCY },
       'worker started',

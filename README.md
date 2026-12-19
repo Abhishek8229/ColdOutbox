@@ -92,6 +92,12 @@ Open **Imports** and choose **Import a file**, or drop a CSV or .xlsx file on th
 
 Addresses are compared case-insensitively without removing dots or plus tags. A valid format never means the mailbox exists. Supplier verification labels (VALID, good, catch-all) are kept as the supplier's claim with their source, never as a ColdOutbox check. A refusal recorded in a file puts the address on the workspace's do-not-contact list, which survives archiving and later imports. Rows a file marks as archived are imported as archived. Staged rows of a finished import are removed after 24 hours; the leads and their source records stay.
 
+### Domain checks and do-not-contact
+
+After an import, the worker checks each new email domain in the background: whether the domain exists and how it says it receives mail (mail servers, an address fallback, an explicit refusal, or no route). An unfinished lookup is shown as unknown and retried later; it is never treated as a missing domain. These checks look at domains only. ColdOutbox never connects to a mail server and never claims a mailbox exists. They use this machine's DNS servers, so a self-hosting operator can set `DOMAIN_CHECKS=off` (for the API and the worker) to skip them. Names reserved for testing, such as `.example`, are never looked up.
+
+Any owner or operator can mark an address **Do not contact** from the lead panel. The entry stays through archiving, re-imports and later campaigns, and stores only a per-workspace hash of the address. Only an owner can withdraw a manual entry made by mistake, with a reason; a refusal recorded in an imported file cannot be withdrawn.
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.

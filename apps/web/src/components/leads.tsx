@@ -1,6 +1,9 @@
 import type { LeadListItem } from '@coldoutbox/contracts';
 import {
   COMPANY_MATCH_TEXT,
+  DOMAIN_STATE_TEXT,
+  MAIL_ROUTE_LABELS,
+  MAIL_ROUTE_TEXT,
   PRIORITY_LABELS,
   PRIOR_STATE_LABELS,
   SUPPLIER_CLASS_LABELS,
@@ -27,6 +30,8 @@ export const ATTENTION_LABELS: Record<string, string> = {
   supplier_unverified: 'No supplier result',
   no_name: 'No name',
   no_company: 'No company',
+  domain_problem: 'Domain cannot receive mail',
+  domain_unchecked: 'Domain not checked yet',
 };
 
 export const ATTENTION_HELP: Record<string, string> = {
@@ -41,6 +46,8 @@ export const ATTENTION_HELP: Record<string, string> = {
   supplier_unverified: 'No supplier reported any result for these addresses.',
   no_name: 'No first, last or full name.',
   no_company: 'No company name or domain.',
+  domain_problem: 'The email domain does not exist, refuses mail (null MX) or has no mail route.',
+  domain_unchecked: 'No domain result yet, or the last lookup did not finish.',
 };
 
 export type Tone = 'ok' | 'warn' | 'down' | 'muted' | 'info';
@@ -81,12 +88,26 @@ export function PriorBadge({ prior }: { prior: LeadListItem['prior'] }) {
 }
 
 /** The lead's checks as short badges, most serious first. */
-export function CheckBadges({ lead }: { lead: Pick<LeadListItem, 'checks' | 'prior'> }) {
+export function CheckBadges({
+  lead,
+}: {
+  lead: {
+    checks: Omit<LeadListItem['checks'], 'domain'> & { domain?: LeadListItem['checks']['domain'] };
+    prior: LeadListItem['prior'];
+  };
+}) {
   const items: { tone: Tone; text: string; title: string }[] = [];
   if (lead.checks.suppressed)
     items.push({ tone: 'down', text: 'Do not contact', title: ATTENTION_HELP.do_not_contact ?? '' });
   if (lead.prior.state !== 'none' && lead.prior.state !== 'not_interested')
     items.push({ tone: 'warn', text: 'Contacted before', title: PRIOR_STATE_LABELS[lead.prior.state as PriorState] });
+  const d = lead.checks.domain ?? null;
+  if (d && (d.state === 'not_found' || d.route === 'null_mx' || d.route === 'none'))
+    items.push({
+      tone: 'down',
+      text: d.state === 'not_found' ? 'Domain not found' : MAIL_ROUTE_LABELS[d.route],
+      title: d.state === 'not_found' ? DOMAIN_STATE_TEXT.not_found : MAIL_ROUTE_TEXT[d.route],
+    });
   if (lead.checks.disposable)
     items.push({ tone: 'down', text: 'Temporary inbox', title: ATTENTION_HELP.disposable ?? '' });
   if (lead.checks.shared) items.push({ tone: 'warn', text: 'Shared mailbox', title: ATTENTION_HELP.shared ?? '' });
@@ -128,4 +149,13 @@ export function priorSteps(prior: LeadListItem['prior']): string {
   step('Follow-up 1', prior.followUp1On, sent !== null && sent >= 2);
   step('Follow-up 2', prior.followUp2On, sent !== null && sent >= 3);
   return steps.length > 0 ? steps.join(' · ') : PRIOR_STATE_LABELS[prior.state as PriorState];
+}
+
+/** The domain result for a lead, in words, with its date. */
+export function domainText(domain: LeadListItem['checks']['domain'] | null): string {
+  if (!domain) return 'Not checked yet.';
+  if (domain.state === 'reserved') return DOMAIN_STATE_TEXT.reserved;
+  if (domain.state === 'not_found') return DOMAIN_STATE_TEXT.not_found;
+  if (domain.state === 'unknown') return DOMAIN_STATE_TEXT.unknown;
+  return `${DOMAIN_STATE_TEXT.exists} ${MAIL_ROUTE_TEXT[domain.route]}`;
 }
