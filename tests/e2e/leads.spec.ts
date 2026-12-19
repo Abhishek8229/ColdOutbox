@@ -224,13 +224,15 @@ test.describe('lead safety', () => {
     );
     await finishImport(page);
     await page.getByRole('link', { name: 'Leads', exact: true }).click();
-    // Domain checks run in the background with fixed test answers.
-    await expect(page.getByText(/Domains checked: 3/)).toBeVisible({ timeout: 20_000 });
-    await page.reload();
+    // Domain checks run in the background with fixed test answers; the counts refresh on reload.
+    await expect(async () => {
+      await page.reload();
+      await expect(page.getByText(/Domains checked: 3/)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
     // On a phone the filters start folded away.
-    const fold = page.getByText('Views and filters', { exact: true });
-    if (await fold.isVisible()) await fold.click();
+    const phone = test.info().project.name === 'phone';
+    if (phone) await page.getByText('Views and filters', { exact: true }).click();
     const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
     await sidebar.getByRole('button', { name: /Domain cannot receive mail/ }).click();
     const table = page.getByRole('region', { name: /^Leads, 2 results/ });
@@ -271,9 +273,10 @@ test.describe('working with leads', () => {
 
     // Select the page, choose a stage, review the server's count, then apply.
     // Phones hide the table heading, so they get their own page checkbox.
-    const phoneBox = page.getByLabel('Select the leads on this page');
     await (
-      (await phoneBox.isVisible()) ? phoneBox : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+      test.info().project.name === 'phone'
+        ? page.getByLabel('Select the leads on this page')
+        : page.getByRole('checkbox', { name: 'Select every lead on this page' })
     ).check();
     const bar = page.getByRole('region', { name: 'Selected leads' });
     await expect(bar).toContainText('3 leads selected');
@@ -333,5 +336,44 @@ test.describe('working with leads', () => {
     await expect(stages.getByRole('textbox', { name: 'Stage name' }).last()).toHaveValue('Phone screen');
     await expectAccessible(page);
     await expectNoHorizontalScroll(page);
+  });
+});
+
+test.describe('a bulk review that cannot count', () => {
+  // The preview answers 409 on purpose here (review finding: the dialog used to trap the person).
+  test.use({ expectedFailures: { urls: [/\/leads\/bulk\/preview$/] } });
+
+  test('can still be cancelled with Cancel or Escape', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('ugo'));
+    await uploadFile(page, 'two.csv', 'Email\na@one.example\nb@two.example\n');
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByRole('region', { name: /^Leads, 2 results/ })).toBeVisible();
+    await page.route('**/leads/bulk/preview', (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'target_not_found', message: 'That list no longer exists.', requestId: 'req-test' },
+        }),
+      }),
+    );
+    await (
+      test.info().project.name === 'phone'
+        ? page.getByLabel('Select the leads on this page')
+        : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+    ).check();
+    const bar = page.getByRole('region', { name: 'Selected leads' });
+    await bar.getByLabel('Action for the selected leads').selectOption('archive');
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    const review = page.getByRole('dialog', { name: 'Review the change' });
+    await expect(review.getByRole('alert')).toContainText('That list no longer exists.');
+    await expect(review.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    await expect(review.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(review).toBeHidden();
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    await review.getByRole('button', { name: 'Cancel' }).click();
+    await expect(review).toBeHidden();
   });
 });

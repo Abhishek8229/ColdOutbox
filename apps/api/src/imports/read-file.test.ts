@@ -17,7 +17,7 @@ async function rejected(promise: Promise<unknown>): Promise<FileRejected> {
 }
 
 /** A minimal .xlsx with shared strings, an inline string, a number, a date and a formula. */
-function workbook(options: { extraSheet?: boolean; bomb?: number } = {}): Uint8Array {
+function workbook(options: { extraSheet?: boolean; bomb?: number; sheet?: string } = {}): Uint8Array {
   const sheets = options.extraSheet
     ? '<sheet name="Hidden" sheetId="2" state="hidden" r:id="rId2"/><sheet name="Leads" sheetId="1" r:id="rId1"/>'
     : '<sheet name="Leads" sheetId="1" r:id="rId1"/>';
@@ -34,11 +34,12 @@ function workbook(options: { extraSheet?: boolean; bomb?: number } = {}): Uint8A
       '<styleSheet><numFmts><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/></numFmts><cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/></cellXfs></styleSheet>',
     ),
     'xl/worksheets/sheet1.xml': strToU8(
-      '<worksheet><sheetData>' +
-        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>' +
-        '<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2" t="s"><v>5</v></c><c r="C2" s="1"><v>46296</v></c><c r="D2"><f>1+1</f><v>2</v></c></row>' +
-        '<row r="4"><c r="A4" t="inlineStr"><is><t>bob@acme.example</t></is></c><c r="D4" t="str"><f>HYPERLINK("x")</f><v>=HYPERLINK("x")</v></c></row>' +
-        '</sheetData></worksheet>',
+      options.sheet ??
+        '<worksheet><sheetData>' +
+          '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>' +
+          '<row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2" t="s"><v>5</v></c><c r="C2" s="1"><v>46296</v></c><c r="D2"><f>1+1</f><v>2</v></c></row>' +
+          '<row r="4"><c r="A4" t="inlineStr"><is><t>bob@acme.example</t></is></c><c r="D4" t="str"><f>HYPERLINK("x")</f><v>=HYPERLINK("x")</v></c></row>' +
+          '</sheetData></worksheet>',
     ),
     'xl/worksheets/sheet2.xml': strToU8(
       options.bomb ? `<worksheet>${' '.repeat(options.bomb)}</worksheet>` : '<worksheet><sheetData/></worksheet>',
@@ -192,9 +193,67 @@ describe('reading XLSX workbooks', () => {
     expect(['xlsx_unreadable']).toContain((await rejected(readSpreadsheet(broken, 'x.xlsx'))).code);
   });
 
+  // Review findings: hostile sheets must be refused or read in bounded time and memory.
+  const sheetOf = (rows: string) => `<worksheet><sheetData>${rows}</sheetData></worksheet>`;
+  const header = '<row r="1"><c r="A1" t="inlineStr"><is><t>Email</t></is></c></row>';
+
+  it('ignores formatted empty cells far to the right and counts empty rows instead of keeping them', async () => {
+    const rows = `${header}<row r="2"><c r="A2" t="inlineStr"><is><t>a@b.example</t></is></c></row>${'<row><c r="XFD9" s="1"/></row>'.repeat(50_000)}`;
+    const started = performance.now();
+    const result = await readSpreadsheet(workbook({ sheet: sheetOf(rows) }), 'wide.xlsx');
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(result.headers).toEqual(['Email']);
+    expect(result.rows.map((r) => r.values)).toEqual([['a@b.example']]);
+    expect(result.blankRows).toBe(50_000);
+  });
+
+  it('refuses a value past the column limit and too many rows while reading', async () => {
+    const far = `${header}<row r="2"><c r="XFD2" t="inlineStr"><is><t>x</t></is></c></row>`;
+    expect((await rejected(readSpreadsheet(workbook({ sheet: sheetOf(far) }), 'far.xlsx'))).code).toBe(
+      'too_many_columns',
+    );
+    const many = header + '<row><c t="inlineStr"><is><t>a@b.example</t></is></c></row>'.repeat(30);
+    const error = await rejected(
+      readSpreadsheet(workbook({ sheet: sheetOf(many) }), 'many.xlsx', { limits: { maxRows: 20 } }),
+    );
+    expect(error.code).toBe('too_many_rows');
+  });
+
+  it('reads unclosed tags in linear time', async () => {
+    const started = performance.now();
+    const result = await rejected(
+      readSpreadsheet(workbook({ sheet: `<worksheet><sheetData>${'<row>'.repeat(200_000)}` }), 'open.xlsx'),
+    );
+    expect(result.code).toBe('empty_file');
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it('turns impossible character references into a replacement character, not a failure', async () => {
+    const rows = `${header}<row r="2"><c r="A2" t="inlineStr"><is><t>a&#x110000;b&#0;c</t></is></c></row>`;
+    const result = await readSpreadsheet(workbook({ sheet: sheetOf(rows) }), 'chars.xlsx');
+    expect(result.rows[0]?.values).toEqual(['a\uFFFDb\uFFFDc']);
+  });
+
   it('decodes XML entities and Excel escapes', () => {
     expect(decodeXml('a &lt;b&gt; &#233; &#x4E2D; _x000D_')).toBe('a <b> é 中 \r');
     expect(serialToDate(46296, false)).toBe('2026-10-01');
     expect(serialToDate(46296.5, false)).toBe('2026-10-01 12:00');
+  });
+});
+
+describe('hostile CSV content', () => {
+  it('refuses a line with far too many values before holding them all', async () => {
+    const line = ','.repeat(2_000_000);
+    const error = await rejected(readSpreadsheet(utf8(`Email,Name\n${line}\n`), 'commas.csv'));
+    expect(error.code).toBe('too_many_columns');
+  });
+
+  it('removes NUL characters and repairs lone surrogates so the database can store every value', async () => {
+    const padding = 'x'.repeat(9_000);
+    const result = await readSpreadsheet(
+      utf8(`Email,Notes\na@b.example,${padding}\nc@d.example,n\u0000ul\uD800\n`),
+      'nul.csv',
+    );
+    expect(result.rows[1]?.values).toEqual(['c@d.example', 'nul\uFFFD']);
   });
 });

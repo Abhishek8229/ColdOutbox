@@ -1,4 +1,4 @@
-import { getDomain } from 'tldts';
+import { getDomain, parse } from 'tldts';
 
 /**
  * Domain rules: international names, registrable domains (public suffix list
@@ -180,13 +180,20 @@ export function isDisposableDomain(domain: string): boolean {
 }
 
 /**
- * Names reserved for documentation and testing (RFC 2606, RFC 6761). They are
- * never looked up, so synthetic data never causes a network request.
+ * Names that are never looked up: those reserved for documentation and testing
+ * (RFC 2606, RFC 6761), special-use and internal names (.arpa, .onion, .alt,
+ * .internal and common private suffixes), and anything without a public ICANN
+ * suffix. Synthetic data never causes a network request, and an imported
+ * address cannot make the worker probe the operator's private DNS.
  */
 export function isReservedDomain(domain: string): boolean {
   const d = domain.toLowerCase();
-  return (
-    /\.(?:example|test|invalid|localhost|local)$/.test(d) ||
+  if (
+    /\.(?:example|test|invalid|localhost|local|arpa|onion|alt|internal|intranet|lan|home|corp|private)$/.test(d) ||
     ['example.com', 'example.net', 'example.org'].some((r) => d === r || d.endsWith(`.${r}`))
-  );
+  ) {
+    return true;
+  }
+  const parsed = parse(d, { allowPrivateDomains: false });
+  return parsed.isIp === true || parsed.isIcann !== true || parsed.domain === null;
 }

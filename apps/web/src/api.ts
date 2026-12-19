@@ -369,10 +369,11 @@ export const applyBulk = (
   selection: SelectionInput,
   action: BulkActionInput,
   expectedMatched: number,
+  selectionKey: string,
 ) =>
   request(`/workspaces/${workspaceId}/leads/bulk`, bulkResult, {
     method: 'POST',
-    body: json({ selection, action, expectedMatched }),
+    body: json({ selection, action, expectedMatched, selectionKey }),
   });
 export const exportLeads = (workspaceId: string, selection: SelectionInput) =>
   downloadFile(`/workspaces/${workspaceId}/leads/export`, { method: 'POST', body: json({ selection }) });

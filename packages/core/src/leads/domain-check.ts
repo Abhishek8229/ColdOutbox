@@ -33,7 +33,7 @@ export const DOMAIN_STATE_TEXT: Record<DomainState, string> = {
   exists: 'The domain exists.',
   not_found: 'The domain does not exist (the DNS answered that no such name is registered).',
   unknown: 'The lookup did not finish. ColdOutbox will try again later.',
-  reserved: 'A name reserved for testing. Not looked up.',
+  reserved: 'Not a public domain (reserved for testing or internal use). Not looked up.',
 };
 
 export const MAIL_ROUTE_TEXT: Record<MailRoute, string> = {

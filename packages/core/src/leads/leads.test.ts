@@ -36,6 +36,7 @@ import {
   suggestMapping,
   toAsciiDomain,
   toCsv,
+  unguardCell,
   validateMapping,
   type ColumnMapping,
   type ExistingLead,
@@ -104,6 +105,19 @@ describe('domains', () => {
     expect(isReservedDomain('acme.example')).toBe(true);
     expect(isReservedDomain('sub.example.com')).toBe(true);
     expect(isReservedDomain('acme.com')).toBe(false);
+    // Internal and non-public names are never looked up (review finding: internal DNS probing).
+    for (const name of [
+      'metadata.google.internal',
+      'ip-10-0-0-5.ec2.internal',
+      'db.prod.corp',
+      'x.home.arpa',
+      'a.onion',
+      'a.b',
+      'nas.lan',
+    ])
+      expect(isReservedDomain(name), name).toBe(true);
+    expect(isReservedDomain('acme.co.uk')).toBe(false);
+    expect(isReservedDomain('xn--80ak6aa92e.com')).toBe(false);
   });
 });
 
@@ -232,6 +246,17 @@ describe('imported outreach history', () => {
     const merged = mergePriorOutreach(readPriorOutreach({ 'history.notInterested': 'yes' }), readPriorOutreach({}));
     expect(merged.state).toBe('not_interested');
   });
+  it('keeps follow-up dates when the initial email was marked sent without a date (review finding)', () => {
+    const first = readPriorOutreach({
+      'history.mailed': 'yes',
+      'history.followUp1': 'yes',
+      'history.followUp1Date': '2026-01-10',
+    });
+    expect(first).toMatchObject({ emailsSent: 2, initialOn: null, followUp1On: '2026-01-10' });
+    const again = mergePriorOutreach(first, readPriorOutreach({}));
+    expect(again).toMatchObject({ emailsSent: 2, followUp1On: '2026-01-10', problems: [] });
+    expect(mergePriorOutreach(first, first)).toEqual(first);
+  });
   it('never schedules from a next follow-up date', () => {
     const p = readPriorOutreach({ 'history.nextFollowUpDate': '2027-01-05' });
     expect(p).toEqual(NO_PRIOR_OUTREACH);
@@ -288,9 +313,14 @@ describe('reading rows', () => {
     expect(c.retained).toEqual({ Extra: 'x' });
   });
   it('restores values an export protected with an apostrophe', () => {
-    expect(cleanText("'=SUM(A1)")).toBe('=SUM(A1)');
-    expect(cleanText("'+1 555 0100")).toBe('+1 555 0100');
-    expect(cleanText("it's")).toBe("it's");
+    expect(unguardCell("'=SUM(A1)")).toBe('=SUM(A1)');
+    expect(unguardCell("'+1 555 0100")).toBe('+1 555 0100');
+    expect(unguardCell("it's")).toBe("it's");
+    const row = readRow(["'=SUM(A1)", 'a@acme.example'], ['Company', 'Email'], [
+      { target: 'company' },
+      { target: 'email' },
+    ] as ColumnMapping[]);
+    expect(row.values.company).toBe('=SUM(A1)');
   });
   it('strips controls and bidirectional overrides', () => {
     expect(cleanText('ad\u202Ema\u0000')).toBe('adma');
@@ -419,8 +449,27 @@ describe('import plan', () => {
 });
 
 describe('spreadsheet safety (1.36)', () => {
-  it.each(['=1+2', '+44 20', '-5', '@SUM(A1)', '\tx', '\rx', '＝1'])('neutralises %j', (v) => {
+  it.each([
+    '=1+2',
+    '+44 20',
+    '-5',
+    '@SUM(A1)',
+    '\tx',
+    '\rx',
+    '\uFF1D1',
+    ' =1',
+    '\n+1',
+    '\u2212 1',
+    '\uFE62x',
+    '\uFE66x',
+  ])('neutralises %j', (v) => {
     expect(safeCell(v).startsWith("'")).toBe(true);
+  });
+  it('removes only its own guard, and only from file cells', () => {
+    for (const v of ['=1+2', ' =1', '\u2212 1', 'plain']) expect(unguardCell(safeCell(v))).toBe(v);
+    expect(unguardCell("'plain")).toBe("'plain");
+    // A typed apostrophe is kept everywhere else (review finding).
+    expect(cleanText("'+44 20")).toBe("'+44 20");
   });
   it('quotes and keeps characters', () => {
     expect(csvLine(['a,b', 'say "hi"', 'José 日本', null])).toBe('"a,b","say ""hi""",José 日本,\r\n');

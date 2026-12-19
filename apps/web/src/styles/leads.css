@@ -67,6 +67,10 @@ a.btn {
 }
 
 /* Badges: colour plus text, never colour alone */
+.badge__sub {
+  font-weight: 400;
+  opacity: 0.85;
+}
 .badges {
   display: inline-flex;
   flex-wrap: wrap;
@@ -793,6 +797,10 @@ button.link {
   .grid--leads .col--extra {
     display: none;
   }
+  /* The heading is not drawn on phones; its sort buttons and page checkbox must not take focus unseen. */
+  .grid--leads thead {
+    display: none;
+  }
   .grid--leads td,
   .grid--leads tbody th,
   .grid--leads .cell-name,
@@ -1019,4 +1027,10 @@ button.link {
   .phone-only {
     display: flex;
   }
+}
+.phone-sort {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  font-size: var(--text-sm);
 }

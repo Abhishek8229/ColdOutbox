@@ -91,6 +91,8 @@ export async function deleteStage(
   tx: Transaction,
   input: { workspaceId: string; id: string; moveTo: string | null },
 ): Promise<{ name: string; moved: number } | null> {
+  // Like edits and bulk changes: wait a few seconds for a running import, then say so instead of hanging.
+  await tx.execute(sql`set local lock_timeout = '5s'`);
   const current = await tx.execute<{ name: string }>(sql`
     select name from coldoutbox.lead_stages where workspace_id = ${input.workspaceId} and id = ${input.id} for update`);
   const name = current.rows[0]?.name;
@@ -416,7 +418,11 @@ export interface BulkPreview {
   matched: number;
   willChange: number;
   unchanged: number;
+  /** A digest of exactly which leads matched, so a change cannot apply to a different set of the same size. */
+  selectionKey: string;
 }
+
+const SELECTION_KEY = sql`encode(sha256(convert_to(coalesce(string_agg(l.id::text, ',' order by l.id), ''), 'UTF8')), 'hex')`;
 
 export async function previewBulk(
   tx: Transaction,
@@ -426,13 +432,14 @@ export async function previewBulk(
 ): Promise<BulkPreview> {
   await assertActionTargets(tx, workspaceId, action);
   const [row] = (
-    await tx.execute<{ matched: number; change: number }>(sql`
-      select count(*)::int as matched, count(*) filter (where ${changesSql(workspaceId, action)})::int as change
+    await tx.execute<{ matched: number; change: number; key: string }>(sql`
+      select count(*)::int as matched, count(*) filter (where ${changesSql(workspaceId, action)})::int as change,
+             ${SELECTION_KEY} as key
         from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})`)
   ).rows;
   const matched = row?.matched ?? 0;
   const willChange = row?.change ?? 0;
-  return { matched, willChange, unchanged: matched - willChange };
+  return { matched, willChange, unchanged: matched - willChange, selectionKey: row?.key ?? '' };
 }
 
 async function assertActionTargets(tx: Transaction, workspaceId: string, action: BulkAction): Promise<void> {
@@ -451,8 +458,9 @@ async function assertActionTargets(tx: Transaction, workspaceId: string, action:
 
 /**
  * Apply a bulk change in one transaction. The selection is evaluated again
- * under lock; if it no longer has the previewed number of leads, nothing
- * changes and the person reviews again.
+ * under lock; if it is no longer exactly the set of leads that was previewed
+ * (same count and the same digest of IDs), nothing changes and the person
+ * reviews again. A filter whose members changed but kept its size is caught.
  */
 export async function applyBulk(
   tx: Transaction,
@@ -461,23 +469,28 @@ export async function applyBulk(
     selection: Selection;
     action: BulkAction;
     expectedMatched: number;
+    selectionKey: string;
     actorUserId: string;
   },
 ): Promise<BulkPreview> {
   const { workspaceId, action } = input;
   await tx.execute(sql`set local lock_timeout = '5s'`);
+  // Count before locking, so an oversized selection is refused without locking every row in it.
+  if ((await countSelection(tx, workspaceId, input.selection)) > MAX_BULK)
+    throw new Conflict('too_many', `Change at most ${MAX_BULK.toLocaleString('en')} leads at once.`);
   const ids = (
     await tx.execute<{ id: string }>(sql`${selectionSql(workspaceId, input.selection)} order by l.id for update`)
   ).rows.map((r) => r.id);
-  if (ids.length !== input.expectedMatched) {
-    throw new Conflict(
+  const changed = () =>
+    new Conflict(
       'selection_changed',
-      `The selection now has ${ids.length.toLocaleString('en')} leads, not ${input.expectedMatched.toLocaleString('en')}. Review it again.`,
+      ids.length === input.expectedMatched
+        ? 'Different leads match the selection now. Review it again.'
+        : `The selection now has ${ids.length.toLocaleString('en')} leads, not ${input.expectedMatched.toLocaleString('en')}. Review it again.`,
     );
-  }
-  if (ids.length > MAX_BULK)
-    throw new Conflict('too_many', `Change at most ${MAX_BULK.toLocaleString('en')} leads at once.`);
+  if (ids.length !== input.expectedMatched || ids.length > MAX_BULK) throw changed();
   const preview = await previewBulk(tx, workspaceId, { kind: 'ids', ids }, action);
+  if (preview.selectionKey !== input.selectionKey) throw changed();
   const set = uuidArray(ids);
   const touch = sql`updated_at = now(), version = version + 1`;
   switch (action.type) {
@@ -492,14 +505,21 @@ export async function applyBulk(
     case 'add_tag': {
       const tagIds = await upsertNames(tx, 'tags', workspaceId, [action.tag]);
       const tagId = tagIds.get(nameKey(action.tag));
-      await tx.execute(sql`insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id)
-        select ${workspaceId}, id, ${tagId} from unnest(${set}) as id on conflict do nothing`);
+      // Tags are part of what the editor saves, so a tag change raises the version: an editor
+      // open from before is refused as stale instead of silently undoing this change.
+      await tx.execute(sql`with added as (
+          insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id)
+          select ${workspaceId}, id, ${tagId} from unnest(${set}) as id on conflict do nothing returning lead_id)
+        update coldoutbox.leads set ${touch}
+         where workspace_id = ${workspaceId} and id in (select lead_id from added)`);
       break;
     }
     case 'remove_tag':
-      await tx.execute(
-        sql`delete from coldoutbox.lead_tags where workspace_id = ${workspaceId} and tag_id = ${action.tagId} and lead_id = any(${set})`,
-      );
+      await tx.execute(sql`with removed as (
+          delete from coldoutbox.lead_tags
+           where workspace_id = ${workspaceId} and tag_id = ${action.tagId} and lead_id = any(${set}) returning lead_id)
+        update coldoutbox.leads set ${touch}
+         where workspace_id = ${workspaceId} and id in (select lead_id from removed)`);
       break;
     case 'add_to_list':
       await tx.execute(sql`insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)

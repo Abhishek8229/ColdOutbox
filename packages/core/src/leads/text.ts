@@ -14,21 +14,28 @@ const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/
 const PLACEHOLDER = /^(?:n\/?a|null|nil|none|nan|undefined|-+|\?+|#n\/a|#value!|#ref!|#name\?|not available)$/i;
 
 /**
- * Exports prefix risky cells with an apostrophe (see spreadsheet.ts). On the
- * way back in, that apostrophe is removed so an export can be re-imported
- * without changing any value.
+ * Characters a spreadsheet may read as the start of a formula: = + - @, their
+ * full-width and small forms, and the minus sign. A cell is risky when it
+ * starts with one (after optional spaces or line breaks) or with a tab or CR.
  */
-const EXPORT_GUARD = /^'(?=[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20])/;
+const FORMULA_CHARS = '=+\\-@\\uFF1D\\uFF0B\\uFF0D\\uFF20\\uFE62\\uFE63\\uFE66\\uFE6B\\u2212';
+export const RISKY_CELL = new RegExp(`^(?:[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\r])`);
+
+/**
+ * Exports prefix risky cells with an apostrophe (see spreadsheet.ts). On the
+ * way back in, the importer removes exactly that apostrophe, so an export can
+ * be re-imported without changing any value. Only file cells go through this:
+ * an apostrophe typed into the editor is kept.
+ */
+const EXPORT_GUARD = new RegExp(`^'(?=[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\r])`);
+
+export function unguardCell(value: string): string {
+  return value.startsWith("'") ? value.replace(EXPORT_GUARD, '') : value;
+}
 
 /** Clean a multi-line value: line endings normalised, controls removed, NFC, trimmed. */
 export function cleanText(value: string): string {
-  return value
-    .replace(/\r\n?/g, '\n')
-    .replace(CONTROL, '')
-    .replace(INVISIBLE, '')
-    .normalize('NFC')
-    .replace(EXPORT_GUARD, '')
-    .trim();
+  return value.replace(/\r\n?/g, '\n').replace(CONTROL, '').replace(INVISIBLE, '').normalize('NFC').trim();
 }
 
 /** Clean a one-line value: as cleanText, with every run of whitespace collapsed to one space. */

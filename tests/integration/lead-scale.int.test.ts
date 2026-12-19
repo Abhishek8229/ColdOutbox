@@ -8,7 +8,7 @@
  */
 import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { leadFacets, type LeadQueryInput } from '@coldoutbox/contracts';
+import { bulkResult, leadFacets, leadSettings, type LeadQueryInput } from '@coldoutbox/contracts';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
@@ -189,14 +189,17 @@ describe('12,000 synthetic rows', () => {
     t = performance.now();
     expect((await confirm(a.browser, a.ws, uploaded)).statusCode).toBe(202);
     const readsDuringImport: number[] = [];
+    let overlapping = 0;
     const state = { importing: true };
     const importDone = waitForImport(a.browser, a.ws, uploaded.id).finally(() => {
       state.importing = false;
     });
     while (state.importing || readsDuringImport.length < 20) {
       const s = performance.now();
+      const during = state.importing;
       await queryLeads(b.browser, b.ws, { search: 'org', sort: 'company', pageSize: 50 });
       readsDuringImport.push(performance.now() - s);
+      if (during && state.importing) overlapping += 1;
       if (readsDuringImport.length > 400) break;
     }
     const done = await importDone;
@@ -229,8 +232,36 @@ describe('12,000 synthetic rows', () => {
     t = performance.now();
     const f = await facets(a.browser, a.ws);
     const facetsMs = performance.now() - t;
-    clearInterval(sampler);
     expect(f.active).toBe(file.distinct);
+
+    // A bulk change and an export over every lead (review finding: untested at this size).
+    const selection = { kind: 'filter', filter: {} };
+    const stageId = leadSettings.parse(
+      (await a.browser.request('GET', `/api/v1/workspaces/${a.ws}/lead-settings`)).json(),
+    ).stages[0]?.id;
+    const action = { type: 'set_stage', stageId };
+    t = performance.now();
+    const bp = bulkResult.parse(
+      (
+        await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/bulk/preview`, {
+          payload: { selection, action },
+        })
+      ).json(),
+    );
+    const applied = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/bulk`, {
+      payload: { selection, action, expectedMatched: bp.matched, selectionKey: bp.selectionKey },
+    });
+    const bulkMs = performance.now() - t;
+    expect(applied.statusCode, applied.body).toBe(200);
+    expect(bulkResult.parse(applied.json()).willChange).toBe(file.distinct);
+    t = performance.now();
+    const exported = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
+      payload: { selection },
+    });
+    const exportMs = performance.now() - t;
+    expect(exported.statusCode).toBe(200);
+    expect(exported.body.split('\r\n').filter(Boolean)).toHaveLength(file.distinct + 1);
+    clearInterval(sampler);
 
     const result = {
       uploadMs: Math.round(uploadMs),
@@ -242,6 +273,9 @@ describe('12,000 synthetic rows', () => {
       otherWorkspaceReadP95Ms: Math.round(percentile(readsDuringImport, 95)),
       otherWorkspaceReads: readsDuringImport.length,
       facetsMs: Math.round(facetsMs),
+      bulkSetStageMs: Math.round(bulkMs),
+      exportMs: Math.round(exportMs),
+      overlappingReads: overlapping,
       peakRssMb: Math.round(Math.max(...memory) / 1_048_576),
     };
     console.log(`S02 scale result: ${JSON.stringify(result)}`);
@@ -250,5 +284,10 @@ describe('12,000 synthetic rows', () => {
     expect(previewMs).toBeLessThan(60_000);
     expect(percentile(reads, 95)).toBeLessThan(1_000);
     expect(percentile(readsDuringImport, 95)).toBeLessThan(1_500);
+    // The other workspace really read while this import ran, not only after it.
+    expect(overlapping).toBeGreaterThanOrEqual(3);
+    expect(facetsMs).toBeLessThan(3_000);
+    expect(bulkMs).toBeLessThan(15_000);
+    expect(exportMs).toBeLessThan(15_000);
   });
 });

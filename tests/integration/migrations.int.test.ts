@@ -199,8 +199,14 @@ describe('runtime role privileges', () => {
     ['delete job queue migration commands', `delete from pgboss.bam`],
     ['delete the job queue schema version', `delete from pgboss.version`],
     ['change the job queue schema version number', `update pgboss.version set version = version + 1`],
+    // Review finding: statistics upkeep goes through one function, not table-wide MAINTAIN.
+    ['reindex the lead table', `reindex table coldoutbox.leads`],
   ])('cannot %s', async (_label, statement) => {
     await expect(query(database.url, statement)).rejects.toThrow(/permission denied|must be owner/);
+  });
+
+  it('can refresh lead statistics only through the dedicated function', async () => {
+    await expect(query(database.url, `select coldoutbox.refresh_lead_statistics()`)).resolves.toBeDefined();
   });
 
   it('shares the application database with no one through PUBLIC', async () => {

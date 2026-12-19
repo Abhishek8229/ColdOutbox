@@ -85,6 +85,20 @@
       "when": 1797710498084,
       "tag": "0011_s02_stages_lists_views_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797714830329,
+      "tag": "0012_s02_review_activity_subject_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797714831603,
+      "tag": "0013_s02_review_statistics_function",
+      "breakpoints": true
     }
   ]
 }

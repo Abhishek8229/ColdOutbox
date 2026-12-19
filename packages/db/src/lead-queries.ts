@@ -233,6 +233,8 @@ export interface LeadListRow {
   sources: string[] | null;
   supplier: string | null;
   supplier_class: string | null;
+  /** When the supplier says it checked; null means unknown (an import date is not a check date, 1.24). */
+  supplier_checked_on: string | null;
   domain_state: string | null;
   mail_route: string | null;
   domain_checked_at: string | null;
@@ -264,6 +266,9 @@ export const LIST_COLUMNS = sql`
   (select r.supplier_class from coldoutbox.lead_source_rows r
     where r.workspace_id = l.workspace_id and r.lead_id = l.id and r.supplier_class <> 'none'
     order by r.added_at desc limit 1) as supplier_class,
+  (select to_char(r.supplier_checked_on, 'YYYY-MM-DD') from coldoutbox.lead_source_rows r
+    where r.workspace_id = l.workspace_id and r.lead_id = l.id and r.supplier_class <> 'none'
+    order by r.added_at desc limit 1) as supplier_checked_on,
   d.domain_state, d.mail_route, d.checked_at::text as domain_checked_at,
   l.stage_id, (select s.name from coldoutbox.lead_stages s where s.workspace_id = l.workspace_id and s.id = l.stage_id) as stage,
   (select array_agg(g.name order by g.name_key) from coldoutbox.list_members m

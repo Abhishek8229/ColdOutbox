@@ -288,6 +288,8 @@ export const activityEvents = appSchema.table(
   (table) => [
     foreignKey({ name: 'activity_events_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
     index('activity_events_workspace_seq_idx').on(table.workspaceId, table.seq.desc()),
+    // One lead's changes in its panel, newest first, without walking the workspace's whole history.
+    index('activity_events_subject_seq_idx').on(table.workspaceId, table.subjectId, table.seq.desc()),
     check(
       'activity_events_subject_type_check',
       sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view')`,

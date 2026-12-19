@@ -134,6 +134,16 @@ function uniqueHeaders(raw: string[]): string[] {
 
 const isBlank = (values: readonly string[]) => values.every((v) => v.trim() === '');
 
+/**
+ * PostgreSQL text and jsonb cannot hold NUL or a lone surrogate, so a file
+ * carrying one would fail at the database instead of with a plain reason.
+ * Both are removed or replaced here, once, for every reader.
+ */
+export function storableText(value: string): string {
+  const withoutNul = value.includes('\u0000') ? value.replaceAll('\u0000', '') : value;
+  return withoutNul.isWellFormed() ? withoutNul : withoutNul.toWellFormed();
+}
+
 function finish(
   base: Omit<ReadResult, 'headers' | 'rows' | 'blankRows'>,
   records: { line: number; values: string[]; unreadable: boolean }[],
@@ -153,7 +163,7 @@ function finish(
       `This file has ${String(width)} columns. ColdOutbox reads at most ${String(limits.maxColumns)}.`,
     );
   }
-  const headers = uniqueHeaders(header.values.slice(0, width));
+  const headers = uniqueHeaders(header.values.slice(0, width).map(storableText));
   const rows: ReadRow[] = [];
   headerIndex += 1;
   for (const record of records.slice(headerIndex)) {
@@ -182,7 +192,12 @@ function finish(
         );
       }
     }
-    rows.push({ rowNumber: rows.length + 1, line: record.line, values, unreadable: record.unreadable });
+    rows.push({
+      rowNumber: rows.length + 1,
+      line: record.line,
+      values: values.map(storableText),
+      unreadable: record.unreadable,
+    });
   }
   if (rows.length === 0) throw new FileRejected('no_data_rows', 'This file has a header but no rows below it.');
   return { ...base, headers, rows, blankRows };
@@ -209,6 +224,17 @@ async function readCsv(buffer: Uint8Array, limits: ReadLimits, delimiterHint: st
     info: true,
     raw: true,
     max_record_size: limits.maxCellChars * 4,
+    // Empty values add nothing to the record size, so a line of commas is capped by count instead.
+    // The write loop below stops at the next slice once this is set.
+    cast: (value: string, context: { index: number; lines: number }) => {
+      if (context.index >= limits.maxColumns * 2) {
+        state.fatal ??= new FileRejected(
+          'too_many_columns',
+          `Line ${String(context.lines)} has more than ${String(limits.maxColumns * 2)} values. ColdOutbox reads at most ${String(limits.maxColumns)} columns.`,
+        );
+      }
+      return value;
+    },
   });
   // 'data' and 'skip' fire in file order while the parser runs, so rows keep their order.
   parser.on('skip', (err: CsvError & { raw?: string; lines?: number }) => {
@@ -282,12 +308,21 @@ export async function readSpreadsheet(
     if (!startsWith(buffer, XLSX_SIGNATURE)) {
       throw new FileRejected('not_xlsx', 'This file has an .xlsx name but is not an Excel workbook.');
     }
-    const sheet = readXlsx(buffer, { maxExpandedBytes: limits.maxExpandedBytes, maxEntries: 5_000 }, options.sheet);
+    const sheet = readXlsx(
+      buffer,
+      {
+        maxExpandedBytes: limits.maxExpandedBytes,
+        maxEntries: 5_000,
+        maxRows: limits.maxRows,
+        maxColumns: limits.maxColumns,
+      },
+      options.sheet,
+    );
     const notes =
       sheet.sheetNames.length > 1
         ? [`This workbook has ${String(sheet.sheetNames.length)} sheets. ColdOutbox read "${sheet.sheetName}".`]
         : [];
-    return finish(
+    const result = finish(
       {
         kind: 'xlsx',
         encoding: null,
@@ -299,6 +334,7 @@ export async function readSpreadsheet(
       sheet.rows.map((r) => ({ line: r.line, values: r.values, unreadable: false })),
       limits,
     );
+    return { ...result, blankRows: result.blankRows + sheet.blankRows };
   }
   if (!['csv', 'tsv', 'txt', ''].includes(extension)) {
     throw new FileRejected('unsupported_type', 'Upload a CSV file or an .xlsx workbook.');

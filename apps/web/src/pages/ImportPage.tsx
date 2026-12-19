@@ -244,9 +244,20 @@ export function ImportPage() {
   const d = detail.data;
   const status = IMPORT_STATUS[d.status];
   const canImport = workspace.permissions.includes('leads.import');
+  const announcement =
+    d.status === 'queued' || d.status === 'running'
+      ? 'Importing.'
+      : d.status === 'completed'
+        ? 'Import finished.'
+        : d.status === 'failed'
+          ? 'The import did not finish. Nothing was changed.'
+          : '';
 
   return (
     <div className="stack stack--tight">
+      <p className="visually-hidden" role="status">
+        {announcement}
+      </p>
       <header className="tool-head">
         <div>
           <p className="crumbs">
@@ -659,7 +670,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             </span>
           ) : null}
         </div>
-        {start.isError ? <ErrorNotice error={start.error} onRetry={() => void preview.refetch()} /> : null}
+        {start.isError ? <ErrorNotice error={start.error} /> : null}
       </section>
       <ConfirmDialog
         open={cancelOpen}
@@ -893,7 +904,8 @@ function ImportProgress({ detail, canImport }: { detail: ImportDetail; canImport
       >
         <span style={{ width: `${String(pct)}%` }} />
       </div>
-      <p className="tile__text" aria-live="polite">
+      {/* Not a live region: it changes every second. The page announces only the start and the end. */}
+      <p className="tile__text">
         {detail.failureMessage ??
           (detail.status === 'queued'
             ? 'The import is queued. You can leave this page; it continues in the background.'
@@ -924,6 +936,7 @@ function ImportProgress({ detail, canImport }: { detail: ImportDetail; canImport
 
 function ImportSummary({ detail }: { detail: ImportDetail }) {
   const { workspace } = useWorkspaceOutlet();
+  const canExport = workspace.permissions.includes('leads.export');
   const [downloadError, setDownloadError] = useState<unknown>(null);
   const s = detail.summary;
   if (!s) return null;
@@ -967,7 +980,7 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
         <Link className="btn btn--primary" to={`/w/${workspace.id}/leads?import=${detail.id}`}>
           View these leads
         </Link>
-        {(notImported > 0 || flags.length > 0) && detail.rowsAvailable ? (
+        {(notImported > 0 || flags.length > 0) && detail.rowsAvailable && canExport ? (
           <button
             type="button"
             className="btn btn--secondary"

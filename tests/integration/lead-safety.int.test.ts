@@ -271,6 +271,24 @@ describe('the do-not-contact list', () => {
     expect(rows.rows[0]).toEqual({ n: 2, plain: 0 });
   });
 
+  it('keeps a refusal a file recorded after a manual entry, even when that entry is withdrawn (review finding)', async () => {
+    const owner = await signIn('gwen');
+    await importFile(owner.browser, owner.ws, 'Email\nlate@co.test\n');
+    const lead = await leadByEmail(owner.browser, owner.ws, 'late@co.test');
+    await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/${lead.id}/do-not-contact`, {
+      payload: {},
+    });
+    // The file's refusal arrives while the manual entry is active, so it adds no entry of its own.
+    await importFile(owner.browser, owner.ws, 'Email,Not Interested\nlate@co.test,yes\n');
+    const withdraw = await owner.browser.request(
+      'POST',
+      `/api/v1/workspaces/${owner.ws}/leads/${lead.id}/do-not-contact/withdraw`,
+      { payload: { note: 'Marked by mistake' } },
+    );
+    expect([withdraw.statusCode, error(withdraw).code]).toEqual([409, 'imported_refusal']);
+    expect((await leadByEmail(owner.browser, owner.ws, 'late@co.test')).checks.suppressed).toBe(true);
+  });
+
   it('refuses another workspace’s leads and keeps the list append-only for the runtime role', async () => {
     const a = await signIn('hale');
     const b = await signIn('iris');

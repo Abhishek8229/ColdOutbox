@@ -151,11 +151,14 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     `do $$ begin if to_regclass('${APP_SCHEMA}.lead_source_rows') is not null then revoke update, delete, truncate on ${app}.lead_source_rows from ${role}; end if; end $$`,
     `do $$ begin if to_regclass('${APP_SCHEMA}.suppressions') is not null then revoke delete, truncate on ${app}.suppressions from ${role}; end if; end $$`,
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
-    // so the first searches do not run on empty statistics. MAINTAIN allows exactly that kind of upkeep.
+    // so the first searches do not run on empty statistics. It calls an owner-owned function for
+    // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,
+    // CLUSTER, REINDEX and LOCK TABLE. Installations that granted MAINTAIN before lose it here.
     ...['leads', 'lead_source_rows', 'lead_tags', 'tags', 'sources', 'import_rows'].map(
       (t) =>
-        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then grant maintain on ${app}.${quoteIdent(t)} to ${role}; end if; end $$`,
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke maintain on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
+    `do $$ begin if to_regprocedure('${APP_SCHEMA}.refresh_lead_statistics()') is not null then grant execute on function ${app}.refresh_lead_statistics() to ${role}; end if; end $$`,
     // No table in the application schema may be emptied wholesale by the runtime role.
     `revoke truncate on all tables in schema ${app} from ${role}`,
   ];

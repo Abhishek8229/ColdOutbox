@@ -364,7 +364,8 @@ function BulkReview({
     gcTime: 0,
   });
   const apply = useMutation({
-    mutationFn: () => applyBulk(workspaceId, selection, action, preview.data?.matched ?? 0),
+    mutationFn: () =>
+      applyBulk(workspaceId, selection, action, preview.data?.matched ?? 0, preview.data?.selectionKey ?? ''),
     onSuccess: (result) => {
       onDone(`Done: ${plural(result.willChange, 'lead')} changed, ${n(result.unchanged)} already matched.`);
     },
@@ -379,7 +380,8 @@ function BulkReview({
       title="Review the change"
       confirmLabel={p ? `Apply to ${plural(p.matched, 'lead')}` : 'Apply'}
       tone={action.type === 'do_not_contact' || action.type === 'archive' ? 'danger' : 'primary'}
-      busy={apply.isPending || preview.isPending || !p || p.matched === 0}
+      busy={apply.isPending}
+      confirmDisabled={preview.isPending || !p || p.matched === 0}
       error={apply.isError ? errorText(apply.error) : null}
       onConfirm={() => {
         apply.mutate();
@@ -539,7 +541,7 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
   const [last, setLast] = useState('');
   const [company, setCompany] = useState('');
   const [title, setTitle] = useState('');
-  const ids = { email: useId(), first: useId(), last: useId(), company: useId(), title: useId() };
+  const ids = { email: useId(), first: useId(), last: useId(), company: useId(), title: useId(), form: useId() };
   const add = useMutation({
     mutationFn: () =>
       createLead(workspaceId, {
@@ -572,6 +574,7 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
         title="Add a lead"
         confirmLabel="Add lead"
         tone="primary"
+        formId={ids.form}
         busy={add.isPending}
         error={add.isError ? errorText(add.error) : null}
         onConfirm={() => {
@@ -582,7 +585,14 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
           add.reset();
         }}
       >
-        <div className="form-grid">
+        <form
+          id={ids.form}
+          className="form-grid"
+          onSubmit={(e) => {
+            e.preventDefault();
+            add.mutate();
+          }}
+        >
           <div className="field field--wide">
             <label htmlFor={ids.email}>Email address</label>
             <input
@@ -640,7 +650,7 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
               }}
             />
           </div>
-        </div>
+        </form>
         <p className="field__hint">The source record says “Added by hand”. Adding a lead never schedules email.</p>
       </ConfirmDialog>
     </>
@@ -659,6 +669,7 @@ export function SaveViewButton({
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
   const id = useId();
+  const formId = useId();
   const save = useMutation({
     mutationFn: () => saveView(workspaceId, name, query),
     onSuccess: () => {
@@ -683,6 +694,7 @@ export function SaveViewButton({
         title="Save these filters as a view"
         confirmLabel="Save view"
         tone="primary"
+        formId={formId}
         busy={save.isPending}
         error={save.isError ? errorText(save.error) : null}
         onConfirm={() => {
@@ -693,7 +705,14 @@ export function SaveViewButton({
           save.reset();
         }}
       >
-        <div className="field">
+        <form
+          id={formId}
+          className="field"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save.mutate();
+          }}
+        >
           <label htmlFor={id}>View name</label>
           <input
             id={id}
@@ -707,7 +726,7 @@ export function SaveViewButton({
           <p className="field__hint">
             Everyone in the workspace sees saved views. Saving with an existing name replaces it.
           </p>
-        </div>
+        </form>
       </ConfirmDialog>
     </>
   );
@@ -947,6 +966,7 @@ export function LeadEditor({
               <button
                 type="button"
                 className="btn btn--secondary btn--small"
+                aria-label={`Remove custom field ${String(i + 1)}${k ? ` (${k})` : ''}`}
                 onClick={() => {
                   setCustom(custom.filter((_, j) => j !== i));
                 }}

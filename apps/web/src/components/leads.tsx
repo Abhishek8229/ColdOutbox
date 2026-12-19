@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import type { LeadListItem } from '@coldoutbox/contracts';
 import {
   COMPANY_MATCH_TEXT,
@@ -52,7 +53,7 @@ export const ATTENTION_HELP: Record<string, string> = {
 
 export type Tone = 'ok' | 'warn' | 'down' | 'muted' | 'info';
 
-export function Badge({ tone, children, title }: { tone: Tone; children: string; title?: string }) {
+export function Badge({ tone, children, title }: { tone: Tone; children: ReactNode; title?: string }) {
   return (
     <span className="badge" data-tone={tone} title={title}>
       {children}
@@ -73,6 +74,9 @@ export function SupplierBadge({ supplier }: { supplier: LeadListItem['supplier']
       title={`${SUPPLIER_CLASS_LABELS[supplier.class]}. Reported by the supplier, not checked by ColdOutbox.`}
     >
       {supplier.label}
+      {/* The class in words, not only as a colour. */}
+      <span className="visually-hidden"> ({SUPPLIER_CLASS_LABELS[supplier.class]})</span>
+      <span className="badge__sub"> · {supplier.checkedOn ?? 'Unknown date'}</span>
     </Badge>
   );
 }

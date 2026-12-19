@@ -360,13 +360,22 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
     }
   }
   let tagLinks = 0;
+  const existingIds = new Set([...plan.leads.values()].flatMap((l) => (l.existingId ? [l.existingId] : [])));
+  const retagged = new Set<string>();
   for (let i = 0; i < links.length; i += 2_000) {
-    const res = await tx.execute(sql`
+    const res = await tx.execute<{ lead_id: string }>(sql`
       insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id)
       select ${workspaceId}, v.lead_id, v.tag_id
         from jsonb_to_recordset(${JSON.stringify(links.slice(i, i + 2_000))}::jsonb) as v(lead_id uuid, tag_id uuid)
-      on conflict do nothing`);
-    tagLinks += res.rowCount ?? 0;
+      on conflict do nothing returning lead_id`);
+    tagLinks += res.rows.length;
+    for (const r of res.rows) if (existingIds.has(r.lead_id)) retagged.add(r.lead_id);
+  }
+  // A new tag on an existing lead changes what an open editor would save, so it raises the
+  // version: a stale edit is refused instead of silently dropping the tag.
+  if (retagged.size > 0) {
+    await tx.execute(sql`update coldoutbox.leads set version = version + 1
+      where workspace_id = ${workspaceId} and id = any(${sql.param([...retagged])}::uuid[])`);
   }
 
   // A refusal recorded in the file goes on the do-not-contact list and stays there.
@@ -389,6 +398,10 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
     problem: r.problem,
     lead_id: r.key ? (idByKey.get(r.key) ?? null) : null,
   }));
+  // The planner can believe a new import has almost no staged rows (its statistics predate this
+  // import) and then rescan them once per outcome, which grows with the square of the file size.
+  // A hash join is always right here, so nested loops are off for these statements only.
+  await tx.execute(sql`set local enable_nestloop = off`);
   for (let i = 0; i < outcomes.length; i += 2_000) {
     await tx.execute(sql`
       update coldoutbox.import_rows r
@@ -397,6 +410,7 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
              as v(row_number integer, outcome text, flags jsonb, problem text, lead_id uuid)
        where r.workspace_id = ${workspaceId} and r.import_id = ${importId} and r.row_number = v.row_number`);
   }
+  await tx.execute(sql`set local enable_nestloop = on`);
 
   return {
     created: created.length,
@@ -423,10 +437,12 @@ export async function lockLeadWrites(tx: Transaction, workspaceId: string): Prom
 /**
  * Refresh planner statistics after a large import, so the first searches do
  * not plan against empty statistics. Statistics cover the whole table;
- * PostgreSQL hides them from roles that row security applies to.
+ * PostgreSQL hides them from roles that row security applies to. The runtime
+ * role runs it through an owner-owned function that does only this ANALYZE
+ * (migration 0013), so it needs no table-wide MAINTAIN privilege.
  */
 export async function refreshLeadStatistics(db: { execute: Transaction['execute'] }): Promise<void> {
-  await db.execute(sql`analyze coldoutbox.leads, coldoutbox.lead_source_rows, coldoutbox.lead_tags`);
+  await db.execute(sql`select coldoutbox.refresh_lead_statistics()`);
 }
 
 /** Put addresses on the do-not-contact list by hand. Returns how many were not already there. */
@@ -460,6 +476,13 @@ export async function withdrawManualSuppression(
   const row = active.rows[0];
   if (!row) return 'not_suppressed';
   if (row.reason !== 'manual') return 'imported_refusal';
+  // A file may have recorded a refusal while this manual entry already existed, in which case the import
+  // added no entry of its own. The lead's history keeps the refusal, so it blocks the withdrawal too.
+  const refused = await tx.execute(sql`
+    select 1 from coldoutbox.leads
+     where workspace_id = ${input.workspaceId} and email_hash = ${input.emailHash} and prior_state = 'not_interested'
+     limit 1`);
+  if (refused.rows.length > 0) return 'imported_refusal';
   await tx.execute(sql`
     update coldoutbox.suppressions
        set withdrawn_at = now(), withdrawn_by = ${input.withdrawnBy}, withdrawn_note = ${input.note}

@@ -15,6 +15,10 @@ export interface XlsxLimits {
   /** Total bytes ColdOutbox will inflate from one workbook. */
   maxExpandedBytes: number;
   maxEntries: number;
+  /** Rows holding anything, header included, before the workbook is refused. */
+  maxRows: number;
+  /** A value in a column at or past this index refuses the workbook. */
+  maxColumns: number;
 }
 
 export interface XlsxSheet {
@@ -22,6 +26,78 @@ export interface XlsxSheet {
   sheetNames: string[];
   /** One entry per spreadsheet row that holds anything, with its row number. */
   rows: { line: number; values: string[] }[];
+  /** Rows with no values, counted rather than kept (a sheet can format a million empty rows). */
+  blankRows: number;
+}
+
+/** No tag ColdOutbox reads is anywhere near this long; a longer one is not a normal workbook. */
+const MAX_TAG_CHARS = 16_384;
+
+const tooComplex = () =>
+  new FileRejected('xlsx_too_complex', 'This workbook is too unusual to read safely. Save it as CSV.');
+
+function isNameEnd(code: number): boolean {
+  // space, tab, newline, carriage return, '>' or '/'
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 62 || code === 47;
+}
+
+/**
+ * Every `<name …>…</name>` or `<name …/>` in document order, found with indexOf
+ * so the work stays linear in the size of the text. A regex with a lazy span
+ * rescans to the end from every unclosed tag, which a hostile sheet can make
+ * quadratic. An unclosed element ends the scan, as a damaged part would.
+ */
+export function* xmlElements(xml: string, name: string): Generator<{ attrs: string; body: string }, void, undefined> {
+  const open = `<${name}`;
+  const close = `</${name}>`;
+  let i = 0;
+  for (;;) {
+    i = xml.indexOf(open, i);
+    if (i === -1) return;
+    if (!isNameEnd(xml.charCodeAt(i + open.length))) {
+      i += open.length;
+      continue;
+    }
+    const end = xml.indexOf('>', i + open.length);
+    if (end === -1) return;
+    if (end - i > MAX_TAG_CHARS) throw tooComplex();
+    const selfClosing = xml.charCodeAt(end - 1) === 47;
+    const attrs = xml.slice(i + open.length, selfClosing ? end - 1 : end);
+    if (selfClosing) {
+      yield { attrs, body: '' };
+      i = end + 1;
+      continue;
+    }
+    const stop = xml.indexOf(close, end + 1);
+    if (stop === -1) return;
+    yield { attrs, body: xml.slice(end + 1, stop) };
+    i = stop + close.length;
+  }
+}
+
+/** The opening tags `<name …>` only, for elements whose attributes are all that matter. */
+function* xmlTags(xml: string, name: string): Generator<string, void, undefined> {
+  const open = `<${name}`;
+  let i = 0;
+  for (;;) {
+    i = xml.indexOf(open, i);
+    if (i === -1) return;
+    if (!isNameEnd(xml.charCodeAt(i + open.length))) {
+      i += open.length;
+      continue;
+    }
+    const end = xml.indexOf('>', i + open.length);
+    if (end === -1) return;
+    if (end - i > MAX_TAG_CHARS) throw tooComplex();
+    yield xml.slice(i + open.length, end);
+    i = end + 1;
+  }
+}
+
+/** The body of the first `<name>…</name>`, or undefined. */
+function firstBody(xml: string, name: string): string | undefined {
+  for (const element of xmlElements(xml, name)) return element.body;
+  return undefined;
 }
 
 const ENTITY: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', apos: "'" };
@@ -29,23 +105,50 @@ const ENTITY: Record<string, string> = { lt: '<', gt: '>', amp: '&', quot: '"', 
 export function decodeXml(text: string): string {
   return text
     .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
-      if (name.startsWith('#x') || name.startsWith('#X')) return String.fromCodePoint(parseInt(name.slice(2), 16));
-      if (name.startsWith('#')) return String.fromCodePoint(parseInt(name.slice(1), 10));
+      if (name.startsWith('#')) {
+        const code = name[1] === 'x' || name[1] === 'X' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+        // An impossible code point becomes the replacement character instead of failing the upload.
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\uFFFD';
+      }
       return ENTITY[name] ?? whole;
     })
     .replace(/_x([0-9a-f]{4})_/gi, (_w, hex: string) => String.fromCharCode(parseInt(hex, 16)));
 }
 
+/** An attribute's value, found with indexOf (linear, like the element scan). */
 const attr = (tag: string, name: string): string | null => {
-  const m = new RegExp(`\\b${name}="([^"]*)"`).exec(tag);
-  return m ? decodeXml(m[1] ?? '') : null;
+  const needle = `${name}="`;
+  let i = 0;
+  for (;;) {
+    i = tag.indexOf(needle, i);
+    if (i === -1) return null;
+    const before = i === 0 ? 32 : tag.charCodeAt(i - 1);
+    if (before === 32 || before === 9 || before === 10 || before === 13) {
+      const end = tag.indexOf('"', i + needle.length);
+      return end === -1 ? null : decodeXml(tag.slice(i + needle.length, end));
+    }
+    i += needle.length;
+  }
 };
 
 /** Text of every <t> in a string item or inline string, excluding phonetic runs. */
 function itemText(xml: string): string {
-  const withoutPhonetic = xml.replace(/<rPh\b[\s\S]*?<\/rPh>/g, '');
+  let withoutPhonetic = '';
+  let from = 0;
+  for (;;) {
+    const start = xml.indexOf('<rPh', from);
+    if (start === -1) break;
+    const stop = xml.indexOf('</rPh>', start);
+    withoutPhonetic += xml.slice(from, start);
+    if (stop === -1) {
+      from = xml.length;
+      break;
+    }
+    from = stop + '</rPh>'.length;
+  }
+  withoutPhonetic += xml.slice(from);
   let out = '';
-  for (const m of withoutPhonetic.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>|<t\b[^>]*\/>/g)) out += decodeXml(m[1] ?? '');
+  for (const t of xmlElements(withoutPhonetic, 't')) out += decodeXml(t.body);
   return out;
 }
 
@@ -67,15 +170,15 @@ function isDateFormat(code: string): boolean {
 function dateStyles(stylesXml: string | undefined): boolean[] {
   if (!stylesXml) return [];
   const custom = new Map<number, string>();
-  for (const m of stylesXml.matchAll(/<numFmt\b[^>]*>/g)) {
-    const id = Number(attr(m[0], 'numFmtId'));
-    const code = attr(m[0], 'formatCode') ?? '';
+  for (const tag of xmlTags(stylesXml, 'numFmt')) {
+    const id = Number(attr(tag, 'numFmtId'));
+    const code = attr(tag, 'formatCode') ?? '';
     custom.set(id, code);
   }
-  const cellXfs = /<cellXfs\b[^>]*>([\s\S]*?)<\/cellXfs>/.exec(stylesXml)?.[1] ?? '';
+  const cellXfs = firstBody(stylesXml, 'cellXfs') ?? '';
   const result: boolean[] = [];
-  for (const m of cellXfs.matchAll(/<xf\b[^>]*>/g)) {
-    const id = Number(attr(m[0], 'numFmtId') ?? '0');
+  for (const tag of xmlTags(cellXfs, 'xf')) {
+    const id = Number(attr(tag, 'numFmtId') ?? '0');
     const code = custom.get(id);
     result.push(DATE_FORMAT_IDS.has(id) || (code !== undefined && isDateFormat(code)));
   }
@@ -160,21 +263,21 @@ export function readXlsx(buffer: Uint8Array, limits: XlsxLimits, wantedSheet?: s
   const rels = text('xl/_rels/workbook.xml.rels');
   if (rels === undefined) throw new FileRejected('xlsx_unreadable', 'This workbook is damaged and could not be read.');
   const targets = new Map<string, string>();
-  for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
-    const id = attr(m[0], 'Id');
-    const target = attr(m[0], 'Target');
+  for (const tag of xmlTags(rels, 'Relationship')) {
+    const id = attr(tag, 'Id');
+    const target = attr(tag, 'Target');
     if (id && target) targets.set(id, target.startsWith('/') ? target.slice(1) : `xl/${target}`);
   }
   const sheets: { name: string; path: string; hidden: boolean }[] = [];
-  for (const m of workbook.matchAll(/<sheet\b[^>]*>/g)) {
-    const name = attr(m[0], 'name') ?? '';
-    const id = attr(m[0], 'r:id');
+  for (const tag of xmlTags(workbook, 'sheet')) {
+    const name = attr(tag, 'name') ?? '';
+    const id = attr(tag, 'r:id');
     const path = id ? targets.get(id) : undefined;
     if (path)
       sheets.push({
         name,
         path: path.replace(/\/\.\//g, '/'),
-        hidden: attr(m[0], 'state') !== null && attr(m[0], 'state') !== 'visible',
+        hidden: attr(tag, 'state') !== null && attr(tag, 'state') !== 'visible',
       });
   }
   const chosen = wantedSheet
@@ -188,33 +291,37 @@ export function readXlsx(buffer: Uint8Array, limits: XlsxLimits, wantedSheet?: s
   }
   const sheetXml = text(chosen.path);
   if (sheetXml === undefined) throw new FileRejected('xlsx_unreadable', 'The chosen sheet could not be read.');
-  const date1904 = /<workbookPr\b[^>]*date1904="(?:1|true)"/.test(workbook);
+  let date1904 = false;
+  for (const tag of xmlTags(workbook, 'workbookPr')) {
+    date1904 = /\bdate1904="(?:1|true)"/.test(tag);
+    break;
+  }
 
   const shared: string[] = [];
   const sst = text('xl/sharedStrings.xml');
-  if (sst)
-    for (const m of sst.matchAll(/<si\b[^>]*>([\s\S]*?)<\/si>|<si\b[^>]*\/>/g)) shared.push(itemText(m[1] ?? ''));
+  if (sst) for (const si of xmlElements(sst, 'si')) shared.push(itemText(si.body));
   const dates = dateStyles(text('xl/styles.xml'));
 
   const rows: { line: number; values: string[] }[] = [];
+  let blankRows = 0;
   let lastRow = 0;
-  for (const rm of sheetXml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)) {
-    const rowNumber = Number(attr(rm[1] ?? '', 'r') ?? lastRow + 1);
+  for (const row of xmlElements(sheetXml, 'row')) {
+    const rowNumber = Number(attr(row.attrs, 'r') ?? lastRow + 1);
     lastRow = rowNumber;
     const values: string[] = [];
     let nextColumn = 0;
-    for (const cm of (rm[2] ?? '').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-      const tag = cm[1] ?? '';
-      const body = cm[2] ?? '';
+    for (const cell of xmlElements(row.body, 'c')) {
+      const tag = cell.attrs;
+      const body = cell.body;
       const ref = attr(tag, 'r');
       const column = ref ? columnIndex(ref) : nextColumn;
       nextColumn = column + 1;
       if (column < 0 || column > 16_383) continue;
       const type = attr(tag, 't') ?? 'n';
-      const v = /<v>([\s\S]*?)<\/v>/.exec(body)?.[1];
+      const v = firstBody(body, 'v');
       let value = '';
       if (type === 's') value = shared[Number(v)] ?? '';
-      else if (type === 'inlineStr') value = itemText(/<is>([\s\S]*?)<\/is>/.exec(body)?.[1] ?? '');
+      else if (type === 'inlineStr') value = itemText(firstBody(body, 'is') ?? '');
       else if (type === 'b') value = v === '1' ? 'TRUE' : v === '0' ? 'FALSE' : '';
       else if (type === 'e') value = '';
       else if (type === 'str' || type === 'd') value = decodeXml(v ?? '');
@@ -223,10 +330,28 @@ export function readXlsx(buffer: Uint8Array, limits: XlsxLimits, wantedSheet?: s
         const n = Number(v);
         value = dates[style] && Number.isFinite(n) ? serialToDate(n, date1904) : numberText(v);
       }
+      // Formatted empty cells can sit far to the right; only a value counts towards the width.
+      if (value === '') continue;
+      if (column >= limits.maxColumns) {
+        throw new FileRejected(
+          'too_many_columns',
+          `Row ${String(rowNumber)} has a value in column ${String(column + 1)}. ColdOutbox reads at most ${String(limits.maxColumns)} columns.`,
+        );
+      }
       while (values.length < column) values.push('');
       values[column] = value;
     }
+    if (values.every((x) => x.trim() === '')) {
+      blankRows += 1;
+      continue;
+    }
+    if (rows.length > limits.maxRows) {
+      throw new FileRejected(
+        'too_many_rows',
+        `This file has more than ${limits.maxRows.toLocaleString('en')} rows. Split it into smaller files and import them one after another.`,
+      );
+    }
     rows.push({ line: rowNumber, values });
   }
-  return { sheetName: chosen.name, sheetNames: sheets.map((s) => s.name), rows };
+  return { sheetName: chosen.name, sheetNames: sheets.map((s) => s.name), rows, blankRows };
 }

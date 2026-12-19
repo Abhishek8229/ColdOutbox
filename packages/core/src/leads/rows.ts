@@ -13,7 +13,7 @@ import { hostFromInput } from './domains.ts';
 import { parseEmail, type ParsedEmail } from './email.ts';
 import { readPriorOutreach, type PriorOutreach } from './history.ts';
 import { customFieldLabel, type ColumnMapping } from './mapping.ts';
-import { cleanLine, nameKey, presentLine, presentText, truncate } from './text.ts';
+import { cleanLine, nameKey, presentLine, presentText, truncate, unguardCell } from './text.ts';
 import { classifySupplierResult, parseDateOnly, type SupplierClass } from './verification.ts';
 
 /**
@@ -111,7 +111,8 @@ export function readRow(
   if (values.length > headers.length) warnings.push('long_row');
 
   mapping.forEach((m, column) => {
-    const cell = values[column] ?? '';
+    // The apostrophe ColdOutbox's own export adds to formula-looking cells comes off here, and only here.
+    const cell = unguardCell(values[column] ?? '');
     if (m.target === 'ignore') {
       if (options.retainUnmapped) {
         const v = presentText(cell);

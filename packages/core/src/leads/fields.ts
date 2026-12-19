@@ -335,14 +335,15 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     label: 'History: not interested',
     group: 'history',
     max: 100,
-    aliases: ['not interested', 'declined', 'unsubscribed', 'do not contact', 'opted out'],
+    // 'on do not contact list' is ColdOutbox's own export heading: an exported block stays a block.
+    aliases: ['not interested', 'declined', 'unsubscribed', 'do not contact', 'opted out', 'on do not contact list'],
     hint: 'A "yes" here keeps the address on the do-not-contact list.',
   },
   'history.status': {
     label: 'History: status',
     group: 'history',
     max: 200,
-    aliases: ['status', 'lead status', 'crm status'],
+    aliases: ['status', 'lead status', 'crm status', 'outreach before import'],
     hint: 'Kept as history. A refusal keeps the address blocked; nothing else changes.',
   },
   'history.outcome': {
@@ -392,7 +393,7 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     label: 'History: archived',
     group: 'history',
     max: 100,
-    aliases: ['archived', 'in bin', 'deleted'],
+    aliases: ['archived', 'in bin', 'deleted', 'archived in coldoutbox'],
     hint: 'A "yes" imports the lead as archived.',
   },
 };

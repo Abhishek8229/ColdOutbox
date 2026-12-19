@@ -252,6 +252,12 @@ export const COLUMNS: Column[] = [
   },
 ];
 
+/** Phones have no table heading to sort from, so they get a sort menu with the same keys. */
+const SORT_OPTIONS: [LeadSortKey, string][] = [
+  ['name', 'Name and address'],
+  ...COLUMNS.flatMap((c): [LeadSortKey, string][] => (c.sort ? [[c.sort, c.label]] : [])),
+];
+
 const DEFAULT_COLUMNS = ['company', 'title', 'stage', 'location', 'sources', 'tags', 'supplier', 'checks', 'created'];
 const COLUMN_STORE = 'coldoutbox.leads.columns';
 
@@ -324,6 +330,13 @@ function Sidebar({
   const archived = params.get('view') === 'archived';
   const nothing = !archived && [...params.keys()].every((k) => ['sort', 'dir', 'size', 'lead'].includes(k));
   const [moreTags, setMoreTags] = useState(false);
+  // A saved view is shown as current when the filters on screen are exactly its filters.
+  const filterKey = (q: LeadQueryInput) => {
+    const p = paramsFromQuery(filterOnly(q));
+    p.sort();
+    return p.toString();
+  };
+  const current = filterKey(queryFromParams(params));
   if (!facets) return <SkeletonRows rows={6} label="Loading counts" />;
   const tagList = moreTags ? facets.tags : facets.tags.slice(0, 12);
   return (
@@ -366,7 +379,7 @@ function Sidebar({
         {settings?.views.map((v) => (
           <SideLink
             key={v.id}
-            active={false}
+            active={!nothing && filterKey(v.query) === current}
             onClick={() => {
               replace(paramsFromQuery(v.query));
             }}
@@ -533,6 +546,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const query = useMemo(() => queryFromParams(params), [params]);
   const [columnKeys, setColumnKeys] = useColumns();
   const searchId = useId();
+  const baseId = useId();
   const [search, setSearch] = useState(query.search ?? '');
   const [followed, setFollowed] = useState(query.search ?? '');
   // Filters start folded away on narrow screens, so the table comes first.
@@ -554,6 +568,12 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [allMatching, setAllMatching] = useState(false);
   const [done, setDone] = useState('');
+  // A bulk change removes the bar that had focus; the result notice takes focus instead (and is read out).
+  const doneRef = useRef<HTMLParagraphElement>(null);
+  const [focusDone, setFocusDone] = useState(0);
+  useEffect(() => {
+    if (focusDone > 0) doneRef.current?.focus();
+  }, [focusDone]);
   const refreshAll = () => {
     refreshLeads();
     void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
@@ -564,6 +584,8 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   if (selectionFilter !== filterKey) {
     setSelectionFilter(filterKey);
     setAllMatching(false);
+    // Leads ticked under another filter may be out of sight now; a bulk change must never reach them unseen.
+    setSelected(new Set());
   }
 
   // Follow the address when something else changes the search (Back, All leads, a chip).
@@ -771,7 +793,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
               toggle={lp.toggle}
             />
             {done ? (
-              <p className="notice notice--ok" role="status">
+              <p key={focusDone} ref={doneRef} className="notice notice--ok" role="status" tabIndex={-1}>
                 {done}
               </p>
             ) : null}
@@ -792,6 +814,40 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                 Select the leads on this page
               </label>
             ) : null}
+            {data && data.rows.length > 1 ? (
+              <div className="phone-only phone-sort">
+                <label htmlFor={`${baseId}-sort`}>Sort by</label>
+                <select
+                  id={`${baseId}-sort`}
+                  className="select select--compact"
+                  value={sort}
+                  onChange={(e) => {
+                    const key = e.target.value as LeadSortKey;
+                    update({ sort: key, dir: key === 'created' || key === 'priority' ? 'desc' : 'asc' });
+                  }}
+                >
+                  {SORT_OPTIONS.map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                <label htmlFor={`${baseId}-dir`} className="visually-hidden">
+                  Sort direction
+                </label>
+                <select
+                  id={`${baseId}-dir`}
+                  className="select select--compact"
+                  value={dir}
+                  onChange={(e) => {
+                    update({ sort, dir: e.target.value });
+                  }}
+                >
+                  <option value="asc">Ascending</option>
+                  <option value="desc">Descending</option>
+                </select>
+              </div>
+            ) : null}
             {canSelect && data ? (
               <BulkBar
                 workspaceId={workspace.id}
@@ -808,6 +864,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                 facets={facets.data}
                 onDone={(message) => {
                   setDone(message);
+                  setFocusDone((x) => x + 1);
                   refreshAll();
                 }}
               />
@@ -1269,7 +1326,25 @@ function ActiveFilters({
     <ul className="chips" aria-label="Active filters">
       {chips.map((c) => (
         <li key={c.key}>
-          <button type="button" className="chip" onClick={c.remove} aria-label={`Remove filter ${c.label}`}>
+          <button
+            type="button"
+            className="chip"
+            data-chip={c.key}
+            onClick={() => {
+              // The removed chip disappears; focus moves to its neighbour, or to the search field.
+              const keys = chips.map((x) => x.key);
+              const at = keys.indexOf(c.key);
+              const next = keys[at + 1] ?? keys[at - 1];
+              c.remove();
+              setTimeout(() => {
+                const target = next
+                  ? document.querySelector<HTMLElement>(`[data-chip="${CSS.escape(next)}"]`)
+                  : document.querySelector<HTMLElement>('input[type="search"]');
+                target?.focus();
+              }, 0);
+            }}
+            aria-label={`Remove filter ${c.label}`}
+          >
             {c.label} <span aria-hidden="true">×</span>
           </button>
         </li>

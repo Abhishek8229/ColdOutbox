@@ -1,3 +1,5 @@
+import { RISKY_CELL } from './text.ts';
+
 /**
  * Spreadsheet-safe CSV (1.36). Every exported file, including import problem
  * reports, goes through here.
@@ -11,12 +13,10 @@
  *   non-Latin characters correctly.
  */
 
-const RISKY_START = /^[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20]/;
-
 export function safeCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   const text = String(value);
-  return RISKY_START.test(text) ? `'${text}` : text;
+  return RISKY_CELL.test(text) ? `'${text}` : text;
 }
 
 function quote(value: string): string {

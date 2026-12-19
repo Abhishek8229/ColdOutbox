@@ -30,6 +30,7 @@ function NameRow({
   label,
   name,
   count,
+  maxLength,
   onRename,
   onDelete,
   extra,
@@ -37,11 +38,18 @@ function NameRow({
   label: string;
   name: string;
   count: number | null;
+  maxLength: number;
   onRename: (next: string) => Promise<void>;
   onDelete?: () => void;
   extra?: React.ReactNode;
 }) {
   const [draft, setDraft] = useState(name);
+  // Rows are keyed by ID so focus survives a rename; a saved name arrives as a new prop.
+  const [shown, setShown] = useState(name);
+  if (shown !== name) {
+    setShown(name);
+    setDraft(name);
+  }
   const id = useId();
   const rename = useMutation({ mutationFn: () => onRename(draft) });
   return (
@@ -63,7 +71,7 @@ function NameRow({
           onChange={(e) => {
             setDraft(e.target.value);
           }}
-          maxLength={80}
+          maxLength={maxLength}
         />
         {draft.trim() !== name ? (
           <button type="submit" className="btn btn--primary btn--small" disabled={rename.isPending}>
@@ -73,7 +81,12 @@ function NameRow({
         {count !== null ? <span className="faint num setting-row__count">{n(count)} leads</span> : null}
         {extra}
         {onDelete ? (
-          <button type="button" className="btn btn--secondary btn--small" onClick={onDelete}>
+          <button
+            type="button"
+            className="btn btn--secondary btn--small"
+            onClick={onDelete}
+            aria-label={`Remove ${name}`}
+          >
             Remove
           </button>
         ) : null}
@@ -127,7 +140,20 @@ export function LeadSettingsPage() {
     },
   });
   const move = useMutation({
-    mutationFn: (ids: string[]) => reorderStages(workspace.id, ids),
+    mutationFn: (change: { ids: string[]; id: string; dir: 'up' | 'down' }) => reorderStages(workspace.id, change.ids),
+    onSuccess: async (_r, change) => {
+      await refresh();
+      // Keep focus on the moved stage: the same button, or the other one once it reaches the end.
+      const same = document.getElementById(`move-${change.dir}-${change.id}`) as HTMLButtonElement | null;
+      const other = document.getElementById(
+        `move-${change.dir === 'up' ? 'down' : 'up'}-${change.id}`,
+      ) as HTMLButtonElement | null;
+      (same && !same.disabled ? same : other)?.focus();
+    },
+  });
+  const changeKind = useMutation({
+    mutationFn: (change: { id: string; name: string; kind: string }) =>
+      updateStage(workspace.id, change.id, change.name, change.kind),
     onSuccess: refresh,
   });
   const remove = useMutation({
@@ -164,7 +190,7 @@ export function LeadSettingsPage() {
     if (a === undefined || b === undefined) return;
     next[i] = b;
     next[j] = a;
-    move.mutate(next);
+    move.mutate({ ids: next, id: a, dir: j < i ? 'up' : 'down' });
   };
 
   return (
@@ -191,10 +217,11 @@ export function LeadSettingsPage() {
           <ol className="setting-list">
             {s.stages.map((stage, i) => (
               <NameRow
-                key={`${stage.id}-${stage.name}`}
+                key={stage.id}
                 label="Stage"
                 name={stage.name}
                 count={stage.count}
+                maxLength={40}
                 onRename={async (name) => {
                   await updateStage(workspace.id, stage.id, name);
                   await refresh();
@@ -211,8 +238,9 @@ export function LeadSettingsPage() {
                       id={`kind-${stage.id}`}
                       className="select select--compact"
                       value={stage.kind}
+                      disabled={changeKind.isPending}
                       onChange={(e) => {
-                        void updateStage(workspace.id, stage.id, stage.name, e.target.value).then(refresh);
+                        changeKind.mutate({ id: stage.id, name: stage.name, kind: e.target.value });
                       }}
                     >
                       {STAGE_KINDS.map((k) => (
@@ -222,6 +250,7 @@ export function LeadSettingsPage() {
                       ))}
                     </select>
                     <button
+                      id={`move-up-${stage.id}`}
                       type="button"
                       className="btn btn--secondary btn--small"
                       disabled={i === 0 || move.isPending}
@@ -233,6 +262,7 @@ export function LeadSettingsPage() {
                       Up
                     </button>
                     <button
+                      id={`move-down-${stage.id}`}
                       type="button"
                       className="btn btn--secondary btn--small"
                       disabled={i === s.stages.length - 1 || move.isPending}
@@ -249,6 +279,7 @@ export function LeadSettingsPage() {
             ))}
           </ol>
           {move.isError ? <ErrorNotice error={move.error} /> : null}
+          {changeKind.isError ? <ErrorNotice error={changeKind.error} /> : null}
           <form
             className="setting-add"
             onSubmit={(e) => {
@@ -286,10 +317,11 @@ export function LeadSettingsPage() {
           <ul className="setting-list">
             {s.lists.map((l) => (
               <NameRow
-                key={`${l.id}-${l.name}`}
+                key={l.id}
                 label="List"
                 name={l.name}
                 count={l.count}
+                maxLength={80}
                 onRename={async (name) => {
                   await renameNamed(workspace.id, 'lists', l.id, name);
                   await refresh();
@@ -337,10 +369,11 @@ export function LeadSettingsPage() {
           <ul className="setting-list">
             {facets.data?.tags.map((t) => (
               <NameRow
-                key={`${t.id}-${t.name}`}
+                key={t.id}
                 label="Tag"
                 name={t.name}
                 count={t.count}
+                maxLength={50}
                 onRename={async (name) => {
                   await renameNamed(workspace.id, 'tags', t.id, name);
                   await refresh();
@@ -363,10 +396,11 @@ export function LeadSettingsPage() {
           <ul className="setting-list">
             {facets.data?.sources.map((src) => (
               <NameRow
-                key={`${src.id}-${src.name}`}
+                key={src.id}
                 label="Source"
                 name={src.name}
                 count={src.count}
+                maxLength={80}
                 onRename={async (name) => {
                   await renameNamed(workspace.id, 'sources', src.id, name);
                   await refresh();
@@ -388,6 +422,7 @@ export function LeadSettingsPage() {
                   <button
                     type="button"
                     className="btn btn--secondary btn--small"
+                    aria-label={`Remove ${v.name}`}
                     onClick={() => {
                       setRemoving({ kind: 'views', id: v.id, name: v.name, count: 0 });
                     }}
@@ -412,12 +447,15 @@ export function LeadSettingsPage() {
         }}
         onClose={() => {
           setRemoving(null);
+          setMoveTo('');
           remove.reset();
         }}
       >
         {removing?.kind === 'stage' ? (
           <div className="field">
-            <p>{n(removing.count)} leads have this stage. Choose where they go.</p>
+            <p>
+              {n(removing.count)} active leads have this stage, plus any archived ones. Choose where all of them go.
+            </p>
             <label htmlFor={moveId}>Move its leads to</label>
             <select
               id={moveId}

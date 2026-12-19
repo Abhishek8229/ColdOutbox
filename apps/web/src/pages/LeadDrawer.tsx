@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import type { LeadDetail } from '@coldoutbox/contracts';
 import {
   COMPANY_MATCH_TEXT,
@@ -103,6 +103,13 @@ export function LeadDrawer({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const [searchParams] = useSearchParams();
+  // Opening a possible duplicate keeps the table's filters, sort and page.
+  const leadHref = (id: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('lead', id);
+    return `?${next.toString()}`;
+  };
   const lead = useQuery({
     queryKey: leadKey(workspaceId, leadId ?? ''),
     queryFn: () => getLead(workspaceId, leadId ?? ''),
@@ -229,7 +236,7 @@ export function LeadDrawer({
                 <ul className="plain-list">
                   {d.possibleDuplicates.map((p) => (
                     <li key={p.id}>
-                      <Link to={`?lead=${p.id}`}>{p.fullName ?? p.email}</Link> <span className="faint">{p.email}</span>{' '}
+                      <Link to={leadHref(p.id)}>{p.fullName ?? p.email}</Link> <span className="faint">{p.email}</span>{' '}
                       <span className="faint">
                         ({p.reason === 'linkedin' ? 'same LinkedIn' : 'same name and company'})
                       </span>
@@ -373,7 +380,9 @@ function SuppressionActions({
   });
   const active = lead.suppressions.find((s) => s.withdrawnAt === null);
   const canMark = permissions.includes('leads.suppress') && !lead.suppressed;
-  const canWithdraw = permissions.includes('leads.unsuppress') && active?.reason === 'manual';
+  // A refusal a file recorded keeps the block even when a manual entry came first (the server refuses too).
+  const canWithdraw =
+    permissions.includes('leads.unsuppress') && active?.reason === 'manual' && lead.prior.state !== 'not_interested';
   if (!canMark && !canWithdraw) return null;
   return (
     <div className="actions">

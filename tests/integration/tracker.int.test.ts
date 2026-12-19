@@ -13,6 +13,7 @@ import {
   errorBody,
   invitationAccepted,
   leadDetail,
+  leadFacets,
   leadSettings,
 } from '@coldoutbox/contracts';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
@@ -48,6 +49,18 @@ async function join(owner: Awaited<ReturnType<typeof signIn>>, role: 'operator' 
   const res = await member.browser.request('POST', '/api/v1/invitations/accept', { payload: { secret } });
   member.browser.csrfToken = invitationAccepted.parse(res.json()).session.csrfToken;
   return member;
+}
+
+/** Preview a bulk change, then apply exactly what was previewed (count and selection key). */
+async function bulk(browser: TestBrowser, ws: string, selection: object, action: object) {
+  const p = bulkResult.parse(
+    (
+      await browser.request('POST', `/api/v1/workspaces/${ws}/leads/bulk/preview`, { payload: { selection, action } })
+    ).json(),
+  );
+  return browser.request('POST', `/api/v1/workspaces/${ws}/leads/bulk`, {
+    payload: { selection, action, expectedMatched: p.matched, selectionKey: p.selectionKey },
+  });
 }
 
 const settings = async (browser: TestBrowser, ws: string) =>
@@ -136,13 +149,7 @@ describe('stages, lists and saved views', () => {
     const b = await make('Backend');
     const all = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
     const add = async (listId: string, ids: string[]) => {
-      const res = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk`, {
-        payload: {
-          selection: { kind: 'ids', ids },
-          action: { type: 'add_to_list', listId },
-          expectedMatched: ids.length,
-        },
-      });
+      const res = await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, { type: 'add_to_list', listId });
       expect(res.statusCode, res.body).toBe(200);
     };
     await add(
@@ -173,6 +180,75 @@ describe('stages, lists and saved views', () => {
     expect(views[0]?.query).toEqual({ title: 'cto', attention: ['shared'] });
     const del = await owner.browser.request('DELETE', `/api/v1/workspaces/${owner.ws}/views/${views[0]?.id ?? ''}`);
     expect(del.statusCode).toBe(204);
+  });
+
+  it('records kind changes, moves archived leads off a removed stage and keeps separators out of tag names (review findings)', async () => {
+    const owner = await signIn('cleo');
+    const reviewer = await join(owner, 'reviewer', 'cleorev');
+    await importFile(owner.browser, owner.ws, FILE);
+    const s = await settings(owner.browser, owner.ws);
+    const stage = s.stages.find((x) => x.name === 'Offer');
+    const ids = (await queryLeads(owner.browser, owner.ws)).rows.map((r) => r.id);
+    expect(
+      (await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, { type: 'set_stage', stageId: stage?.id })).statusCode,
+    ).toBe(200);
+    expect(
+      (await bulk(owner.browser, owner.ws, { kind: 'ids', ids: ids.slice(0, 1) }, { type: 'archive' })).statusCode,
+    ).toBe(200);
+
+    const kind = await owner.browser.request('PATCH', `/api/v1/workspaces/${owner.ws}/stages/${stage?.id ?? ''}`, {
+      payload: { name: 'Offer', kind: 'closed' },
+    });
+    expect(kind.statusCode).toBe(204);
+    const history = activityPage.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/activity`)).json(),
+    );
+    expect(history.entries.find((e) => e.action === 'stage.changed')?.reason).toBe('"Offer" now counts as "Finished".');
+
+    // Removing the stage with "no stage" moves every lead, archived ones too.
+    const del = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/stages/${stage?.id ?? ''}/delete`, {
+      payload: { moveTo: null },
+    });
+    expect(del.statusCode).toBe(204);
+    expect((await settings(owner.browser, owner.ws)).stages.some((x) => x.id === stage?.id)).toBe(false);
+    expect((await queryLeads(owner.browser, owner.ws, { archived: 'include', noStage: true })).total).toBe(4);
+    const same = await owner.browser.request(
+      'POST',
+      `/api/v1/workspaces/${owner.ws}/stages/${s.stages[0]?.id ?? ''}/delete`,
+      {
+        payload: { moveTo: s.stages[0]?.id },
+      },
+    );
+    expect([same.statusCode, error(same).code]).toEqual([409, 'same_stage']);
+    const partial = await owner.browser.request('PUT', `/api/v1/workspaces/${owner.ws}/stages/order`, {
+      payload: { ids: [s.stages[0]?.id] },
+    });
+    expect(partial.statusCode).toBe(409);
+
+    const tag = (await queryLeads(owner.browser, owner.ws)).rows.find((r) => r.tags.length > 0);
+    const facets = leadFacets.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/facets`)).json(),
+    );
+    const remote = facets.tags.find((t) => t.name === tag?.tags[0]);
+    const comma = await owner.browser.request('PATCH', `/api/v1/workspaces/${owner.ws}/tags/${remote?.id ?? ''}`, {
+      payload: { name: 'Sales, EMEA' },
+    });
+    expect([comma.statusCode, error(comma).code]).toEqual([422, 'tag_separator']);
+
+    // Reviewers can look at settings but change none of them.
+    expect((await reviewer.browser.request('GET', `/api/v1/workspaces/${owner.ws}/lead-settings`)).statusCode).toBe(
+      200,
+    );
+    for (const [method, path, payload] of [
+      ['POST', 'lists', { name: 'Mine' }],
+      ['PATCH', `tags/${remote?.id ?? ''}`, { name: 'x' }],
+      ['POST', 'views', { name: 'Mine', query: {} }],
+      ['PUT', 'stages/order', { ids: [] }],
+      ['POST', `stages/${s.stages[0]?.id ?? ''}/delete`, { moveTo: null }],
+    ] as const) {
+      const res = await reviewer.browser.request(method, `/api/v1/workspaces/${owner.ws}/${path}`, { payload });
+      expect(res.statusCode, `${method} ${path}`).toBe(403);
+    }
   });
 });
 
@@ -262,22 +338,75 @@ describe('bulk changes (1.33)', () => {
         await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk/preview`, { payload: body })
       ).json(),
     );
-    expect(p).toEqual({ matched: 2, willChange: 2, unchanged: 0 });
+    expect(p).toMatchObject({ matched: 2, willChange: 2, unchanged: 0 });
+    expect(p.selectionKey).toMatch(/^[0-9a-f]{64}$/);
     // Someone adds another Acme lead between the preview and the change.
     await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads`, {
       payload: { email: 'new@acme.test', fields: { company: 'Acme' } },
     });
     const changed = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk`, {
-      payload: { ...body, expectedMatched: 2 },
+      payload: { ...body, expectedMatched: 2, selectionKey: p.selectionKey },
     });
     expect([changed.statusCode, error(changed).code]).toEqual([409, 'selection_changed']);
     expect((await queryLeads(owner.browser, owner.ws, { search: 'acme team' })).total).toBe(0);
-    const ok = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk`, {
-      payload: { ...body, expectedMatched: 3 },
-    });
-    expect(bulkResult.parse(ok.json())).toEqual({ matched: 3, willChange: 3, unchanged: 0 });
+    const ok = await bulk(owner.browser, owner.ws, body.selection, body.action);
+    expect(bulkResult.parse(ok.json())).toMatchObject({ matched: 3, willChange: 3, unchanged: 0 });
     const tagged = await queryLeads(owner.browser, owner.ws, { company: 'acme' });
     expect(tagged.rows.every((r) => r.tags.includes('acme team'))).toBe(true);
+  });
+
+  it('refuses a filter change when different leads match, even at the same count (review finding)', async () => {
+    const owner = await signIn('hari');
+    await importFile(owner.browser, owner.ws, FILE);
+    const s = await settings(owner.browser, owner.ws);
+    const stage = s.stages[0]?.id ?? '';
+    const [a, b] = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    expect(
+      (await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [a?.id] }, { type: 'set_stage', stageId: stage }))
+        .statusCode,
+    ).toBe(200);
+    const selection = { kind: 'filter', filter: { stageIds: [stage] } };
+    const action = { type: 'archive' };
+    const p = bulkResult.parse(
+      (
+        await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk/preview`, {
+          payload: { selection, action },
+        })
+      ).json(),
+    );
+    expect(p.matched).toBe(1);
+    // A moves out of the stage and B moves in: still one lead, but not the one reviewed.
+    expect(
+      (await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [a?.id] }, { type: 'set_stage', stageId: null }))
+        .statusCode,
+    ).toBe(200);
+    expect(
+      (await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [b?.id] }, { type: 'set_stage', stageId: stage }))
+        .statusCode,
+    ).toBe(200);
+    const res = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk`, {
+      payload: { selection, action, expectedMatched: 1, selectionKey: p.selectionKey },
+    });
+    expect([res.statusCode, error(res).code]).toEqual([409, 'selection_changed']);
+    expect((await queryLeads(owner.browser, owner.ws, { archived: 'only' })).total).toBe(0);
+  });
+
+  it('raises the version on tag changes, so an editor open from before is refused (review finding)', async () => {
+    const owner = await signIn('hedy');
+    await importFile(owner.browser, owner.ws, FILE);
+    const lead = (await queryLeads(owner.browser, owner.ws, { search: 'ben@' })).rows[0];
+    const before = leadDetail.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${lead?.id ?? ''}`)).json(),
+    );
+    expect(
+      (await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [before.id] }, { type: 'add_tag', tag: 'urgent' }))
+        .statusCode,
+    ).toBe(200);
+    const stale = await owner.browser.request('PATCH', `/api/v1/workspaces/${owner.ws}/leads/${before.id}`, {
+      payload: { version: before.version, fields: { title: 'Edited' }, tags: [] },
+    });
+    expect([stale.statusCode, error(stale).code]).toEqual([409, 'lead_changed']);
+    expect((await queryLeads(owner.browser, owner.ws, { search: 'ben@' })).rows[0]?.tags).toEqual(['urgent']);
   });
 
   it('archives and restores without lifting a do-not-contact entry', async () => {
@@ -285,11 +414,11 @@ describe('bulk changes (1.33)', () => {
     await importFile(owner.browser, owner.ws, FILE);
     const ids = (await queryLeads(owner.browser, owner.ws)).rows.map((r) => r.id);
     const run = async (action: object, expected: number) => {
-      const res = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk`, {
-        payload: { selection: { kind: 'ids', ids }, action, expectedMatched: expected },
-      });
+      const res = await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, action);
       expect(res.statusCode, res.body).toBe(200);
-      return bulkResult.parse(res.json());
+      const result = bulkResult.parse(res.json());
+      expect(result.matched).toBe(expected);
+      return result;
     };
     expect(await run({ type: 'do_not_contact' }, 4)).toMatchObject({ willChange: 4 });
     expect(await run({ type: 'archive' }, 4)).toMatchObject({ willChange: 4 });
@@ -311,7 +440,15 @@ describe('bulk changes (1.33)', () => {
     const other = await signIn('kim');
     await importFile(owner.browser, owner.ws, FILE);
     const mine = (await queryLeads(owner.browser, owner.ws)).rows.map((r) => r.id);
-    const body = { selection: { kind: 'ids', ids: mine }, action: { type: 'archive' }, expectedMatched: 4 };
+    const selection = { kind: 'ids', ids: mine };
+    const { selectionKey } = bulkResult.parse(
+      (
+        await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk/preview`, {
+          payload: { selection, action: { type: 'archive' } },
+        })
+      ).json(),
+    );
+    const body = { selection, action: { type: 'archive' }, expectedMatched: 4, selectionKey };
     expect(
       (await reviewer.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/bulk`, { payload: body }))
         .statusCode,
@@ -377,6 +514,36 @@ describe('export (1.36)', () => {
       '2 leads exported to CSV with spreadsheet-safe values.',
       '4 leads exported to CSV with spreadsheet-safe values.',
     ]);
+  });
+
+  it('carries refusals, earlier outreach and archiving to another workspace (review finding)', async () => {
+    const owner = await signIn('luz');
+    const other = await signIn('mags');
+    await importFile(
+      owner.browser,
+      owner.ws,
+      [
+        'Email,Company,Not Interested,Mailed,Follow Up,Follow Up Date,Archived',
+        'no@acme.test,Acme,yes,,,,',
+        'fu@acme.test,Acme,,yes,yes,2026-01-10,',
+        'old@acme.test,Acme,,,,,yes',
+      ].join('\n'),
+    );
+    const csv = (
+      await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/export`, {
+        payload: { selection: { kind: 'filter', filter: { archived: 'include' } } },
+      })
+    ).body;
+    expect(csv).toContain('Not interested');
+    await importFile(other.browser, other.ws, csv, { name: 'from-owner.csv' });
+    const rows = (await queryLeads(other.browser, other.ws, { archived: 'include', sort: 'email' })).rows;
+    const by = (email: string) => rows.find((r) => r.email === email);
+    expect(by('no@acme.test')).toMatchObject({ checks: { suppressed: true }, prior: { state: 'not_interested' } });
+    expect(by('fu@acme.test')?.prior).toMatchObject({ emailsSent: 2, followUp1On: '2026-01-10' });
+    expect(by('old@acme.test')?.archived).toBe(true);
+    // And a second round trip in the owner's workspace still changes nothing.
+    const back = await uploadOk(owner.browser, owner.ws, csv, 'again.csv');
+    expect((await preview(owner.browser, owner.ws, back.id)).counts).toMatchObject({ created: 0, updated: 0 });
   });
 
   it('lets only owners and operators export, and only their own workspace', async () => {

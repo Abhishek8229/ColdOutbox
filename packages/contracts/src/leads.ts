@@ -268,7 +268,7 @@ export const leadListItem = z.object({
   priority: z.number().int(),
   tags: z.array(z.string()),
   sources: z.array(z.string()),
-  supplier: z.object({ label: z.string(), class: z.enum(SUPPLIER_CLASSES) }).nullable(),
+  supplier: z.object({ label: z.string(), class: z.enum(SUPPLIER_CLASSES), checkedOn: isoDate.nullable() }).nullable(),
   checks: z.object({
     shared: z.boolean(),
     disposable: z.boolean(),
@@ -496,11 +496,18 @@ export const bulkAction = z.discriminatedUnion('type', [
 export type BulkActionInput = z.infer<typeof bulkAction>;
 
 export const bulkPreviewRequest = z.object({ selection, action: bulkAction });
-export const bulkRequest = z.object({ selection, action: bulkAction, expectedMatched: z.number().int().min(0) });
+export const bulkRequest = z.object({
+  selection,
+  action: bulkAction,
+  expectedMatched: z.number().int().min(0),
+  /** From the preview: the change applies only to exactly the leads that were reviewed. */
+  selectionKey: z.string().regex(/^[0-9a-f]{64}$/),
+});
 export const bulkResult = z.object({
   matched: z.number().int(),
   willChange: z.number().int(),
   unchanged: z.number().int(),
+  selectionKey: z.string(),
 });
 export type BulkResult = z.infer<typeof bulkResult>;
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   API_PREFIX,
+  type STAGE_KINDS,
   bulkPreviewRequest,
   bulkRequest,
   bulkResult,
@@ -165,6 +166,23 @@ function cleanFields(
   return out;
 }
 
+const STAGE_KIND_TEXT: Record<(typeof STAGE_KINDS)[number], string> = {
+  open: 'In progress',
+  positive: 'Good outcome',
+  closed: 'Finished',
+};
+
+/** Readable outreach states that the importer's status reader maps back to the same state. */
+const PRIOR_EXPORT_TEXT: Record<string, string> = {
+  none: '',
+  contacted: 'Contacted',
+  replied: 'Replied',
+  interested: 'Interested',
+  bounced: 'Bounced',
+  not_interested: 'Not interested',
+  unclear: 'Unclear',
+};
+
 const EXPORT_HEADERS = [
   'Email',
   ...LEAD_TEXT_FIELDS.map((f) =>
@@ -286,6 +304,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
       const name = cleanName(input.name, 40, 'stage');
       await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', (tx, access) =>
         conflictToHttp(async () => {
+          const before = (await listStages(tx, access.workspaceId)).find((s) => s.id === request.params.id);
           const old = await renameNamed(tx, 'lead_stages', {
             workspaceId: access.workspaceId,
             id: request.params.id,
@@ -297,6 +316,14 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             await record(tx, request, access, {
               action: 'stage.renamed',
               reason: activityReason.nameChanged(old, name),
+              subjectType: 'stage',
+              subjectId: request.params.id,
+              subjectLabel: name,
+            });
+          if (input.kind && before && before.kind !== input.kind)
+            await record(tx, request, access, {
+              action: 'stage.changed',
+              reason: activityReason.stageKindChanged(name, STAGE_KIND_TEXT[input.kind]),
               subjectType: 'stage',
               subjectId: request.params.id,
               subjectLabel: name,
@@ -425,6 +452,10 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
       async (request, reply) => {
         const input = listRequest.parse(request.body);
         const name = cleanName(input.name, max, label);
+        // Tags are written as one cell separated by "; " on export and split on , ; | when read back.
+        if (table === 'tags' && /[,;|]/.test(name)) {
+          throw new AppError('tag_separator', 'A tag cannot contain a comma, semicolon or vertical bar.', 422);
+        }
         await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', (tx, access) =>
           conflictToHttp(async () => {
             const old = await renameNamed(tx, table, {
@@ -661,6 +692,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             selection: toSelection(input.selection),
             action,
             expectedMatched: input.expectedMatched,
+            selectionKey: input.selectionKey,
             actorUserId: access.userId,
           });
           const what =
@@ -717,7 +749,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             r.supplier,
             r.supplierCheckedOn,
             yes(r.suppressed),
-            r.priorState === 'none' ? '' : r.priorState,
+            PRIOR_EXPORT_TEXT[r.priorState] ?? '',
             r.priorInitialOn,
             r.priorFollowUp1On,
             r.priorFollowUp2On,

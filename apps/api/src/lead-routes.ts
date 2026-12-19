@@ -94,7 +94,9 @@ export function listItem(row: LeadListRow): LeadListItem {
     tags: row.tags ?? [],
     sources: row.sources ?? [],
     supplier:
-      row.supplier && row.supplier_class ? { label: row.supplier, class: row.supplier_class as SupplierClass } : null,
+      row.supplier && row.supplier_class
+        ? { label: row.supplier, class: row.supplier_class as SupplierClass, checkedOn: row.supplier_checked_on }
+        : null,
     checks: {
       shared: row.is_shared,
       disposable: row.is_disposable,
@@ -248,8 +250,9 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
     },
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'leads.view', async (tx, access) => {
-        const facets = await loadFacets(tx, access.workspaceId);
+        // Domains first: each later statement sees at least these checks, so the counts never lag the summary.
         const domains = await domainSummary(tx, access.workspaceId);
+        const facets = await loadFacets(tx, access.workspaceId);
         return {
           ...facets,
           imports: facets.imports.map((i) => ({ ...i, createdAt: isoText(i.createdAt) ?? '' })),

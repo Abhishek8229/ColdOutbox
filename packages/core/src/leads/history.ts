@@ -130,7 +130,8 @@ export function readPriorOutreach(values: Partial<Record<HistoryTarget, string>>
   const sentFu2 = fu2 === true || followUp2On !== null || (count !== null && count >= 2);
   const order = checkStepOrder(
     { initial: initialOn, follow_up_1: followUp1On, follow_up_2: followUp2On },
-    { initial: mailed === true || initialOn !== null, follow_up_1: sentFu1, follow_up_2: sentFu2 },
+    // A follow-up count above zero or a sent follow-up 1 means the initial email went out, even undated.
+    { initial: sentInitial, follow_up_1: sentFu1, follow_up_2: sentFu2 },
   );
   if (order !== 'ok') problems.push(order);
 
@@ -175,10 +176,11 @@ export function mergePriorOutreach(a: PriorOutreach, b: PriorOutreach): PriorOut
     archived: a.archived && b.archived,
     problems: [...new Set([...a.problems, ...b.problems])],
   };
-  // Two sources can disagree on dates; the merged record must still read in step order.
+  // Two sources can disagree on dates; the merged record must still read in step order. A step counted as
+  // sent without a date (Mailed = yes, no date) still counts, so a later re-import cannot erase later dates.
   const order = checkStepOrder(
     { initial: merged.initialOn, follow_up_1: merged.followUp1On, follow_up_2: merged.followUp2On },
-    {},
+    { initial: (sent ?? 0) >= 1, follow_up_1: (sent ?? 0) >= 2, follow_up_2: (sent ?? 0) >= 3 },
   );
   if (order !== 'ok') {
     merged.followUp1On = null;

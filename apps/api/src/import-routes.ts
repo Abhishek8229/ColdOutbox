@@ -178,7 +178,8 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
         onRequest: async (request, reply) => {
           await tools.requireSession(request, reply);
           const workspaceId = (request.params as { workspaceId?: string }).workspaceId ?? '';
-          if (!/^[0-9a-f-]{36}$/i.test(workspaceId)) throw workspaceNotFound();
+          if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(workspaceId))
+            throw workspaceNotFound();
           await tools.inWorkspace(request, workspaceId, 'leads.import', () => Promise.resolve());
         },
         config: { rateLimit: { max: 30, timeWindow: 60_000 } },

@@ -133,6 +133,7 @@ export const activityReason = {
   deleted: (name: string, n: number) => `"${name}" removed from ${count(n)} leads and deleted.`,
   stageDeleted: (name: string, n: number, into: string) => `"${name}" removed. ${count(n)} leads moved to "${into}".`,
   reordered: () => 'The order of stages changed.',
+  stageKindChanged: (name: string, kind: string) => `"${name}" now counts as "${kind}".`,
   viewSaved: (name: string) => `Saved the view "${name}".`,
 };
 
