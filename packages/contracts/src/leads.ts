@@ -46,6 +46,7 @@ export const SORTS = [
   'priority',
   'country',
   'domain',
+  'stage',
 ] as const;
 export type LeadSortKey = (typeof SORTS)[number];
 
@@ -222,6 +223,9 @@ export const leadFilter = z.object({
   countries: z.array(z.string().max(200)).max(50).optional(),
   industries: z.array(z.string().max(200)).max(50).optional(),
   categories: z.array(z.string().max(200)).max(50).optional(),
+  stageIds: uuidList.optional(),
+  noStage: z.boolean().optional(),
+  listIds: uuidList.optional(),
 });
 export type LeadFilterInput = z.infer<typeof leadFilter>;
 
@@ -273,6 +277,8 @@ export const leadListItem = z.object({
     domain: domainCheckBrief.nullable(),
   }),
   prior: priorView,
+  stage: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+  lists: z.array(z.string()),
   archived: z.boolean(),
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
@@ -373,6 +379,8 @@ export const leadDetail = z.object({
       addedAt: isoDateTime,
     }),
   ),
+  stageId: z.uuid().nullable(),
+  lists: z.array(z.object({ id: z.uuid(), name: z.string() })),
   colleagues: z.number().int(),
   possibleDuplicates: z.array(
     z.object({
@@ -410,3 +418,90 @@ export const TAG_MAX = MAX_TAG_LENGTH;
 export const doNotContactRequest = z.object({ note: z.string().max(300).optional() });
 export const withdrawDoNotContactRequest = z.object({ note: z.string().min(1).max(300) });
 export const domainCheckQueued = z.object({ queued: z.boolean(), dueDomains: z.number().int() });
+
+// ---------------------------------------------------------------------------
+// Tracker settings, editing, bulk changes and export
+// ---------------------------------------------------------------------------
+
+export const STAGE_KINDS = ['open', 'positive', 'closed'] as const;
+const nameInput = z.string().max(200);
+
+export const leadSettings = z.object({
+  stages: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      kind: z.enum(STAGE_KINDS),
+      position: z.number().int(),
+      count: z.number().int(),
+    }),
+  ),
+  lists: z.array(
+    z.object({ id: z.uuid(), name: z.string(), description: z.string().nullable(), count: z.number().int() }),
+  ),
+  views: z.array(z.object({ id: z.uuid(), name: z.string(), query: leadQuery, createdAt: isoDateTime })),
+});
+export type LeadSettings = z.infer<typeof leadSettings>;
+
+export const stageRequest = z.object({ name: nameInput, kind: z.enum(STAGE_KINDS).optional() });
+export const deleteStageRequest = z.object({ moveTo: z.uuid().nullable() });
+export const reorderStagesRequest = z.object({ ids: z.array(z.uuid()).max(100) });
+export const listRequest = z.object({ name: nameInput, description: z.string().max(300).nullable().optional() });
+export const renameRequest = z.object({ name: nameInput });
+export const viewRequest = z.object({ name: nameInput, query: leadQuery });
+export const createdId = z.object({ id: z.uuid() });
+
+const fieldPatch = z.object(
+  Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, z.string().max(10_000).nullable().optional()])) as Record<
+    (typeof LEAD_TEXT_FIELDS)[number],
+    z.ZodOptional<z.ZodNullable<z.ZodString>>
+  >,
+);
+
+export const updateLeadRequest = z.object({
+  version: z.number().int().positive(),
+  fields: fieldPatch.optional(),
+  priority: z.number().int().min(0).max(3).optional(),
+  stageId: z.uuid().nullable().optional(),
+  customFields: z.record(z.string().max(60), z.string().max(2_000)).optional(),
+  tags: z.array(z.string().max(200)).max(50).optional(),
+});
+export type UpdateLeadRequest = z.infer<typeof updateLeadRequest>;
+
+export const createLeadRequest = z.object({
+  email: z.string().max(320),
+  fields: fieldPatch.optional(),
+  priority: z.number().int().min(0).max(3).optional(),
+  tags: z.array(z.string().max(200)).max(50).optional(),
+});
+export type CreateLeadRequest = z.infer<typeof createLeadRequest>;
+
+export const selection = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('ids'), ids: z.array(z.uuid()).min(1).max(25_000) }),
+  z.object({ kind: z.literal('filter'), filter: leadFilter }),
+]);
+export type SelectionInput = z.infer<typeof selection>;
+
+export const bulkAction = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('set_stage'), stageId: z.uuid().nullable() }),
+  z.object({ type: z.literal('set_priority'), priority: z.number().int().min(0).max(3) }),
+  z.object({ type: z.literal('add_tag'), tag: z.string().max(200) }),
+  z.object({ type: z.literal('remove_tag'), tagId: z.uuid() }),
+  z.object({ type: z.literal('add_to_list'), listId: z.uuid() }),
+  z.object({ type: z.literal('remove_from_list'), listId: z.uuid() }),
+  z.object({ type: z.literal('archive') }),
+  z.object({ type: z.literal('restore') }),
+  z.object({ type: z.literal('do_not_contact') }),
+]);
+export type BulkActionInput = z.infer<typeof bulkAction>;
+
+export const bulkPreviewRequest = z.object({ selection, action: bulkAction });
+export const bulkRequest = z.object({ selection, action: bulkAction, expectedMatched: z.number().int().min(0) });
+export const bulkResult = z.object({
+  matched: z.number().int(),
+  willChange: z.number().int(),
+  unchanged: z.number().int(),
+});
+export type BulkResult = z.infer<typeof bulkResult>;
+
+export const exportRequest = z.object({ selection });

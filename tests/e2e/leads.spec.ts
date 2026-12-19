@@ -195,6 +195,12 @@ test.describe('who can see and import leads', () => {
           await profile.page.getByRole('link', { name: 'Leads', exact: true }).click();
           await expect(profile.page.getByRole('region', { name: /^Leads, 1 result/ })).toBeVisible();
           await expect(profile.page.getByRole('link', { name: 'Import a file' })).toHaveCount(0);
+          await expect(profile.page.getByRole('button', { name: 'Add a lead' })).toHaveCount(0);
+          await expect(profile.page.getByRole('checkbox')).toHaveCount(0);
+          await profile.page.getByRole('button', { name: /shared@team\.example/ }).click();
+          await expect(profile.page.getByRole('dialog')).toBeVisible();
+          await expect(profile.page.getByRole('form', { name: 'Edit lead' })).toHaveCount(0);
+          await profile.page.keyboard.press('Escape');
         } else {
           await expect(profile.page.getByRole('link', { name: 'Leads', exact: true })).toHaveCount(0);
           await profile.page.goto(`${new URL(profile.page.url()).pathname}/leads`);
@@ -247,5 +253,85 @@ test.describe('lead safety', () => {
     await expect(panel.getByRole('button', { name: 'Withdraw do-not-contact' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Do not contact');
+  });
+});
+
+test.describe('working with leads', () => {
+  test('bulk stage with a review, editing, adding, exporting and stage settings', async ({ page, google }) => {
+    test.setTimeout(90_000);
+    await signInAs(page, google, syntheticIdentity('tamsin'));
+    await uploadFile(
+      page,
+      'work.csv',
+      'Email,First Name,Last Name,Company\nada@acme.example,Ada,Lovelace,Acme\ngrace@navy.example,Grace,Hopper,Navy\nlin@labs.example,Lin,Wu,Labs\n',
+    );
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
+
+    // Select the page, choose a stage, review the server's count, then apply.
+    // Phones hide the table heading, so they get their own page checkbox.
+    const phoneBox = page.getByLabel('Select the leads on this page');
+    await (
+      (await phoneBox.isVisible()) ? phoneBox : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+    ).check();
+    const bar = page.getByRole('region', { name: 'Selected leads' });
+    await expect(bar).toContainText('3 leads selected');
+    await bar.getByLabel('Action for the selected leads').selectOption('set_stage');
+    await bar.getByLabel('Stage for the selected leads').selectOption({ label: 'Shortlisted' });
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    const review = page.getByRole('dialog', { name: 'Review the change' });
+    await expect(review).toContainText(/This will set the stage to “Shortlisted”/);
+    await expectAccessible(page);
+    await review.getByRole('button', { name: /^Apply to/ }).click();
+    await expect(page.getByText(/^Done: 3 leads changed/)).toBeVisible();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Shortlisted');
+
+    // Edit one lead in the side panel.
+    await page.getByRole('button', { name: /Ada Lovelace/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Ada Lovelace' });
+    const editor = panel.getByRole('form', { name: 'Edit lead' });
+    await editor.getByLabel('Company', { exact: true }).fill('Acme Labs');
+    await editor.getByLabel('Tags').fill('warm, referral');
+    await editor.getByRole('button', { name: 'Save changes' }).click();
+    await expect(editor.getByRole('status')).toHaveText('Saved.');
+    await expectAccessible(page);
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Acme Labs');
+
+    // Add a lead by hand; a formula-looking value stays inert in the export.
+    await page.getByRole('button', { name: 'Add a lead' }).click();
+    const adding = page.getByRole('dialog', { name: 'Add a lead' });
+    await adding.getByLabel('Email address').fill('nia@fresh.example');
+    await adding.getByLabel('First name').fill('Nia');
+    await adding.getByLabel('Company').fill('=SUM(1,2)');
+    await expectAccessible(page);
+    await adding.getByRole('button', { name: 'Add lead' }).click();
+    await expect(page.getByText('Lead added.')).toBeVisible();
+    await expect(page.getByRole('dialog', { name: /Nia/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: /^Leads, 4 results/ })).toBeVisible();
+
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export 4 leads' }).click();
+    const file = await download;
+    const csv = Buffer.concat((await (await file.createReadStream()).toArray()) as Buffer[]).toString('utf8');
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toContain('nia@fresh.example');
+    expect(csv).toContain('Acme Labs');
+    expect(csv).toContain("'=SUM(1,2)");
+    expect(csv.split('\r\n').filter((l) => l.trim() !== '')).toHaveLength(5);
+
+    // Stages are the workspace's own and can be added and renamed.
+    await page.getByRole('link', { name: 'Stages and lists' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Stages and lists' })).toBeVisible();
+    const stages = page.getByRole('region', { name: 'Stages' });
+    await expect(stages.getByText('3 leads')).toBeVisible();
+    await stages.getByLabel('New stage').fill('Phone screen');
+    await stages.getByRole('button', { name: 'Add stage' }).click();
+    await expect(stages.getByRole('textbox', { name: 'Stage name' }).last()).toHaveValue('Phone screen');
+    await expectAccessible(page);
+    await expectNoHorizontalScroll(page);
   });
 });

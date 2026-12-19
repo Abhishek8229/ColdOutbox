@@ -7,6 +7,7 @@ import { DevStatusPage } from './pages/DevStatusPage.tsx';
 import { ImportPage, NewImportPage } from './pages/ImportPage.tsx';
 import { ImportsPage } from './pages/ImportsPage.tsx';
 import { LeadsRoute } from './pages/LeadsRoute.tsx';
+import { LeadSettingsPage } from './pages/LeadSettingsPage.tsx';
 import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
 import { SignInPage } from './pages/SignInPage.tsx';
@@ -93,6 +94,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <WorkspaceHomePage /> },
           { path: 'leads', element: <LeadsRoute /> },
+          { path: 'leads/settings', element: <LeadSettingsPage /> },
           { path: 'imports', element: <ImportsPage /> },
           { path: 'imports/new', element: <NewImportPage /> },
           { path: 'imports/:importId', element: <ImportPage /> },

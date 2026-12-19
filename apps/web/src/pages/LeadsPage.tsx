@@ -7,8 +7,20 @@ import {
   type LeadFacetsView,
   type LeadListItem,
   type LeadQueryInput,
+  type LeadSettings,
   type LeadSortKey,
 } from '@coldoutbox/contracts';
+import {
+  AddLeadButton,
+  BulkBar,
+  ExportButton,
+  FilterPanel,
+  LeadEditor,
+  SaveViewButton,
+  settingsKey,
+  useLeadSettings,
+} from '../components/tracker.tsx';
+import { leadKey } from './LeadDrawer.tsx';
 import { PRIOR_STATE_LABELS, SUPPLIER_CLASS_LABELS, type PriorState, type SupplierClass } from '@coldoutbox/core';
 import { getLeadFacets, queryLeads, requestDomainChecks } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
@@ -60,6 +72,11 @@ export function queryFromParams(params: URLSearchParams): LeadQueryInput {
     .map(Number)
     .filter((p) => Number.isInteger(p) && p >= 0 && p <= 3);
   if (priorities.length) q.priorities = priorities;
+  const stages = list(params.get('stage'));
+  const stageIds = stages.filter((v) => /^[0-9a-f-]{36}$/i.test(v)).slice(0, 50);
+  if (stageIds.length) q.stageIds = stageIds;
+  if (stages.includes('none')) q.noStage = true;
+  if (ids('list').length) q.listIds = ids('list');
   for (const key of ['title', 'company', 'location'] as const) {
     const v = params.get(key);
     if (v) q[key] = v.slice(0, 200);
@@ -73,6 +90,32 @@ export function queryFromParams(params: URLSearchParams): LeadQueryInput {
   const size = Number(params.get('size'));
   if ((PAGE_SIZES as readonly number[]).includes(size)) q.pageSize = size as PageSize;
   return q;
+}
+
+/** The address for a saved view's filter and sort. */
+export function paramsFromQuery(q: LeadQueryInput): URLSearchParams {
+  const p = new URLSearchParams();
+  const set = (key: string, value: string | undefined) => {
+    if (value) p.set(key, value);
+  };
+  set('q', q.search);
+  if (q.archived === 'only') p.set('view', 'archived');
+  set('attention', q.attention?.join(','));
+  set('source', q.sourceIds?.join(','));
+  set('tag', q.tagIds?.join(','));
+  set('import', q.importIds?.join(','));
+  set('supplier', q.supplier?.join(','));
+  set('prior', q.prior?.join(','));
+  set('priority', q.priorities?.join(','));
+  set('stage', [...(q.stageIds ?? []), ...(q.noStage ? ['none'] : [])].join(','));
+  set('list', q.listIds?.join(','));
+  set('title', q.title);
+  set('company', q.company);
+  set('location', q.location);
+  set('sort', q.sort);
+  set('dir', q.direction);
+  if (q.pageSize) p.set('size', String(q.pageSize));
+  return p;
 }
 
 /** Everything except paging and sorting: the selection a filter describes. */
@@ -97,13 +140,16 @@ function useLeadParams() {
     },
     [setParams],
   );
+  const replace = (next: URLSearchParams) => {
+    setParams(next);
+  };
   const toggle = (key: string, value: string) => {
     const values = new Set(list(params.get(key)));
     if (values.has(value)) values.delete(value);
     else values.add(value);
     update({ [key]: [...values].join(',') || null });
   };
-  return { params, update, toggle };
+  return { params, update, toggle, replace };
 }
 
 // ---------------------------------------------------------------------------
@@ -176,6 +222,20 @@ export const COLUMNS: Column[] = [
   { key: 'supplier', label: 'Supplier result', render: (l) => <SupplierBadge supplier={l.supplier} /> },
   { key: 'checks', label: 'Checks', core: true, render: (l) => <CheckBadges lead={l} /> },
   {
+    key: 'stage',
+    label: 'Stage',
+    sort: 'stage',
+    core: true,
+    render: (l) =>
+      l.stage ? <span className="tag tag--stage">{l.stage.name}</span> : <span className="faint">-</span>,
+  },
+  {
+    key: 'lists',
+    label: 'Lists',
+    title: (l) => (l.lists.length > 0 ? l.lists.join(', ') : undefined),
+    render: (l) => (l.lists.length > 0 ? l.lists.join(', ') : <span className="faint">-</span>),
+  },
+  {
     key: 'priority',
     label: 'Priority',
     sort: 'priority',
@@ -192,7 +252,7 @@ export const COLUMNS: Column[] = [
   },
 ];
 
-const DEFAULT_COLUMNS = ['company', 'title', 'location', 'sources', 'tags', 'supplier', 'checks', 'created'];
+const DEFAULT_COLUMNS = ['company', 'title', 'stage', 'location', 'sources', 'tags', 'supplier', 'checks', 'created'];
 const COLUMN_STORE = 'coldoutbox.leads.columns';
 
 /** Column choice is presentation only, so it stays in this browser. */
@@ -249,10 +309,14 @@ function SideLink({
 
 function Sidebar({
   facets,
+  settings,
   params,
   update,
   toggle,
-}: { facets: LeadFacetsView | undefined } & ReturnType<typeof useLeadParams>) {
+  replace,
+}: { facets: LeadFacetsView | undefined; settings: LeadSettings | undefined } & ReturnType<typeof useLeadParams>) {
+  const stagesOn = new Set(list(params.get('stage')));
+  const listsOn = new Set(list(params.get('list')));
   const attention = new Set(list(params.get('attention')));
   const sources = new Set(list(params.get('source')));
   const tags = new Set(list(params.get('tag')));
@@ -283,6 +347,8 @@ function Sidebar({
               title: null,
               company: null,
               location: null,
+              stage: null,
+              list: null,
             });
           }}
         >
@@ -297,7 +363,59 @@ function Sidebar({
         >
           Archived
         </SideLink>
+        {settings?.views.map((v) => (
+          <SideLink
+            key={v.id}
+            active={false}
+            onClick={() => {
+              replace(paramsFromQuery(v.query));
+            }}
+            title="Saved view"
+          >
+            {v.name}
+          </SideLink>
+        ))}
       </ul>
+      {settings && settings.lists.length > 0 ? (
+        <>
+          <h2 className="side__heading">Lists</h2>
+          <ul className="side__list">
+            {settings.lists.map((l) => (
+              <SideLink
+                key={l.id}
+                active={listsOn.has(l.id)}
+                count={l.count}
+                onClick={() => {
+                  toggle('list', l.id);
+                }}
+              >
+                {l.name}
+              </SideLink>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {settings && settings.stages.some((s) => s.count > 0) ? (
+        <>
+          <h2 className="side__heading">Stages</h2>
+          <ul className="side__list">
+            {settings.stages
+              .filter((s) => s.count > 0 || stagesOn.has(s.id))
+              .map((s) => (
+                <SideLink
+                  key={s.id}
+                  active={stagesOn.has(s.id)}
+                  count={s.count}
+                  onClick={() => {
+                    toggle('stage', s.id);
+                  }}
+                >
+                  {s.name}
+                </SideLink>
+              ))}
+          </ul>
+        </>
+      ) : null}
       <h2 className="side__heading">Needs attention</h2>
       <ul className="side__list">
         {ATTENTION.filter((a) => facets.attention[a] > 0 || attention.has(a)).map((a) => (
@@ -429,6 +547,24 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
     mutationFn: () => requestDomainChecks(workspace.id),
     onSuccess: refreshLeads,
   });
+  const settings = useLeadSettings(workspace.id);
+  const perms = workspace.permissions;
+  const canEdit = perms.includes('leads.edit');
+  const canSelect = canEdit || perms.includes('leads.suppress') || perms.includes('leads.export');
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [allMatching, setAllMatching] = useState(false);
+  const [done, setDone] = useState('');
+  const refreshAll = () => {
+    refreshLeads();
+    void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
+  };
+  // A different filter is a different selection: never carry 'all matching' across.
+  const filterKey = JSON.stringify(filterOnly(query));
+  const [selectionFilter, setSelectionFilter] = useState(filterKey);
+  if (selectionFilter !== filterKey) {
+    setSelectionFilter(filterKey);
+    setAllMatching(false);
+  }
 
   // Follow the address when something else changes the search (Back, All leads, a chip).
   if ((query.search ?? '') !== followed) {
@@ -479,7 +615,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
     update({ sort: key, dir: nextDir });
   };
   const data = page.data;
-  const selection = extras.selection;
+  const selection = canSelect ? { selected, setSelected } : extras.selection;
   const allOnPage = data ? data.rows.every((r) => selection?.selected.has(r.id)) && data.rows.length > 0 : false;
   const activeFilters = Object.keys(filterOnly(query)).length;
   const empty = facets.data ? facets.data.active + facets.data.archived === 0 : false;
@@ -508,6 +644,24 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
         </div>
         <div className="actions">
           {extras.headActions}
+          {canEdit ? (
+            <Link className="btn btn--secondary" to={`/w/${workspace.id}/leads/settings`}>
+              Stages and lists
+            </Link>
+          ) : null}
+          {canEdit ? (
+            <AddLeadButton
+              workspaceId={workspace.id}
+              onAdded={(id) => {
+                refreshAll();
+                setDone('Lead added.');
+                update({ lead: id }, { keepPage: true });
+              }}
+            />
+          ) : null}
+          {perms.includes('leads.export') && data ? (
+            <ExportButton workspaceId={workspace.id} filter={filterOnly(query)} total={data.total} />
+          ) : null}
           {facets.data?.domains.enabled &&
           workspace.permissions.includes('leads.edit') &&
           facets.data.domains.dueDomains > 0 ? (
@@ -556,7 +710,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
           >
             <summary className="leads__side-toggle">Views and filters</summary>
             {facets.isError ? <ErrorNotice error={facets.error} onRetry={() => void facets.refetch()} /> : null}
-            <Sidebar facets={facets.data} {...lp} />
+            <Sidebar facets={facets.data} settings={settings.data} {...lp} />
           </details>
           <section className="leads__main" aria-label="Lead table">
             <div className="toolbar">
@@ -576,6 +730,21 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                 />
               </div>
               {extras.filters?.(lp)}
+              <FilterPanel params={params} update={update} toggle={lp.toggle} settings={settings.data} />
+              {canEdit ? (
+                <SaveViewButton
+                  workspaceId={workspace.id}
+                  query={{
+                    ...filterOnly(query),
+                    ...(query.sort ? { sort: query.sort } : {}),
+                    ...(query.direction ? { direction: query.direction } : {}),
+                  }}
+                  onSaved={() => {
+                    void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
+                    setDone('View saved.');
+                  }}
+                />
+              ) : null}
               <ColumnMenu keys={columnKeys} setKeys={setColumnKeys} />
               <label className="toolbar__size">
                 <span className="visually-hidden">Rows per page</span>
@@ -594,7 +763,55 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                 </select>
               </label>
             </div>
-            <ActiveFilters query={query} facets={facets.data} update={update} toggle={lp.toggle} />
+            <ActiveFilters
+              query={query}
+              facets={facets.data}
+              settings={settings.data}
+              update={update}
+              toggle={lp.toggle}
+            />
+            {done ? (
+              <p className="notice notice--ok" role="status">
+                {done}
+              </p>
+            ) : null}
+            {canSelect && data && data.rows.length > 0 ? (
+              <label className="check phone-only">
+                <input
+                  type="checkbox"
+                  checked={allOnPage}
+                  onChange={() => {
+                    const next = new Set(selected);
+                    for (const r of data.rows) {
+                      if (allOnPage) next.delete(r.id);
+                      else next.add(r.id);
+                    }
+                    setSelected(next);
+                  }}
+                />
+                Select the leads on this page
+              </label>
+            ) : null}
+            {canSelect && data ? (
+              <BulkBar
+                workspaceId={workspace.id}
+                permissions={perms}
+                selected={selected}
+                setSelected={setSelected}
+                allMatching={allMatching}
+                setAllMatching={setAllMatching}
+                query={query}
+                filter={filterOnly(query)}
+                total={data.total}
+                pageIds={data.rows.map((r) => r.id)}
+                settings={settings.data}
+                facets={facets.data}
+                onDone={(message) => {
+                  setDone(message);
+                  refreshAll();
+                }}
+              />
+            ) : null}
             {data ? extras.toolbar?.({ query, total: data.total, rows: data.rows }) : null}
             {page.isPending ? (
               <SkeletonRows rows={10} label="Loading leads" />
@@ -621,6 +838,8 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                       title: null,
                       company: null,
                       location: null,
+                      stage: null,
+                      list: null,
                     });
                   }}
                 >
@@ -746,7 +965,25 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
         onClose={closeLead}
         permissions={workspace.permissions}
         onChanged={refreshLeads}
-        {...(extras.drawer ? { extras: extras.drawer } : {})}
+        extras={
+          canEdit
+            ? {
+                renderEditor: (lead) => (
+                  <LeadEditor
+                    key={lead.id}
+                    lead={lead}
+                    workspaceId={workspace.id}
+                    settings={settings.data}
+                    onSaved={(next) => {
+                      client.setQueryData(leadKey(workspace.id, next.id), next);
+                      setDone('Lead saved.');
+                      refreshAll();
+                    }}
+                  />
+                ),
+              }
+            : (extras.drawer ?? {})
+        }
       />
     </div>
   );
@@ -909,11 +1146,13 @@ function ColumnMenu({ keys, setKeys }: { keys: string[]; setKeys: (k: string[]) 
 function ActiveFilters({
   query,
   facets,
+  settings,
   update,
   toggle,
 }: {
   query: LeadQueryInput;
   facets: LeadFacetsView | undefined;
+  settings: LeadSettings | undefined;
 } & Pick<ReturnType<typeof useLeadParams>, 'update' | 'toggle'>) {
   const chips: { key: string; label: string; remove: () => void }[] = [];
   const nameOf = (items: { id: string; name: string }[] | undefined, id: string) =>
@@ -980,6 +1219,30 @@ function ActiveFilters({
       label: `Priority: ${priorityLabel(p)}`,
       remove: () => {
         toggle('priority', String(p));
+      },
+    });
+  for (const id of query.stageIds ?? [])
+    chips.push({
+      key: `st-${id}`,
+      label: `Stage: ${settings?.stages.find((s) => s.id === id)?.name ?? 'Unknown'}`,
+      remove: () => {
+        toggle('stage', id);
+      },
+    });
+  if (query.noStage)
+    chips.push({
+      key: 'st-none',
+      label: 'Stage: none',
+      remove: () => {
+        toggle('stage', 'none');
+      },
+    });
+  for (const id of query.listIds ?? [])
+    chips.push({
+      key: `l-${id}`,
+      label: `List: ${settings?.lists.find((l) => l.id === id)?.name ?? 'Unknown'}`,
+      remove: () => {
+        toggle('list', id);
       },
     });
   for (const key of ['title', 'company', 'location'] as const) {

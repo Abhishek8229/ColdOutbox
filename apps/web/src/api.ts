@@ -21,7 +21,14 @@ import {
   importDetail,
   importList,
   importPreview,
+  bulkResult,
+  createdId,
   domainCheckQueued,
+  leadSettings,
+  type BulkActionInput,
+  type CreateLeadRequest,
+  type SelectionInput,
+  type UpdateLeadRequest,
   leadDetail,
   leadFacets,
   leadPage,
@@ -328,3 +335,44 @@ export const withdrawDoNotContact = (workspaceId: string, leadId: string, note: 
   });
 export const requestDomainChecks = (workspaceId: string) =>
   request(`/workspaces/${workspaceId}/leads/domain-checks`, domainCheckQueued, { method: 'POST' });
+
+// Tracker (S02)
+export const getLeadSettings = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/lead-settings`, leadSettings);
+export const createStage = (workspaceId: string, name: string, kind?: string) =>
+  request(`/workspaces/${workspaceId}/stages`, createdId, { method: 'POST', body: json({ name, kind }) });
+export const updateStage = (workspaceId: string, id: string, name: string, kind?: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/stages/${id}`, { method: 'PATCH', body: json({ name, kind }) });
+export const deleteStage = (workspaceId: string, id: string, moveTo: string | null) =>
+  requestNoContent(`/workspaces/${workspaceId}/stages/${id}/delete`, { method: 'POST', body: json({ moveTo }) });
+export const reorderStages = (workspaceId: string, ids: string[]) =>
+  requestNoContent(`/workspaces/${workspaceId}/stages/order`, { method: 'PUT', body: json({ ids }) });
+export const createList = (workspaceId: string, name: string, description?: string | null) =>
+  request(`/workspaces/${workspaceId}/lists`, createdId, { method: 'POST', body: json({ name, description }) });
+export const renameNamed = (workspaceId: string, kind: 'lists' | 'tags' | 'sources', id: string, name: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/${kind}/${id}`, { method: 'PATCH', body: json({ name }) });
+export const deleteNamed = (workspaceId: string, kind: 'lists' | 'tags' | 'views', id: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/${kind}/${id}`, { method: 'DELETE' });
+export const saveView = (workspaceId: string, name: string, query: LeadQueryInput) =>
+  request(`/workspaces/${workspaceId}/views`, createdId, { method: 'POST', body: json({ name, query }) });
+export const updateLead = (workspaceId: string, leadId: string, input: UpdateLeadRequest) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}`, leadDetail, { method: 'PATCH', body: json(input) });
+export const createLead = (workspaceId: string, input: CreateLeadRequest) =>
+  request(`/workspaces/${workspaceId}/leads`, leadDetail, { method: 'POST', body: json(input) });
+export const previewBulk = (workspaceId: string, selection: SelectionInput, action: BulkActionInput) =>
+  request(`/workspaces/${workspaceId}/leads/bulk/preview`, bulkResult, {
+    method: 'POST',
+    body: json({ selection, action }),
+  });
+export const applyBulk = (
+  workspaceId: string,
+  selection: SelectionInput,
+  action: BulkActionInput,
+  expectedMatched: number,
+) =>
+  request(`/workspaces/${workspaceId}/leads/bulk`, bulkResult, {
+    method: 'POST',
+    body: json({ selection, action, expectedMatched }),
+  });
+export const exportLeads = (workspaceId: string, selection: SelectionInput) =>
+  downloadFile(`/workspaces/${workspaceId}/leads/export`, { method: 'POST', body: json({ selection }) });

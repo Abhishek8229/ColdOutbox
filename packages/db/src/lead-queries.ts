@@ -18,6 +18,7 @@ export const LEAD_SORTS = [
   'priority',
   'country',
   'domain',
+  'stage',
 ] as const;
 export type LeadSort = (typeof LEAD_SORTS)[number];
 
@@ -58,6 +59,10 @@ export interface LeadFilter {
   countries?: string[];
   industries?: string[];
   categories?: string[];
+  stageIds?: string[];
+  /** Leads with no stage chosen yet. */
+  noStage?: boolean;
+  listIds?: string[];
   /** Added by later stages' filters. */
   extra?: SQL[];
 }
@@ -154,6 +159,16 @@ export function leadWhere(workspaceId: string, filter: LeadFilter): SQL {
   if (filter.categories?.length) {
     parts.push(sql`lower(coalesce(l.category, '')) = any(${textArray(filter.categories.map((c) => c.toLowerCase()))})`);
   }
+  if (filter.stageIds?.length || filter.noStage) {
+    const options: SQL[] = [];
+    if (filter.stageIds?.length) options.push(sql`l.stage_id = any(${uuidArray(filter.stageIds)})`);
+    if (filter.noStage) options.push(sql`l.stage_id is null`);
+    parts.push(sql`(${sql.join(options, sql` or `)})`);
+  }
+  if (filter.listIds?.length) {
+    parts.push(sql`l.id in (select m.lead_id from coldoutbox.list_members m
+      where m.workspace_id = ${workspaceId} and m.list_id = any(${uuidArray(filter.listIds)}))`);
+  }
   for (const extra of filter.extra ?? []) parts.push(extra);
   return sql.join(parts, sql` and `);
 }
@@ -166,6 +181,8 @@ const ORDER: Record<LeadSort, string> = {
   company: "lower(coalesce(l.company, l.company_domain, ''))",
   title: "lower(coalesce(l.title, ''))",
   priority: 'l.priority',
+  stage:
+    'coalesce((select s.position from coldoutbox.lead_stages s where s.workspace_id = l.workspace_id and s.id = l.stage_id), 0)',
   country: "lower(coalesce(l.country, ''))",
   domain: 'l.email_domain',
 };
@@ -219,6 +236,9 @@ export interface LeadListRow {
   domain_state: string | null;
   mail_route: string | null;
   domain_checked_at: string | null;
+  stage_id: string | null;
+  stage: string | null;
+  lists: string[] | null;
 }
 
 /** Columns every list query returns. Later stages add their own (stage, lists, domain checks). */
@@ -244,7 +264,11 @@ export const LIST_COLUMNS = sql`
   (select r.supplier_class from coldoutbox.lead_source_rows r
     where r.workspace_id = l.workspace_id and r.lead_id = l.id and r.supplier_class <> 'none'
     order by r.added_at desc limit 1) as supplier_class,
-  d.domain_state, d.mail_route, d.checked_at::text as domain_checked_at`;
+  d.domain_state, d.mail_route, d.checked_at::text as domain_checked_at,
+  l.stage_id, (select s.name from coldoutbox.lead_stages s where s.workspace_id = l.workspace_id and s.id = l.stage_id) as stage,
+  (select array_agg(g.name order by g.name_key) from coldoutbox.list_members m
+     join coldoutbox.lead_lists g on g.workspace_id = m.workspace_id and g.id = m.list_id
+    where m.workspace_id = l.workspace_id and m.lead_id = l.id) as lists`;
 
 export interface LeadPage {
   rows: LeadListRow[];

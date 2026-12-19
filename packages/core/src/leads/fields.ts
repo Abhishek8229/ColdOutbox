@@ -268,6 +268,8 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
       'validation status',
       'verified',
       'email verified',
+      'supplier verification result',
+      'supplier result',
     ],
     hint: 'What the list supplier reported. ColdOutbox keeps it as their claim, not its own check.',
   },
@@ -275,7 +277,14 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     label: 'Supplier verification date',
     group: 'evidence',
     max: 100,
-    aliases: ['verified at', 'verification date', 'verified on', 'last verified', 'email verified at'],
+    aliases: [
+      'verified at',
+      'verification date',
+      'verified on',
+      'last verified',
+      'email verified at',
+      'supplier verification date',
+    ],
   },
   originalCreatedAt: {
     label: 'Created in the source',
@@ -333,7 +342,7 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     label: 'History: status',
     group: 'history',
     max: 200,
-    aliases: ['status', 'lead status', 'crm status', 'stage', 'pipeline stage'],
+    aliases: ['status', 'lead status', 'crm status'],
     hint: 'Kept as history. A refusal keeps the address blocked; nothing else changes.',
   },
   'history.outcome': {

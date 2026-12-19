@@ -463,6 +463,8 @@ export const leads = appSchema.table(
     category: text('category'),
     notes: text('notes'),
     priority: smallint('priority').notNull().default(0),
+    /** The person's own pipeline stage (lead_stages). Null until someone sets one. */
+    stageId: uuid('stage_id'),
     customFields: jsonb('custom_fields').$type<Record<string, string>>().notNull().default({}),
     formatCheckedAt: timestamp('format_checked_at', { withTimezone: true }).notNull().defaultNow(),
     isShared: boolean('is_shared').notNull().default(false),
@@ -497,6 +499,7 @@ export const leads = appSchema.table(
     index('leads_workspace_company_key_idx').on(table.workspaceId, table.companyKey),
     index('leads_workspace_linkedin_idx').on(table.workspaceId, table.linkedinKey),
     index('leads_workspace_hash_idx').on(table.workspaceId, table.emailHash),
+    index('leads_workspace_stage_idx').on(table.workspaceId, table.stageId),
     check('leads_priority_check', sql`${table.priority} between 0 and 3`),
     check('leads_email_hash_check', sha256Hex('email_hash')),
     check(
@@ -687,5 +690,101 @@ export const domainChecks = appSchema.table(
     check('domain_checks_route_check', inList('mail_route', MAIL_ROUTES)),
     check('domain_checks_method_check', sql`${table.method} in ('dns', 'fixture', 'none')`),
     check('domain_checks_domain_check', sql`char_length(${table.domain}) between 3 and 253`),
+  ],
+);
+
+export const STAGE_KINDS = ['open', 'positive', 'closed'] as const;
+
+/**
+ * Custom statuses (1.34): the person's own pipeline, such as Referred or
+ * Interview. A stage is a label only. It never overrides a safety state: a
+ * lead on the do-not-contact list stays blocked whatever its stage.
+ */
+export const leadStages = appSchema.table(
+  'lead_stages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    kind: text('kind').$type<(typeof STAGE_KINDS)[number]>().notNull().default('open'),
+    position: integer('position').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('lead_stages_workspace_id_unique').on(table.workspaceId, table.id),
+    unique('lead_stages_workspace_name_unique').on(table.workspaceId, table.nameKey),
+    foreignKey({ name: 'lead_stages_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check('lead_stages_name_check', sql`char_length(${table.name}) between 1 and 40`),
+    check('lead_stages_kind_check', inList('kind', STAGE_KINDS)),
+  ],
+);
+
+/** Saved lists (1.29). A lead can be on many lists; counts of people stay unique. */
+export const leadLists = appSchema.table(
+  'lead_lists',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    description: text('description'),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('lead_lists_workspace_id_unique').on(table.workspaceId, table.id),
+    unique('lead_lists_workspace_name_unique').on(table.workspaceId, table.nameKey),
+    foreignKey({ name: 'lead_lists_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check('lead_lists_name_check', sql`char_length(${table.name}) between 1 and 80`),
+    check(
+      'lead_lists_description_check',
+      sql`${table.description} is null or char_length(${table.description}) <= 300`,
+    ),
+  ],
+);
+
+export const leadListMembers = appSchema.table(
+  'list_members',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    listId: uuid('list_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+    addedBy: uuid('added_by'),
+  },
+  (table) => [
+    primaryKey({ name: 'list_members_pkey', columns: [table.listId, table.leadId] }),
+    foreignKey({
+      name: 'list_members_list_fk',
+      columns: [table.workspaceId, table.listId],
+      foreignColumns: [leadLists.workspaceId, leadLists.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'list_members_lead_fk',
+      columns: [table.workspaceId, table.leadId],
+      foreignColumns: [leads.workspaceId, leads.id],
+    }).onDelete('cascade'),
+    index('list_members_lead_idx').on(table.workspaceId, table.leadId),
+  ],
+);
+
+/** Named filters shared by the workspace (the Leads screen's saved views). */
+export const savedViews = appSchema.table(
+  'saved_views',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    query: jsonb('query').$type<Record<string, unknown>>().notNull(),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('saved_views_workspace_name_unique').on(table.workspaceId, table.nameKey),
+    foreignKey({ name: 'saved_views_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check('saved_views_name_check', sql`char_length(${table.name}) between 1 and 60`),
+    check('saved_views_query_check', sql`jsonb_typeof(${table.query}) = 'object'`),
   ],
 );

@@ -46,6 +46,7 @@ export interface LeadDetailData {
   possibleDuplicates: { id: string; email: string; fullName: string | null; reason: 'linkedin' | 'name_company' }[];
   history: { id: string; occurredAt: string; actor: string; action: string; reason: string }[];
   domain: DomainCheckView | null;
+  lists: { id: string; name: string }[];
 }
 
 export interface DomainCheckView {
@@ -129,6 +130,12 @@ export async function getLeadDetail(
   return {
     lead,
     domain: domain.rows[0] ?? null,
+    lists: (
+      await tx.execute<{ id: string; name: string }>(sql`
+        select g.id, g.name from coldoutbox.list_members m
+          join coldoutbox.lead_lists g on g.workspace_id = m.workspace_id and g.id = m.list_id
+         where m.workspace_id = ${workspaceId} and m.lead_id = ${leadId} order by g.name_key`)
+    ).rows,
     tags: tags.rows,
     sources: sources.rows,
     suppressions: suppressions.rows,

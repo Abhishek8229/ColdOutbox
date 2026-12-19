@@ -98,6 +98,15 @@ After an import, the worker checks each new email domain in the background: whet
 
 Any owner or operator can mark an address **Do not contact** from the lead panel. The entry stays through archiving, re-imports and later campaigns, and stores only a per-workspace hash of the address. Only an owner can withdraw a manual entry made by mistake, with a reason; a refusal recorded in an imported file cannot be withdrawn.
 
+### Working with leads
+
+- **Find.** Search, the sidebar counts, **More filters** (stage, list, priority, supplier result, outreach before import) and sorting share one filter. The address keeps it, so a filtered table can be bookmarked. **Save view** stores the filters for everyone in the workspace. **Columns** chooses what this browser shows.
+- **Edit.** Open a lead to change its details, stage, priority, tags and custom fields. If someone else saved the lead in the meantime, your change is refused and you can load their version. The email address is the lead's identity and cannot be edited.
+- **Add.** **Add a lead** creates one lead by hand, recorded as its own source.
+- **Bulk changes.** Tick leads, or tick the page and choose **Select all matching**, then choose an action and **Review change**. The server counts what would change before anything happens, and the change is applied only if that count still matches.
+- **Export.** **Export** downloads the current filter, or the bulk bar downloads the selection, as a CSV that opens safely in a spreadsheet (formula-looking values are prefixed with an apostrophe) and re-imports with no changes.
+- **Stages and lists.** Rename, reorder and remove stages, manage lists, and rename tags and sources. Stages, lists and tags never decide whether a lead may be contacted.
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.

@@ -61,6 +61,7 @@ import { sessionTools } from './session.ts';
 import { registerImportRoutes } from './import-routes.ts';
 import { registerLeadRoutes } from './lead-routes.ts';
 import { registerTeamRoutes } from './team-routes.ts';
+import { registerTrackerRoutes } from './tracker-routes.ts';
 import { registerWorkspaceRoutes } from './workspace-routes.ts';
 
 export interface AppDependencies {
@@ -425,6 +426,7 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerTeamRoutes(app, { config, db, tools, workspaceCreated });
   registerImportRoutes(app, { config, boss, tools });
   registerLeadRoutes(app, { tools, config, boss });
+  registerTrackerRoutes(app, { tools });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.
