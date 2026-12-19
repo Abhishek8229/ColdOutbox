@@ -34,11 +34,34 @@ describe('permissions', () => {
         'members.manage',
         'ownership.transfer',
         'activity.view',
+        'leads.view',
+        'leads.edit',
+        'leads.import',
+        'leads.export',
+        'leads.suppress',
+        'leads.unsuppress',
       ],
-      operator: ['workspace.view', 'members.view', 'activity.view'],
-      reviewer: ['workspace.view', 'members.view'],
+      operator: [
+        'workspace.view',
+        'members.view',
+        'activity.view',
+        'leads.view',
+        'leads.edit',
+        'leads.import',
+        'leads.export',
+        'leads.suppress',
+      ],
+      reviewer: ['workspace.view', 'members.view', 'leads.view'],
       viewer: ['workspace.view', 'members.view'],
     });
+  });
+
+  it('keeps leads away from viewers and imports, exports and edits with owners and operators', () => {
+    expect(ROLES.filter((r) => can(r, 'leads.view'))).toEqual(['owner', 'operator', 'reviewer']);
+    for (const p of ['leads.edit', 'leads.import', 'leads.export', 'leads.suppress'] as const) {
+      expect(ROLES.filter((r) => can(r, p))).toEqual(['owner', 'operator']);
+    }
+    expect(ROLES.filter((r) => can(r, 'leads.unsuppress'))).toEqual(['owner']);
   });
 
   it('gives owners every permission and only owners manage the team', () => {

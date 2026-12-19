@@ -16,8 +16,27 @@ export interface DiagnosticJobData {
   runId: string;
 }
 
+/** Runs one confirmed import (S02). The job carries IDs only; the rows are read from import_rows. */
+export const LEAD_IMPORT_QUEUE = 'lead-import';
+export const LEAD_IMPORT_RETRY_LIMIT = 2;
+
+export interface LeadImportJobData {
+  workspaceId: string;
+  importId: string;
+}
+
 /** Every queue the application uses. Created and updated by db:migrate. */
 export const QUEUE_DEFINITIONS: readonly Queue[] = [
+  {
+    name: LEAD_IMPORT_QUEUE,
+    policy: 'standard',
+    // An import is all-or-nothing, so a retry after a crash starts from a clean state.
+    retryLimit: LEAD_IMPORT_RETRY_LIMIT,
+    retryDelay: 5,
+    retryBackoff: true,
+    expireInSeconds: 900,
+    heartbeatSeconds: 30,
+  },
   {
     name: DIAGNOSTIC_QUEUE,
     policy: 'standard',

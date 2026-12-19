@@ -164,7 +164,7 @@ test.describe('keyboard', () => {
 
     const stops: string[] = [];
     await page.locator('body').focus();
-    for (let i = 0; i < 6; i += 1) {
+    for (let i = 0; i < 8; i += 1) {
       await page.keyboard.press('Tab');
       const focused = page.locator(':focus');
       stops.push((await focused.getAttribute('aria-label')) ?? (await focused.textContent())?.trim() ?? '');
@@ -172,6 +172,8 @@ test.describe('keyboard', () => {
     }
     expect(stops.slice(0, 2)).toEqual(['Skip to content', 'coldoutbox']);
     expect(stops).toContain('Home');
+    expect(stops).toContain('Leads');
+    expect(stops).toContain('Imports');
     expect(stops).toContain('Team');
   });
 });

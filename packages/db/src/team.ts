@@ -19,7 +19,8 @@ export interface ActivityEntry {
   actorName: string;
   action: string;
   reason: string;
-  subjectType: 'workspace' | 'invitation' | 'member';
+  subjectType:
+    'workspace' | 'invitation' | 'member' | 'import' | 'lead' | 'leads' | 'tag' | 'source' | 'list' | 'stage' | 'view';
   subjectId: string;
   subjectLabel: string;
   details?: Record<string, string>;

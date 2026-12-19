@@ -58,6 +58,8 @@ import {
 } from './config.ts';
 import { checkOrigin, isUnsafeMethod } from './security.ts';
 import { sessionTools } from './session.ts';
+import { registerImportRoutes } from './import-routes.ts';
+import { registerLeadRoutes } from './lead-routes.ts';
 import { registerTeamRoutes } from './team-routes.ts';
 import { registerWorkspaceRoutes } from './workspace-routes.ts';
 
@@ -421,6 +423,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerAuthRoutes(app, { config, db, identity, tools, onWorkspaceCreated: workspaceCreated });
   registerWorkspaceRoutes(app, { tools });
   registerTeamRoutes(app, { config, db, tools, workspaceCreated });
+  registerImportRoutes(app, { config, boss, tools });
+  registerLeadRoutes(app, { tools });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

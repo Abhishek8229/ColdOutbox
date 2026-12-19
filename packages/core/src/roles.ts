@@ -29,8 +29,20 @@ export const PERMISSIONS = {
   'members.manage': ['owner'],
   /** Hand ownership to another member. */
   'ownership.transfer': ['owner'],
-  /** Read the workspace activity history. */
+  /** Read the activity history. */
   'activity.view': ['owner', 'operator'],
+  /** See leads, imports, sources and checks. */
+  'leads.view': ['owner', 'operator', 'reviewer'],
+  /** Edit leads, tags, lists, stages and saved views, including bulk changes. */
+  'leads.edit': ['owner', 'operator'],
+  /** Upload, review and run imports. */
+  'leads.import': ['owner', 'operator'],
+  /** Download leads as CSV. */
+  'leads.export': ['owner', 'operator'],
+  /** Put addresses on the do-not-contact list. Any operator can stop contact. */
+  'leads.suppress': ['owner', 'operator'],
+  /** Withdraw a mistaken manual do-not-contact entry. */
+  'leads.unsuppress': ['owner'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -59,7 +71,7 @@ export const ROLE_LABELS: Record<Role, string> = {
 /** One-line descriptions shown when choosing a role. Present tense, no promises about unbuilt features. */
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   owner: 'Manages the team and ownership, and can do everything an operator can.',
-  operator: 'Runs the workspace day to day and can read the activity history.',
-  reviewer: 'Reviews and approves work. Cannot launch, spend or manage the team.',
+  operator: 'Runs the workspace day to day: leads, imports and exports, and can read the activity history.',
+  reviewer: 'Reviews and approves work and can see leads. Cannot import, export, launch, spend or manage the team.',
   viewer: 'Can see the workspace and its results only.',
 };

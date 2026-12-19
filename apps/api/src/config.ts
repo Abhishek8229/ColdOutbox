@@ -47,6 +47,12 @@ export const apiEnvShape = {
    * of Google's published keys. Refused unless APP_ENV is test.
    */
   AUTH_TEST_IDP_KEYS: z.string().trim().optional(),
+  /** Largest upload accepted for an import, in MiB. */
+  IMPORT_MAX_MB: positiveInt(25, 100),
+  /** Most data rows one import may hold. */
+  IMPORT_MAX_ROWS: positiveInt(25_000, 100_000),
+  /** A queued or running import without progress for this long can be retried. */
+  IMPORT_STALLED_MINUTES: positiveInt(15, 1_440),
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;

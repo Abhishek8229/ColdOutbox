@@ -21,14 +21,14 @@ This is the product contract for the public service and the self-hosted edition.
 
 ## 1. Who this serves
 
-- **An individual looking for work** can organize contacts, write in their own voice and see which conversations led to interest, referrals or interviews. A job-search campaign allows one follow-up at most.
+- **An individual looking for work** can organize contacts, write in their own voice and see which conversations led to interest, referrals or interviews. Each campaign offers zero, one or two follow-ups, chosen during setup (see [follow-up options](#follow-up-options)).
 - **A public user** can sign up with Google, start in a private workspace and use the manual features for free. No invitation or owner approval is required to sign up.
 - **A small team** can share a workspace while controlling who may read replies, approve drafts, spend credits or start campaigns.
 - **A self-hosting operator** can fork the public repository, use their own accounts and run the core product without the original operator’s server, secrets, credits or permission.
 
 ### First workload and boundaries
 
-Design and test for three sending domains, nine Google Workspace mailboxes and 10,000–12,000+ imported records. These are the founder’s limits and test case. Other workspaces have configurable limits. At 12,000 distinct eligible recipients, one initial message and one follow-up would mean **at most 24,000 planned messages** before exclusions. This calculation sets test size only.
+Design and test for three sending domains, nine Google Workspace mailboxes and 10,000–12,000+ imported records. These are the founder’s limits and test case. Other workspaces have configurable limits. At 12,000 distinct eligible recipients, one initial message and two follow-ups would mean **at most 36,000 planned messages** before exclusions (24,000 with one follow-up, 12,000 with none). This calculation sets test size only.
 
 The founder originally targeted the start of readiness checks around 28 December 2026, first outreach around 11 January 2027 and completion by early April 2027. Mailbox purchase was still pending. Dates never authorize a send. There is no 14-day automatic unlock. The personal Gmail account stays outside outreach, including tests, fallback senders and Reply-To. The owner may use Google identity alone to sign in.
 
@@ -46,7 +46,22 @@ The home screen offers three actions in order. Returning users see replies needi
 
 The inbox then becomes the daily work area. A reply cancels outstanding follow-ups as soon as it is observed. A human handles the conversation. A referral, interview or offer is a user-entered outcome, never inferred from a site visit.
 
-**Example.** A user imports 100 contacts. Four are repeated rows, six distinct contacts previously opted out, and another ten have no evidence supporting this campaign. With no other problems the preview shows 80 eligible people and at most 160 messages for a one-follow-up campaign. A reply before the follow-up cancels that reminder. The history tells the user why.
+**Example.** A user imports 100 contacts. Four are repeated rows, six distinct contacts previously opted out, and another ten have no evidence supporting this campaign. With no other problems the preview shows 80 eligible people and at most 160 messages for a one-follow-up campaign, or 240 with two follow-ups. A reply before a follow-up cancels every remaining reminder. The history tells the user why.
+
+### Follow-up options
+
+**Owner decision, 19 December 2026.** This replaces the earlier one-follow-up maximum for the job-search preset.
+
+| Choice | Emails per contact at most | Steps |
+|---|---:|---|
+| 0 follow-ups | 1 | Initial email only. |
+| 1 follow-up | 2 | Initial email, then Follow-up 1. |
+| 2 follow-ups | 3 | Initial email, Follow-up 1, then Follow-up 2. |
+
+- The user chooses during campaign setup. The choice belongs to the campaign revision, never to a lead, so the same lead can sit in campaigns with different choices over time without overlapping outreach (1.11).
+- Follow-up 1 and Follow-up 2 are separate steps, each with its own draft, approval, schedule and status. Follow-up 2 is never planned, approved or sent before Follow-up 1 has been sent and observed in the original conversation. If Follow-up 1 is cancelled, held or uncertain, Follow-up 2 cannot proceed.
+- A reply, bounce, opt-out, stop, out-of-office hold or uncertain send cancels or holds every remaining step for that contact. Changing the choice on an approved campaign changes the plan and returns it for approval.
+- Lead records keep imported outreach history for the initial email, Follow-up 1 and Follow-up 2 separately as historical evidence. History never schedules a step.
 
 ### Screens and interaction
 
@@ -154,7 +169,7 @@ Every row is a planned requirement. The last column names the first stage that m
 | 1.38 | Campaign builder | Save separate audiences and sequences without scheduling a draft. | S05 |
 | 1.39 | Sender assignment | Show and enforce the chosen mailbox set. Never use the login account implicitly. | S05 |
 | 1.40 | Scheduling | Show a time-zone-aware preview including quiet days, time changes and the next eligible time. | S05 |
-| 1.41 | Follow-ups | The personal preset supports zero or one reminder. A reply, failure or stop cancels remaining automation. | S06 |
+| 1.41 | Follow-ups | Each campaign offers zero, one or two follow-ups. Follow-up 2 never precedes Follow-up 1. A reply, failure or stop cancels remaining automation. | S06 |
 | 1.42 | Same-thread follow-up | Use the original sender and thread. If the thread cannot be established, hold for review. | S06 |
 | 1.43 | AI email writer | Use permitted facts to produce an editable draft. The manual path works with AI disabled. | S07 |
 | 1.44 | Writing samples | Add, inspect and remove examples supplied by the user. No automatic inbox training. | S07 |

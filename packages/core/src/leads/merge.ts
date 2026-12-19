@@ -1,0 +1,158 @@
+import { LEAD_TEXT_FIELDS, TARGETS, type LeadTextField, type Priority } from './fields.ts';
+import { mergePriorOutreach, type PriorOutreach } from './history.ts';
+import type { LeadCandidate } from './rows.ts';
+import { sameFact, truncate } from './text.ts';
+
+/**
+ * How an incoming row combines with a lead that already has the same address.
+ *
+ * - A blank incoming cell never erases anything.
+ * - An empty field is filled.
+ * - When both have a value and they differ, that is a conflict. The default
+ *   keeps the existing value; a person can choose, per field, to use the
+ *   file's value instead. Either way the conflict is reported.
+ * - Notes are never replaced: a different note is appended.
+ * - Tags, sources and custom fields only grow. History keeps the strongest
+ *   state, so a refusal or an earlier send is never lost.
+ */
+
+export type MergeField = LeadTextField | 'priority' | 'custom';
+export type FieldPolicy = 'keep' | 'replace';
+export type ConflictPolicy = Partial<Record<MergeField, FieldPolicy>>;
+
+export interface LeadRecord {
+  values: Record<LeadTextField, string | null>;
+  priority: Priority;
+  custom: Record<string, string>;
+  prior: PriorOutreach;
+}
+
+export interface Conflict {
+  field: string;
+  existing: string;
+  incoming: string;
+  /** What happened under the chosen policy. */
+  resolution: FieldPolicy;
+}
+
+export interface MergePlan {
+  values: Partial<Record<LeadTextField, string>>;
+  priority: Priority | null;
+  custom: Record<string, string> | null;
+  prior: PriorOutreach | null;
+  filled: string[];
+  replaced: string[];
+  conflicts: Conflict[];
+  notesAppended: boolean;
+  changed: boolean;
+}
+
+const NOTES_MAX = TARGETS.notes.max;
+
+export function planMerge(existing: LeadRecord, incoming: LeadCandidate, policy: ConflictPolicy = {}): MergePlan {
+  const plan: MergePlan = {
+    values: {},
+    priority: null,
+    custom: null,
+    prior: null,
+    filled: [],
+    replaced: [],
+    conflicts: [],
+    notesAppended: false,
+    changed: false,
+  };
+
+  for (const field of LEAD_TEXT_FIELDS) {
+    const next = incoming.values[field];
+    if (next === undefined) continue;
+    const current = existing.values[field];
+    if (current === null || current === '') {
+      plan.values[field] = next;
+      plan.filled.push(field);
+      continue;
+    }
+    if (sameFact(current, next)) continue;
+    if (field === 'notes') {
+      if (current.includes(next)) continue;
+      plan.values.notes = truncate(`${current}\n\n${next}`, NOTES_MAX).value;
+      plan.notesAppended = true;
+      continue;
+    }
+    const resolution = policy[field] ?? 'keep';
+    plan.conflicts.push({ field, existing: current, incoming: next, resolution });
+    if (resolution === 'replace') {
+      plan.values[field] = next;
+      plan.replaced.push(field);
+    }
+  }
+
+  if (incoming.priority !== null && incoming.priority !== existing.priority) {
+    if (existing.priority === 0) {
+      plan.priority = incoming.priority;
+      plan.filled.push('priority');
+    } else {
+      const resolution = policy.priority ?? 'keep';
+      plan.conflicts.push({
+        field: 'priority',
+        existing: String(existing.priority),
+        incoming: String(incoming.priority),
+        resolution,
+      });
+      if (resolution === 'replace') {
+        plan.priority = incoming.priority;
+        plan.replaced.push('priority');
+      }
+    }
+  }
+
+  const custom = { ...existing.custom };
+  let customChanged = false;
+  for (const [label, value] of Object.entries(incoming.custom)) {
+    const current = custom[label];
+    if (current === undefined || current === '') {
+      custom[label] = value;
+      customChanged = true;
+      plan.filled.push(`custom:${label}`);
+    } else if (!sameFact(current, value)) {
+      const resolution = policy.custom ?? 'keep';
+      plan.conflicts.push({ field: `custom:${label}`, existing: current, incoming: value, resolution });
+      if (resolution === 'replace') {
+        custom[label] = value;
+        customChanged = true;
+        plan.replaced.push(`custom:${label}`);
+      }
+    }
+  }
+  if (customChanged) plan.custom = custom;
+
+  const prior = mergePriorOutreach(existing.prior, incoming.prior);
+  if (JSON.stringify(prior) !== JSON.stringify(existing.prior)) plan.prior = prior;
+
+  plan.changed =
+    Object.keys(plan.values).length > 0 || plan.priority !== null || plan.custom !== null || plan.prior !== null;
+  return plan;
+}
+
+/** The field values a brand-new lead starts with. */
+export function emptyLeadValues(): Record<LeadTextField, string | null> {
+  return Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, null])) as Record<LeadTextField, string | null>;
+}
+
+/** Apply a merge plan to a record (used for repeats inside one file, before anything is written). */
+export function applyMerge(record: LeadRecord, plan: MergePlan): LeadRecord {
+  return {
+    values: { ...record.values, ...plan.values },
+    priority: plan.priority ?? record.priority,
+    custom: plan.custom ?? record.custom,
+    prior: plan.prior ?? record.prior,
+  };
+}
+
+export function recordFromCandidate(candidate: LeadCandidate): LeadRecord {
+  return {
+    values: { ...emptyLeadValues(), ...candidate.values },
+    priority: candidate.priority ?? 0,
+    custom: { ...candidate.custom },
+    prior: candidate.prior,
+  };
+}

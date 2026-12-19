@@ -4,6 +4,9 @@ import { AppShell } from './components/AppShell.tsx';
 import { ErrorNotice, Splash, useDocumentTitle } from './components/common.tsx';
 import { ActivityPage } from './pages/ActivityPage.tsx';
 import { DevStatusPage } from './pages/DevStatusPage.tsx';
+import { ImportPage, NewImportPage } from './pages/ImportPage.tsx';
+import { ImportsPage } from './pages/ImportsPage.tsx';
+import { LeadsRoute } from './pages/LeadsRoute.tsx';
 import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
 import { SignInPage } from './pages/SignInPage.tsx';
@@ -89,6 +92,10 @@ export const router = createBrowserRouter([
         ),
         children: [
           { index: true, element: <WorkspaceHomePage /> },
+          { path: 'leads', element: <LeadsRoute /> },
+          { path: 'imports', element: <ImportsPage /> },
+          { path: 'imports/new', element: <NewImportPage /> },
+          { path: 'imports/:importId', element: <ImportPage /> },
           { path: 'team', element: <TeamPage /> },
           { path: 'activity', element: <ActivityPage /> },
         ],

@@ -15,6 +15,7 @@ import {
   WORKSPACE_NAME_MESSAGES,
   activityReason,
   checkWorkspaceName,
+  type ActivitySubject,
   permissionsFor,
   type Role,
 } from '@coldoutbox/core';
@@ -177,7 +178,7 @@ export function registerWorkspaceRoutes(app: ApiApp, deps: WorkspaceRouteDeps): 
             // An action from a newer release falls back to its stable code.
             actionLabel: (ACTIVITY_LABELS as Record<string, string | undefined>)[row.action] ?? row.action,
             reason: row.reason,
-            subjectType: row.subjectType as 'workspace' | 'invitation' | 'member',
+            subjectType: row.subjectType as ActivitySubject,
             subjectLabel: row.subjectLabel,
             subjectId: row.subjectId,
             correlationId: row.correlationId,

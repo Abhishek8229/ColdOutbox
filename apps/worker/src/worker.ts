@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   DIAGNOSTIC_QUEUE,
+  LEAD_IMPORT_QUEUE,
   createBoss,
   createDatabase,
   createPool,
@@ -14,6 +15,7 @@ import type { Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
+import { createLeadImportHandler } from './jobs/lead-import.ts';
 
 export interface RunningWorker {
   instanceId: string;
@@ -107,7 +109,16 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
       },
       createDiagnosticRunHandler(log),
     );
-    log.info({ queue: DIAGNOSTIC_QUEUE, concurrency: config.WORKER_CONCURRENCY }, 'worker started');
+    // One import at a time per worker process: each holds one connection for its whole transaction.
+    await boss.work(
+      LEAD_IMPORT_QUEUE,
+      { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+      createLeadImportHandler(db, log),
+    );
+    log.info(
+      { queues: [DIAGNOSTIC_QUEUE, LEAD_IMPORT_QUEUE], concurrency: config.WORKER_CONCURRENCY },
+      'worker started',
+    );
 
     const started = boss;
     let stopping: Promise<void> | undefined;

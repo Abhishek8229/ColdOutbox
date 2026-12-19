@@ -13,3 +13,7 @@ export * from './workspaces.ts';
 export { PgBoss } from 'pg-boss';
 export type { Db as QueueDb, Job, WorkOptions } from 'pg-boss';
 export * from './team.ts';
+export * from './imports.ts';
+export * from './leads.ts';
+export * from './lead-queries.ts';
+export * from './lead-details.ts';

@@ -21,6 +21,7 @@
     "migrations:generate": "drizzle-kit generate"
   },
   "dependencies": {
+    "@coldoutbox/core": "workspace:*",
     "@coldoutbox/runtime": "workspace:*",
     "drizzle-orm": "0.45.4",
     "pg": "8.23.1",

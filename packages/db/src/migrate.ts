@@ -146,6 +146,18 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     // The activity history is append-only (1.57). Row security already has no
     // update or delete policy; the privileges are withdrawn too.
     `do $$ begin if to_regclass('${APP_SCHEMA}.activity_events') is not null then revoke update, delete, truncate on ${app}.activity_events from ${role}; end if; end $$`,
+    // S02: evidence of where a lead came from is append-only, and do-not-contact
+    // entries are withdrawn, never deleted.
+    `do $$ begin if to_regclass('${APP_SCHEMA}.lead_source_rows') is not null then revoke update, delete, truncate on ${app}.lead_source_rows from ${role}; end if; end $$`,
+    `do $$ begin if to_regclass('${APP_SCHEMA}.suppressions') is not null then revoke delete, truncate on ${app}.suppressions from ${role}; end if; end $$`,
+    // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
+    // so the first searches do not run on empty statistics. MAINTAIN allows exactly that kind of upkeep.
+    ...['leads', 'lead_source_rows', 'lead_tags', 'tags', 'sources', 'import_rows'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then grant maintain on ${app}.${quoteIdent(t)} to ${role}; end if; end $$`,
+    ),
+    // No table in the application schema may be emptied wholesale by the runtime role.
+    `revoke truncate on all tables in schema ${app} from ${role}`,
   ];
 }
 

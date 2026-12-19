@@ -131,7 +131,7 @@ No non-restricted scope reads messages. `gmail.metadata` reduces data held but n
 - The Scaled Tier needs a billing account. From 2027-04-01 Gmail REST requests above a daily allowance per billing account (70,000,000 Light, 10,000,000 Medium, 1,000,000 Premium) cost $0.10, $0.20 or $0.50 per 1,000 requests (G23).
 - From 2027-02-01 "external AI agents or similar access tools" must use Workspace MCP servers or `gwscli`, and direct REST use by them is limited to Standard Tier quotas (G22). Whether ColdOutbox's optional AI features count is unresolved. The Workspace AI Tools Addendum could not be read (see [Sources](#sources)).
 
-**Inference:** at the planned test size (about 24,000 messages over months across nine mailboxes), the Standard Tier is enough and the Gmail API should cost nothing. Pub/Sub, if used, has its own pricing, not reviewed here (G27).
+**Inference:** at the planned test size (about 24,000 messages over months across nine mailboxes, or up to 36,000 if every campaign uses two follow-ups), the Standard Tier is enough and the Gmail API should cost nothing. Pub/Sub, if used, has its own pricing, not reviewed here (G27).
 
 ### Workspace administrator controls
 
