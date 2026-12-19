@@ -42,6 +42,7 @@ function xmlFiles(dir: string): string[] {
 
 const summaries: ReportSummary[] = requiredReports.map((name) => {
   const files = xmlFiles(join(reportsDir, name));
+  for (const file of files) console.log(`found report file ${file}`);
   const totals = files.map((file) => summariseJUnit(readFileSync(file, 'utf8')));
   return {
     name,
