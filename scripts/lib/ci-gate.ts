@@ -30,6 +30,11 @@ export function evaluateJobs(requiredJobs: readonly string[], needs: Record<stri
     if (result === undefined) problems.push(`Required job "${job}" is missing from the gate's dependencies.`);
     else if (result !== 'success') problems.push(`Required job "${job}" finished with "${result}", not "success".`);
   }
+  // Every dependency must also be required, so a job added to `needs` alone cannot go unchecked.
+  for (const job of Object.keys(needs)) {
+    if (!requiredJobs.includes(job))
+      problems.push(`Job "${job}" is a gate dependency but is not listed in REQUIRED_JOBS.`);
+  }
   return problems;
 }
 
@@ -49,10 +54,13 @@ export function summariseJUnit(xml: string): Omit<ReportSummary, 'name' | 'files
 
   const testcaseCount = (xml.match(/<testcase\b/g) ?? []).length;
   const skippedElements = (xml.match(/<skipped\b/g) ?? []).length;
+  const failureElements = (xml.match(/<failure\b/g) ?? []).length;
+  const errorElements = (xml.match(/<error\b/g) ?? []).length;
+  // Trust whichever is larger: the summary attributes or the elements themselves.
   return {
     tests: Math.max(sum('tests'), testcaseCount),
-    failures: sum('failures'),
-    errors: sum('errors'),
+    failures: Math.max(sum('failures'), failureElements),
+    errors: Math.max(sum('errors'), errorElements),
     skipped: Math.max(sum('skipped'), skippedElements),
   };
 }

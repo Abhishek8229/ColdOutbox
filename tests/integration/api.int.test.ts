@@ -12,6 +12,7 @@ import {
   createBoss,
   createDatabase,
   createPool,
+  readMigrationJournal,
   recordHeartbeat,
   type Database,
   type PgBoss,
@@ -140,7 +141,11 @@ describe('development status', () => {
       environment: 'test',
       api: { status: 'ok', nodeVersion: process.versions.node },
       database: { status: 'ok' },
-      migrations: { status: 'current', applied: 1, expected: 1 },
+      migrations: {
+        status: 'current',
+        applied: readMigrationJournal().length,
+        expected: readMigrationJournal().length,
+      },
       worker: { status: 'never-seen', lastSeenAt: null },
       queue: { name: 'diagnostic-run', status: 'ok' },
     });
@@ -271,6 +276,46 @@ describe('errors and headers', () => {
   });
 });
 
+describe('diagnostics exposure', () => {
+  it('rejects diagnostics requests whose Host is not loopback (DNS rebinding)', async () => {
+    const res = await h.app.inject({
+      method: 'GET',
+      url: '/api/v1/system/status',
+      headers: { host: 'rebind.example.com:4310' },
+    });
+    expect(res.statusCode).toBe(403);
+    expect(errorBody.parse(res.json()).error.code).toBe('forbidden_host');
+    const post = await h.app.inject({
+      method: 'POST',
+      url: '/api/v1/diagnostics/runs',
+      headers: { host: 'rebind.example.com' },
+      payload: { requestKey: requestKey() },
+    });
+    expect(post.statusCode).toBe(403);
+    // Health checks are not affected.
+    expect(
+      (await h.app.inject({ method: 'GET', url: '/api/v1/health/live', headers: { host: 'rebind.example.com' } }))
+        .statusCode,
+    ).toBe(200);
+  });
+
+  it('does not register diagnostics when the API listens beyond loopback', async () => {
+    const config = loadApiConfig({
+      APP_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_URL: database.url,
+      API_HOST: '0.0.0.0',
+    });
+    const app = await buildApp({ config, logger: silentLogger, pool: h.pool, db: h.db, boss: h.boss, webDist: null });
+    try {
+      expect((await app.inject({ method: 'GET', url: '/api/v1/system/status' })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'GET', url: '/api/v1/health/live' })).statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+});
+
 describe('production mode', () => {
   it('serves health checks but no development diagnostics', async () => {
     const strongUrl = new URL(database.url);
@@ -299,6 +344,8 @@ describe('web app serving', () => {
   it('serves index.html for app routes and keeps API 404s as JSON', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'coldoutbox-web-'));
     writeFileSync(join(dir, 'index.html'), '<!doctype html><title>ColdOutbox test shell</title>');
+    // Static routes are registered for files present at start-up, so create every file first.
+    writeFileSync(join(dir, 'file.txt'), 'abc');
     const local = await harness(database.url, { webDist: dir });
     try {
       const home = await local.app.inject({ method: 'GET', url: '/', headers: { accept: 'text/html' } });
@@ -320,6 +367,11 @@ describe('web app serving', () => {
 
       const asset = await local.app.inject({ method: 'GET', url: '/missing.js' });
       expect(asset.statusCode).toBe(404);
+
+      // Regression: a range error from static serving has no error code and used to crash the handler.
+      const range = await local.app.inject({ method: 'GET', url: '/file.txt', headers: { range: 'bytes=999999999-' } });
+      expect(range.statusCode).toBe(416);
+      expect(errorBody.parse(range.json()).error).toMatchObject({ code: 'request_error' });
     } finally {
       await local.close();
       rmSync(dir, { recursive: true, force: true });

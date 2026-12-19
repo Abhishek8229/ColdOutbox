@@ -1,6 +1,6 @@
 import { ConfigError, bindProcessSignals, createLogger, createShutdown } from '@coldoutbox/runtime';
 import { loadWorkerConfig } from './config.ts';
-import { startWorker } from './worker.ts';
+import { jobStopBudgetMs, startWorker } from './worker.ts';
 
 let config;
 try {
@@ -14,11 +14,17 @@ const logger = createLogger({ service: 'worker', level: config.LOG_LEVEL, versio
 const shutdown = createShutdown({ logger, timeoutMs: config.SHUTDOWN_TIMEOUT_MS });
 bindProcessSignals(shutdown, logger);
 
+const starting = startWorker(config, logger);
+const jobTimeout = jobStopBudgetMs(config.SHUTDOWN_TIMEOUT_MS);
+// Registered before start-up finishes, so a stop request during start-up still
+// waits for the worker and stops it instead of leaving claimed jobs behind.
+shutdown.register('worker', async () => {
+  const worker = await starting.catch(() => null);
+  await worker?.stop(jobTimeout);
+});
+
 try {
-  const worker = await startWorker(config, logger);
-  // Leave five seconds of the overall budget for recording the stop and closing connections.
-  const jobTimeout = Math.max(1_000, config.SHUTDOWN_TIMEOUT_MS - 5_000);
-  shutdown.register('worker', () => worker.stop(jobTimeout));
+  const worker = await starting;
   process.send?.({ type: 'coldoutbox:ready', service: 'worker', instanceId: worker.instanceId });
 } catch (err) {
   logger.fatal({ err }, 'worker failed to start');

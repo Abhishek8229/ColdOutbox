@@ -33,7 +33,7 @@ It must pass with real test counts. Do not weaken, skip or remove tests to make 
 
 ## Pull requests
 
-- Target `main` from a short-lived branch.
+- Target `main` from a short-lived branch. CI runs on pull requests to `main` and on `main` itself, so open the pull request (a draft is fine) to get checks for your branch.
 - Describe what changed, why, which requirement IDs or stage it affects and how you tested it.
 - CI must pass every job: docs, quality, unit, integration, browser, build-smoke and the final gate. The gate fails if any job fails, is skipped or produces an empty test report.
 - A maintainer reviews every change before merge.

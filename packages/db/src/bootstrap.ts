@@ -36,6 +36,11 @@ export async function ensureRoles(adminUrl: string, owner: RoleSpec, runtime: Ro
   const client = new pg.Client({ connectionString: adminUrl, application_name: 'coldoutbox-bootstrap' });
   await client.connect();
   try {
+    // Role statements carry passwords. Keep them out of the server log, even if a
+    // statement fails or is slow. Settings apply to this admin session only.
+    await client.query(`set log_statement = 'none'`);
+    await client.query(`set log_min_duration_statement = -1`);
+    await client.query(`set log_min_error_statement = panic`);
     await ensureRole(client, owner, 'login nosuperuser nocreatedb nocreaterole noreplication nobypassrls');
     await ensureRole(client, runtime, 'login nosuperuser nocreatedb nocreaterole noreplication nobypassrls noinherit');
   } finally {
@@ -63,7 +68,8 @@ export async function ensureDatabase(options: BootstrapOptions): Promise<{ creat
       created = true;
     }
     await client.query(`revoke all on database ${quoteIdent(database)} from public`);
-    await client.query(`grant connect, temporary on database ${quoteIdent(database)} to ${quoteIdent(runtime)}`);
+    await client.query(`grant connect on database ${quoteIdent(database)} to ${quoteIdent(runtime)}`);
+    await client.query(`revoke temporary on database ${quoteIdent(database)} from ${quoteIdent(runtime)}`);
   } finally {
     await client.end();
   }

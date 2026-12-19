@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, sql } from 'drizzle-orm';
+import { desc, eq, isNull, lt, sql } from 'drizzle-orm';
 import type { Database } from './client.ts';
 import { serviceHeartbeats, type Service } from './schema.ts';
 
@@ -15,10 +15,15 @@ export interface HeartbeatIdentity {
 }
 
 export async function recordHeartbeat(db: Database, identity: HeartbeatIdentity): Promise<void> {
+  // Instance IDs are per process, so a row that recorded a clean stop is never revived.
   await db
     .insert(serviceHeartbeats)
     .values({ ...identity, startedAt: sql`now()`, lastSeenAt: sql`now()` })
-    .onConflictDoUpdate({ target: serviceHeartbeats.instanceId, set: { lastSeenAt: sql`now()`, stoppedAt: null } });
+    .onConflictDoUpdate({
+      target: serviceHeartbeats.instanceId,
+      set: { lastSeenAt: sql`now()` },
+      setWhere: isNull(serviceHeartbeats.stoppedAt),
+    });
 }
 
 export async function markStopped(db: Database, instanceId: string): Promise<void> {
@@ -47,7 +52,16 @@ export interface HeartbeatSnapshot {
   ageSeconds: number;
 }
 
-export async function latestHeartbeat(db: Database, service: Service): Promise<HeartbeatSnapshot | null> {
+/**
+ * The heartbeat that best describes the service now. A live instance (no stop
+ * recorded and a recent heartbeat) wins over a newer row from an instance that
+ * just stopped, for example during a restart.
+ */
+export async function latestHeartbeat(
+  db: Database,
+  service: Service,
+  staleAfterSeconds = 30,
+): Promise<HeartbeatSnapshot | null> {
   const rows = await db
     .select({
       instanceId: serviceHeartbeats.instanceId,
@@ -58,8 +72,13 @@ export async function latestHeartbeat(db: Database, service: Service): Promise<H
       ageSeconds: sql<string>`extract(epoch from (now() - ${serviceHeartbeats.lastSeenAt}))`,
     })
     .from(serviceHeartbeats)
-    .where(and(eq(serviceHeartbeats.service, service)))
-    .orderBy(desc(serviceHeartbeats.lastSeenAt))
+    .where(eq(serviceHeartbeats.service, service))
+    .orderBy(
+      desc(
+        sql`(${serviceHeartbeats.stoppedAt} is null and ${serviceHeartbeats.lastSeenAt} > now() - make_interval(secs => ${staleAfterSeconds}))`,
+      ),
+      desc(serviceHeartbeats.lastSeenAt),
+    )
     .limit(1);
   const row = rows[0];
   return row ? { ...row, ageSeconds: Math.max(0, Number(row.ageSeconds)) } : null;

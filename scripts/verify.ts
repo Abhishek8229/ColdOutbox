@@ -5,10 +5,10 @@
  * Needs a local database (pnpm setup:local) for the integration, smoke and
  * browser suites, and Chromium for Playwright (pnpm exec playwright install chromium).
  */
-import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { summariseJUnit } from './lib/ci-gate.ts';
+import { runPnpm } from './lib/pnpm.ts';
 
 const root = resolve(import.meta.dirname, '..');
 if (existsSync(resolve(root, '.env'))) process.loadEnvFile(resolve(root, '.env'));
@@ -29,6 +29,8 @@ const steps: Step[] = [
   { label: 'lint', script: ['lint'] },
   { label: 'typecheck', script: ['typecheck'] },
   { label: 'docs', script: ['docs:check'] },
+  { label: 'migrations match schema', script: ['db:check'] },
+  { label: 'production dependency audit', script: ['audit', '--prod'] },
   { label: 'unit tests', script: ['test'], report: 'unit' },
   { label: 'migrations', script: ['db:migrate'] },
   { label: 'integration tests', script: ['test:integration'], report: 'integration' },
@@ -45,8 +47,7 @@ for (const step of steps) {
   const stepStart = Date.now();
   console.log(`\n=== ${step.label} ===`);
   const env = step.report ? { ...process.env, JUNIT_OUTPUT: `reports/${step.report}/junit.xml` } : process.env;
-  // Fixed arguments only; the shell is needed to run pnpm's .cmd shim on Windows.
-  const run = spawnSync('pnpm', step.script, { cwd: root, env, stdio: 'inherit', shell: process.platform === 'win32' });
+  const run = runPnpm(step.script, { cwd: root, env, stdio: 'inherit' });
   const seconds = ((Date.now() - stepStart) / 1000).toFixed(1);
   let detail = '';
   if (step.report) {

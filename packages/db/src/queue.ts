@@ -70,20 +70,25 @@ export function createBoss(options: BossOptions): PgBoss {
   return boss;
 }
 
-/** Create missing queues and bring existing ones in line with QUEUE_DEFINITIONS. */
+/**
+ * Create missing queues and bring existing ones in line with QUEUE_DEFINITIONS.
+ * Policy and partitioning cannot change in place, so a mismatch stops the
+ * migration instead of being ignored.
+ */
 export async function ensureQueues(boss: PgBoss): Promise<void> {
   for (const definition of QUEUE_DEFINITIONS) {
-    const {
-      name,
-      policy: _policy,
-      partition: _partition,
-      heartbeatSeconds: _heartbeat,
-      deadLetter,
-      ...rest
-    } = definition;
+    const { name, policy, partition, ...rest } = definition;
     const existing = await boss.getQueue(name);
-    if (existing === null) await boss.createQueue(name, definition);
-    else await boss.updateQueue(name, { ...rest, ...(deadLetter ? { deadLetter } : {}) });
+    if (existing === null) {
+      await boss.createQueue(name, definition);
+      continue;
+    }
+    if ((policy ?? 'standard') !== existing.policy || Boolean(partition) !== Boolean(existing.partition)) {
+      throw new Error(
+        `Queue ${name} exists with policy ${String(existing.policy)} and partition ${String(Boolean(existing.partition))}, which this release cannot change in place.`,
+      );
+    }
+    await boss.updateQueue(name, rest);
   }
 }
 

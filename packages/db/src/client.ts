@@ -47,14 +47,19 @@ export async function checkDatabase(pool: pg.Pool, timeoutMs = 2_000): Promise<D
   let client: pg.PoolClient | undefined;
   try {
     client = await pool.connect();
+    // Session setting on a pooled connection: reset before the client goes back to the pool.
     await client.query(`set statement_timeout = ${String(Math.trunc(timeoutMs))}`);
     const result = await client.query<{ version: string }>(`select current_setting('server_version') as version`);
+    await client.query('reset statement_timeout');
     return {
       reachable: true,
       latencyMs: Math.round(performance.now() - started),
       serverVersion: result.rows[0]?.version ?? null,
     };
   } catch {
+    // Discard the connection: its session state is unknown after a failure.
+    client?.release(true);
+    client = undefined;
     return { reachable: false, latencyMs: null, serverVersion: null };
   } finally {
     client?.release();

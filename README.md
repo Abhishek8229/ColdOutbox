@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development. Not usable for email yet.** Stage S00, the engineering foundation, is built: a reproducible workspace, an isolated local database, migrations, a background job queue and worker, an API, a development status page and automated tests with CI. No product feature exists yet. There is no sign-in, mailbox connection, contact import, campaign or sending.
+**Early development. Not usable for email yet.** Stage S00, the engineering foundation, is in final review: a reproducible workspace, an isolated local database, migrations, a background job queue and worker, an API, a development status page and automated tests with CI. No product feature exists yet. There is no sign-in, mailbox connection, contact import, campaign or sending.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -37,7 +37,7 @@ These are planned, not available. See the PRD for the full register of 72 confir
 
 ### Prerequisites
 
-- Windows 11, macOS or Linux.
+- Windows 11 or Linux. Both are tested (Windows locally, Linux in CI). macOS should work but is untested.
 - [Node.js 24 LTS](https://nodejs.org/), version 24.12 or later 24.x.
 - pnpm through Corepack or any pnpm 10+. The repository pins pnpm 12.30.1 in `package.json`, and pnpm switches to it automatically.
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) with Linux containers (Docker Compose v2).
@@ -63,19 +63,29 @@ Stop `pnpm dev` with Ctrl+C. Stop the database with `pnpm db:down`. `pnpm db:res
 
 If a port is taken, change `COLDOUTBOX_DB_PORT`, `API_PORT` or `WEB_DEV_PORT` in `.env`. When you change the database port, update the port in the three `DATABASE_*_URL` values too.
 
+### When a migration fails
+
+`pnpm db:migrate` applies all pending migrations in one transaction, so a failed run leaves the schema as it was. Every later step (job queue schema, queues, grants) is safe to repeat. Fix the cause and run it again.
+
+If it reports that an applied migration does not match its file, someone edited a migration after it was applied, or the database is newer than the code. Never edit an applied migration. Restore the original file, or for a local database run `pnpm db:reset` (this deletes local data), and make further changes as a new migration.
+
+The development status page and synthetic jobs are only available when `APP_ENV` is `development` or `test` and the API listens on a loopback address. They also refuse requests whose `Host` is not a loopback name. The worker's heartbeat interval (`WORKER_HEARTBEAT_SECONDS`, default 10) must stay well below the API's stale threshold (`WORKER_STALE_AFTER_SECONDS`, default 30).
+
 ## Testing
 
-| Command                          | What it runs                                                                                            |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `pnpm format:check`, `pnpm lint` | Prettier and ESLint with type-aware rules.                                                              |
-| `pnpm typecheck`                 | Strict TypeScript across every package.                                                                 |
-| `pnpm docs:check`                | Markdown structure, relative links and anchors, and the PRD scope register.                             |
-| `pnpm test`                      | Unit tests.                                                                                             |
-| `pnpm test:integration`          | Database, migration, queue, worker, shutdown, crash-recovery and API tests on real PostgreSQL.          |
-| `pnpm build`                     | Production build of every package and the web app.                                                      |
-| `pnpm test:smoke`                | Starts the built API and worker, checks readiness, heartbeat, a synthetic job and clean shutdown.       |
-| `pnpm test:e2e`                  | Browser tests with Playwright on desktop and phone sizes, including accessibility checks with axe-core. |
-| `pnpm verify`                    | All of the above in order, with test counts.                                                            |
+| Command                          | What it runs                                                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format:check`, `pnpm lint` | Prettier and ESLint with type-aware rules.                                                                                |
+| `pnpm typecheck`                 | Strict TypeScript across every package.                                                                                   |
+| `pnpm docs:check`                | Markdown structure, relative links and anchors, and the PRD scope register.                                               |
+| `pnpm db:check`                  | The committed SQL migrations match the Drizzle schema. Needs no database.                                                 |
+| `pnpm audit --prod`              | Known advisories in production dependencies. Needs the npm registry, so a new advisory can fail it without a code change. |
+| `pnpm test`                      | Unit tests.                                                                                                               |
+| `pnpm test:integration`          | Database, migration, queue, worker, shutdown, crash-recovery and API tests on real PostgreSQL.                            |
+| `pnpm build`                     | Production build of every package and the web app.                                                                        |
+| `pnpm test:smoke`                | Starts the built API and worker, checks readiness, heartbeat, a synthetic job and clean shutdown.                         |
+| `pnpm test:e2e`                  | Browser tests with Playwright on desktop and phone sizes, including accessibility checks with axe-core.                   |
+| `pnpm verify`                    | All of the above in order, with test counts.                                                                              |
 
 Integration, smoke and browser tests need `pnpm setup:local` first. They create their own temporary databases and roles and remove them afterwards. Browser tests need Chromium once: `pnpm exec playwright install chromium`. Smoke and browser tests run the production build, so run `pnpm build` before them.
 
@@ -104,7 +114,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 ## Current limitations
 
 - Only the engineering foundation exists. Every product feature is still planned.
-- The status page and synthetic jobs exist only in development and test environments. Production mode serves health checks only.
+- The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.
 

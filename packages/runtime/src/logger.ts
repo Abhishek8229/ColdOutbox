@@ -1,6 +1,6 @@
 import { pino, stdSerializers, type DestinationStream, type Logger } from 'pino';
 import type { LogLevel } from './config.ts';
-import { REDACT_PATHS, REDACTED, scrubSecrets } from './redact.ts';
+import { REDACT_PATHS, REDACTED, scrubDeep } from './redact.ts';
 
 export type { Logger } from 'pino';
 
@@ -12,12 +12,13 @@ export interface LoggerOptions {
   destination?: DestinationStream;
 }
 
+/**
+ * Serialised errors keep every enumerable field (pg adds detail, hint, where and
+ * more, and causes nest), so every string in them is scrubbed, not only the message.
+ */
 function serializeError(err: unknown): Record<string, unknown> {
   const base = err instanceof Error ? stdSerializers.err(err) : { message: String(err) };
-  const safe: Record<string, unknown> = { ...base };
-  if (typeof safe.message === 'string') safe.message = scrubSecrets(safe.message);
-  if (typeof safe.stack === 'string') safe.stack = scrubSecrets(safe.stack);
-  return safe;
+  return scrubDeep({ ...base }) as Record<string, unknown>;
 }
 
 /** Structured JSON logger with secret redaction. One line per event. */

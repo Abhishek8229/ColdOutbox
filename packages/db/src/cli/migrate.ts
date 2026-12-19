@@ -48,6 +48,11 @@ try {
   });
   logger.info(report, 'migration finished');
 } catch (err) {
-  logger.fatal({ err }, err instanceof MigrationIntegrityError ? 'migration history check failed' : 'migration failed');
+  logger.fatal(
+    { err },
+    err instanceof MigrationIntegrityError
+      ? 'migration history check failed; applied migrations must never be edited (see README, "When a migration fails")'
+      : 'migration failed; fix the cause and run db:migrate again, every step is safe to repeat',
+  );
   process.exitCode = 1;
 }

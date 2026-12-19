@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type pg from 'pg';
+import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createTestDatabase, silentLogger, type TestDatabase } from '../support/db-harness.ts';
 import {
@@ -105,6 +105,10 @@ describe.each<[string, StopMethod]>([
     const view = await getDiagnosticRun(db, id);
     expect(view?.job?.state).toBe('completed');
     expect(view?.run.effectCount).toBe(1);
+    // The stop arrived while the job was still running, and the worker waited for it.
+    const log = worker.output();
+    expect(log.indexOf('worker stopping')).toBeGreaterThan(-1);
+    expect(log.indexOf('worker stopping')).toBeLessThan(log.indexOf('diagnostic run processed'));
     const heartbeat = await latestHeartbeat(db, 'worker');
     expect(heartbeat?.instanceId).toBe(ready.instanceId);
     expect(heartbeat?.stoppedAt).toBeInstanceOf(Date);
@@ -142,7 +146,7 @@ describe('crash recovery', () => {
 
     crash(doomed);
     await doomed.exited;
-    // The killed worker's transaction rolled back, so nothing was applied.
+    // Nothing was applied, and the job still looks claimed by the dead worker.
     expect((await getDiagnosticRun(db, id))?.run).toMatchObject({ status: 'queued', effectCount: 0 });
     expect(await stateOf(id)).toBe('active');
 
@@ -153,5 +157,52 @@ describe('crash recovery', () => {
     const job = await findJob(boss, DIAGNOSTIC_QUEUE, id);
     expect(job?.retryCount).toBeGreaterThanOrEqual(1);
     expect((await getDiagnosticRun(db, id))?.run.effectCount).toBe(1);
+  });
+});
+
+describe('database connection loss', () => {
+  it('keeps running, retries the interrupted job once and resumes heartbeats', async () => {
+    const worker = startWorkerProcess();
+    const ready = await waitForReady(worker);
+    const id = await request(3_000);
+    await waitFor(async () => (await stateOf(id)) === 'active', 15_000, 'job to become active');
+    const before = await latestHeartbeat(db, 'worker');
+
+    // Cut every connection the worker holds, as a database restart would.
+    const admin = new pg.Client({ connectionString: cluster.adminUrl });
+    await admin.connect();
+    try {
+      const { rows } = await admin.query<{ ok: boolean }>(
+        `select pg_terminate_backend(pid) as ok from pg_stat_activity where datname = $1 and application_name like 'coldoutbox-worker%'`,
+        [database.name],
+      );
+      expect(rows.length).toBeGreaterThan(0);
+    } finally {
+      await admin.end();
+    }
+
+    await waitFor(
+      async () => (await stateOf(id)) === 'completed',
+      60_000,
+      'interrupted job to be retried and completed',
+    );
+    expect((await getDiagnosticRun(db, id))?.run.effectCount).toBe(1);
+    await waitFor(
+      async () => {
+        const after = await latestHeartbeat(db, 'worker');
+        return (
+          after !== null &&
+          after.instanceId === ready.instanceId &&
+          before !== null &&
+          after.lastSeenAt > before.lastSeenAt
+        );
+      },
+      15_000,
+      'heartbeats to resume',
+    );
+    expect(worker.child.exitCode).toBeNull();
+
+    requestStop(worker, 'ipc');
+    expect(await worker.exited).toBe(0);
   });
 });

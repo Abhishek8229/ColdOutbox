@@ -31,5 +31,13 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
   });
 }
 
-/** Development diagnostics (status page data and synthetic jobs) never exist in production. */
-export const diagnosticsEnabled = (config: ApiConfig): boolean => config.APP_ENV !== 'production';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export const isLoopbackHost = (host: string): boolean => LOOPBACK_HOSTS.has(host.toLowerCase());
+
+/**
+ * Development diagnostics (status data and synthetic jobs) have no sign-in, so
+ * they exist only outside production and only when the API listens on loopback.
+ */
+export const diagnosticsEnabled = (config: ApiConfig): boolean =>
+  config.APP_ENV !== 'production' && isLoopbackHost(config.API_HOST);

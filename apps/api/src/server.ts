@@ -9,6 +9,15 @@ export interface RunningServer {
   stop(): Promise<void>;
 }
 
+/**
+ * How long in-flight responses get to finish before remaining connections are
+ * closed. A client that stops reading a response would otherwise hold the
+ * graceful close open until the whole shutdown budget runs out.
+ */
+export function httpCloseGraceMs(shutdownTimeoutMs: number): number {
+  return Math.max(500, Math.min(5_000, Math.floor(shutdownTimeoutMs / 3)));
+}
+
 /** Open connections, build the app and listen. `stop()` drains requests then closes connections. */
 export async function startServer(config: ApiConfig, logger: Logger): Promise<RunningServer> {
   const pool = createPool({
@@ -37,15 +46,37 @@ export async function startServer(config: ApiConfig, logger: Logger): Promise<Ru
     throw err;
   }
 
+  const graceMs = httpCloseGraceMs(config.SHUTDOWN_TIMEOUT_MS);
   let stopping: Promise<void> | undefined;
   return {
     app,
     address,
     stop() {
       stopping ??= (async () => {
-        await app.close();
+        // Stop accepting connections, let in-flight responses finish, then cut what is left.
+        const closed = app.close();
+        let timer: NodeJS.Timeout | undefined;
+        const graceExpired = new Promise<'expired'>((resolve) => {
+          timer = setTimeout(() => {
+            resolve('expired');
+          }, graceMs);
+        });
+        if ((await Promise.race([closed.then(() => 'closed' as const), graceExpired])) === 'expired') {
+          const open = await new Promise<number>((resolve) => {
+            app.server.getConnections((err, count) => {
+              resolve(err ? -1 : count);
+            });
+          });
+          logger.warn({ graceMs, openConnections: open }, 'closing HTTP connections that did not finish in time');
+          app.server.closeAllConnections();
+        }
+        clearTimeout(timer);
+        await closed;
+        logger.info('http server closed');
         await boss.stop({ graceful: true, timeout: 5_000 });
+        logger.info('job queue client stopped');
         await pool.end();
+        logger.info('database pool closed');
       })();
       return stopping;
     },

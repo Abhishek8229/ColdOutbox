@@ -24,6 +24,15 @@ describe('evaluateJobs', () => {
   it('rejects an empty required list', () => {
     expect(evaluateJobs([], {})[0]).toMatch(/No required jobs/);
   });
+
+  it('rejects a dependency that is not listed as required', () => {
+    const problems = evaluateJobs(required, {
+      quality: { result: 'success' },
+      unit: { result: 'success' },
+      extra: { result: 'failure' },
+    });
+    expect(problems).toEqual(['Job "extra" is a gate dependency but is not listed in REQUIRED_JOBS.']);
+  });
 });
 
 const vitestXml = `<?xml version="1.0" encoding="UTF-8" ?>
@@ -41,6 +50,11 @@ describe('summariseJUnit', () => {
   it('counts skipped testcases and falls back to suite sums', () => {
     const xml = `<testsuite tests="2" failures="1" errors="0"><testcase name="a"><skipped/></testcase><testcase name="b"/></testsuite>`;
     expect(summariseJUnit(xml)).toEqual({ tests: 2, failures: 1, errors: 0, skipped: 1 });
+  });
+
+  it('counts failure and error elements even when the summary attributes say zero', () => {
+    const xml = `<testsuites tests="3" failures="0" errors="0"><testsuite tests="3"><testcase name="a"><failure message="x"/></testcase><testcase name="b"><error message="y"/></testcase><testcase name="c"/></testsuite></testsuites>`;
+    expect(summariseJUnit(xml)).toEqual({ tests: 3, failures: 1, errors: 1, skipped: 0 });
   });
 });
 

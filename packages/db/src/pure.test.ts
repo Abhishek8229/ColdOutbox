@@ -83,7 +83,8 @@ describe('runtimeGrantStatements', () => {
   it('grants data access only and follows the pg-boss runtime-role rules', () => {
     const statements = runtimeGrantStatements('coldoutbox_app').join('\n');
     expect(statements).toContain('grant select, insert, update, delete on all tables in schema "coldoutbox"');
-    expect(statements).toContain('revoke insert, update on "pgboss".bam');
+    expect(statements).toContain('revoke insert, update, delete on "pgboss".bam');
+    expect(statements).toContain('revoke insert, update, delete on "pgboss".version');
     expect(statements).toContain('grant update (cron_on, flow_on, reindex_on, monitor_backoff_on) on "pgboss".version');
     expect(statements).not.toMatch(/grant (all|create)/i);
   });

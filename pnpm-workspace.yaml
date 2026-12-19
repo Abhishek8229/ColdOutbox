@@ -11,8 +11,8 @@ saveExact: true
 allowBuilds:
   esbuild: false
 
-# Patched versions for advisories in development-only tools. Both tools are
-# exercised by CI (docs check, migration generation check) after the override.
+# Patched versions for advisories in development-only tools. Both tools run in
+# CI after the override: markdownlint in the docs job, drizzle-kit in db:check.
 # - esbuild GHSA-67mh-4wv8-2f99, via drizzle-kit > @esbuild-kit/core-utils
 # - katex GHSA-238p-pmpm-9mq7, via markdownlint-cli2 > micromark-extension-math
 overrides:

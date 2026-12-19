@@ -8,8 +8,10 @@ import {
   markStopped,
   pruneHeartbeats,
   recordHeartbeat,
+  type PgBoss,
 } from '@coldoutbox/db';
 import type { Logger } from '@coldoutbox/runtime';
+import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
 
@@ -26,6 +28,22 @@ export class SchemaNotReadyError extends Error {
   }
 }
 
+/**
+ * Time active jobs get to finish when the process has `totalMs` to shut down.
+ * The rest is kept for failing unfinished jobs back to the queue, recording the
+ * stop and closing connections, so the outer timeout never cuts that short.
+ */
+export function jobStopBudgetMs(totalMs: number): number {
+  return Math.max(500, Math.min(totalMs - 3_000, Math.floor(totalMs * 0.6)));
+}
+
+async function release(log: Logger, pool: pg.Pool, boss: PgBoss | null): Promise<void> {
+  await boss?.stop({ graceful: false, close: true }).catch((err: unknown) => {
+    log.error({ err }, 'could not stop the job queue client after a failed start');
+  });
+  await pool.end().catch(() => undefined);
+}
+
 export async function startWorker(config: WorkerConfig, logger: Logger): Promise<RunningWorker> {
   const instanceId = randomUUID();
   const log = logger.child({ instanceId });
@@ -36,79 +54,87 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     logger: log,
   });
   const db = createDatabase(pool);
+  let boss: PgBoss | null = null;
+  let timer: NodeJS.Timeout | undefined;
 
-  // Refuse to process jobs against a schema this release does not expect.
-  const migrations = await getMigrationStatus(pool).catch(async (err: unknown) => {
-    await pool.end();
-    throw err;
-  });
-  if (!migrations.consistent || migrations.pending > 0) {
-    await pool.end();
-    throw new SchemaNotReadyError(
-      migrations.problems.join(' ') ||
-        `${String(migrations.pending)} migration(s) are pending. Run pnpm db:migrate first.`,
-    );
-  }
-
-  const boss = createBoss({
-    connectionString: config.DATABASE_URL,
-    role: 'worker',
-    logger: log,
-    max: config.WORKER_CONCURRENCY + 3,
-    monitorIntervalSeconds: config.WORKER_MONITOR_INTERVAL_SECONDS,
-  });
   try {
+    // Refuse to process jobs against a schema this release does not expect.
+    const migrations = await getMigrationStatus(pool);
+    if (!migrations.consistent || migrations.pending > 0) {
+      throw new SchemaNotReadyError(
+        migrations.problems.join(' ') ||
+          `${String(migrations.pending)} migration(s) are pending. Run pnpm db:migrate first.`,
+      );
+    }
+
+    boss = createBoss({
+      connectionString: config.DATABASE_URL,
+      role: 'worker',
+      logger: log,
+      max: config.WORKER_CONCURRENCY + 3,
+      monitorIntervalSeconds: config.WORKER_MONITOR_INTERVAL_SECONDS,
+    });
     await boss.start({ attempts: 3 });
+
+    const identity = { instanceId, service: 'worker' as const, version: config.COLDOUTBOX_VERSION };
+    await recordHeartbeat(db, identity);
+    const pruned = await pruneHeartbeats(db, 7);
+    if (pruned > 0) log.info({ pruned }, 'removed old heartbeat rows');
+
+    // One heartbeat write at a time, and stop() waits for the one in flight so a
+    // late write can never land after the clean stop is recorded.
+    let beating = true;
+    let inFlight: Promise<void> = Promise.resolve();
+    timer = setInterval(() => {
+      if (!beating) return;
+      inFlight = inFlight.then(() =>
+        beating
+          ? recordHeartbeat(db, identity).catch((err: unknown) => {
+              log.error({ err }, 'heartbeat write failed');
+            })
+          : undefined,
+      );
+    }, config.WORKER_HEARTBEAT_SECONDS * 1000);
+    timer.unref();
+
+    await boss.work(
+      DIAGNOSTIC_QUEUE,
+      {
+        transactional: true,
+        localConcurrency: config.WORKER_CONCURRENCY,
+        pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS,
+        batchSize: 1,
+      },
+      createDiagnosticRunHandler(log),
+    );
+    log.info({ queue: DIAGNOSTIC_QUEUE, concurrency: config.WORKER_CONCURRENCY }, 'worker started');
+
+    const started = boss;
+    let stopping: Promise<void> | undefined;
+    return {
+      instanceId,
+      stop(timeoutMs) {
+        stopping ??= (async () => {
+          log.info({ timeoutMs }, 'worker stopping, waiting for active jobs');
+          try {
+            await started.stop({ graceful: true, timeout: timeoutMs, close: true });
+          } finally {
+            beating = false;
+            clearInterval(timer);
+            await inFlight;
+            await markStopped(db, instanceId).catch((err: unknown) => {
+              log.error({ err }, 'could not record clean stop');
+            });
+            await pool.end();
+          }
+          log.info('worker stopped');
+        })();
+        return stopping;
+      },
+    };
   } catch (err) {
-    await pool.end();
+    clearInterval(timer);
+    await release(log, pool, boss);
     throw err;
   }
-
-  const identity = { instanceId, service: 'worker' as const, version: config.COLDOUTBOX_VERSION };
-  await recordHeartbeat(db, identity);
-  const pruned = await pruneHeartbeats(db, 7);
-  if (pruned > 0) log.info({ pruned }, 'removed old heartbeat rows');
-
-  let beating = true;
-  const timer = setInterval(() => {
-    if (!beating) return;
-    recordHeartbeat(db, identity).catch((err: unknown) => {
-      log.error({ err }, 'heartbeat write failed');
-    });
-  }, config.WORKER_HEARTBEAT_SECONDS * 1000);
-  timer.unref();
-
-  await boss.work(
-    DIAGNOSTIC_QUEUE,
-    {
-      transactional: true,
-      localConcurrency: config.WORKER_CONCURRENCY,
-      pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS,
-      batchSize: 1,
-    },
-    createDiagnosticRunHandler(log),
-  );
-  log.info({ queue: DIAGNOSTIC_QUEUE, concurrency: config.WORKER_CONCURRENCY }, 'worker started');
-
-  let stopping: Promise<void> | undefined;
-  return {
-    instanceId,
-    stop(timeoutMs) {
-      stopping ??= (async () => {
-        log.info({ timeoutMs }, 'worker stopping, waiting for active jobs');
-        try {
-          await boss.stop({ graceful: true, timeout: timeoutMs, close: true });
-        } finally {
-          beating = false;
-          clearInterval(timer);
-          await markStopped(db, instanceId).catch((err: unknown) => {
-            log.error({ err }, 'could not record clean stop');
-          });
-          await pool.end();
-        }
-        log.info('worker stopped');
-      })();
-      return stopping;
-    },
-  };
 }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { connect } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import pg from 'pg';
 import { BUILT_API, BUILT_WORKER, startStack, type Stack } from '../support/stack.ts';
@@ -43,6 +44,8 @@ describe('built stack', () => {
       const res = await get(asset);
       expect(res.status, asset).toBe(200);
       expect(res.headers.get('cache-control')).toContain('immutable');
+      // Read the whole body. An unread response keeps its connection busy.
+      expect((await res.arrayBuffer()).byteLength, asset).toBeGreaterThan(0);
     }
   });
 
@@ -83,7 +86,28 @@ describe('built stack', () => {
   });
 
   it('stops both processes cleanly and records the worker stop', async () => {
-    expect(await stack.stop('signal')).toEqual({ api: 0, worker: 0 });
+    // Regression: a client that never finishes its request used to hold the API's
+    // graceful close open until the shutdown budget ran out (exit code 1).
+    const stalled = connect({ host: '127.0.0.1', port: PORT });
+    await new Promise<void>((resolve, reject) => {
+      stalled.once('connect', () => {
+        resolve();
+      });
+      stalled.once('error', reject);
+    });
+    stalled.write('GET /api/v1/health/live HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+    stalled.on('error', () => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const started = Date.now();
+    const codes = await stack.stop('signal');
+    stalled.destroy();
+    expect(codes, `api output:\n${stack.api.output()}\nworker output:\n${stack.worker.output()}`).toEqual({
+      api: 0,
+      worker: 0,
+    });
+    expect(Date.now() - started).toBeLessThan(12_000);
+    expect(stack.api.output()).toContain('closing HTTP connections that did not finish in time');
     expect(stack.worker.output()).toContain('worker stopped');
     expect(stack.api.output()).toContain('shutdown finished');
     await expect(fetch(`${stack.baseUrl}/api/v1/health/live`)).rejects.toThrow();

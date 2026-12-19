@@ -41,13 +41,25 @@ describe('createLogger', () => {
     expect(text).toContain('text/html');
   });
 
-  it('scrubs secrets from error messages and stacks', () => {
+  it('scrubs secrets from error messages, stacks and extra error fields', () => {
     const { lines, destination } = capture();
     const logger = createLogger({ service: 'test', level: 'info', version: 'x', destination });
-    logger.error({ err: new Error('cannot reach postgres://app:VerySecret99@db:5432/app') }, 'failed');
+    const err = Object.assign(new Error('cannot reach postgres://app:VerySecret99@db:5432/app'), {
+      detail: 'Key (token)=(ExtraSecret42) already exists',
+      hint: 'password=HintSecret7',
+    });
+    logger.error({ err }, 'failed');
     const text = JSON.stringify(lines[0]);
-    expect(text).not.toContain('VerySecret99');
+    for (const secret of ['VerySecret99', 'HintSecret7']) expect(text).not.toContain(secret);
     expect(text).toContain('[REDACTED]');
+  });
+
+  it('redacts nested credential fields', () => {
+    const { lines, destination } = capture();
+    const logger = createLogger({ service: 'test', level: 'info', version: 'x', destination });
+    logger.info({ cluster: { owner: { password: 'NestedPw1' }, adminUrl: 'postgres://a:AdminPw2@h/d' } }, 'nested');
+    const text = JSON.stringify(lines[0]);
+    for (const secret of ['NestedPw1', 'AdminPw2']) expect(text).not.toContain(secret);
   });
 
   it('respects the configured level', () => {

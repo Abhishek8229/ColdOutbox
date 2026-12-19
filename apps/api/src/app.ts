@@ -40,7 +40,7 @@ import {
 } from '@coldoutbox/db';
 import { AppError, isAppError, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
-import { diagnosticsEnabled, type ApiConfig } from './config.ts';
+import { diagnosticsEnabled, isLoopbackHost, type ApiConfig } from './config.ts';
 
 export interface AppDependencies {
   config: ApiConfig;
@@ -138,8 +138,15 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
         .send({ error: { code: error.code, message: error.message, requestId: request.id } });
     }
     if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+      // Framework errors (FST_*) have safe messages. Others, such as a 416 from
+      // static file serving, may have no code, so they get a generic reason.
+      const framework = typeof error.code === 'string' && error.code.startsWith('FST_');
       return reply.status(error.statusCode).send({
-        error: { code: error.code.toLowerCase(), message: error.message, requestId: request.id },
+        error: {
+          code: framework ? error.code.toLowerCase() : 'request_error',
+          message: framework ? error.message : 'The request could not be completed.',
+          requestId: request.id,
+        },
       });
     }
     request.log.error({ err: error }, 'request failed');
@@ -178,12 +185,29 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   if (diagnosticsEnabled(config)) {
     const environment = config.APP_ENV as SystemStatus['environment'];
 
+    // DNS rebinding protection: a page on another site must not reach these
+    // endpoints through a hostname that resolves to 127.0.0.1.
+    app.addHook('onRequest', async (request, reply) => {
+      if (!request.url.startsWith(`${API_PREFIX}/system/`) && !request.url.startsWith(`${API_PREFIX}/diagnostics/`))
+        return;
+      const host = (request.headers.host ?? '').replace(/:\d+$/, '');
+      if (!isLoopbackHost(host)) {
+        return reply.status(403).send({
+          error: {
+            code: 'forbidden_host',
+            message: 'Development diagnostics only answer loopback hosts.',
+            requestId: request.id,
+          },
+        });
+      }
+    });
+
     app.get(`${API_PREFIX}/system/status`, { schema: { response: { 200: json(systemStatus) } } }, async () => {
       const database = await checkDatabase(pool);
       const [migrations, heartbeat, counts] = database.reachable
         ? await Promise.all([
             getMigrationStatus(pool).catch(() => null),
-            latestHeartbeat(db, 'worker').catch(() => undefined),
+            latestHeartbeat(db, 'worker', config.WORKER_STALE_AFTER_SECONDS).catch(() => undefined),
             queueCounts(pool, DIAGNOSTIC_QUEUE).catch(() => null),
           ])
         : [null, undefined, null];

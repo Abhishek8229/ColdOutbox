@@ -1,8 +1,12 @@
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createTestDatabase, silentLogger, type TestDatabase } from '../support/db-harness.ts';
 import {
   DIAGNOSTIC_QUEUE,
+  MIGRATIONS_FOLDER,
   MigrationIntegrityError,
   createBoss,
   getMigrationStatus,
@@ -92,13 +96,14 @@ describe('concurrent migrators', () => {
       const run = () =>
         runMigrations({ migrationUrl: database.migrationUrl, runtimeRole: cluster.runtime.name, logger: silentLogger });
       const reports = await Promise.all([run(), run(), run()]);
-      expect(reports.map((r) => r.appliedAfter)).toEqual([1, 1, 1]);
+      const expected = readMigrationJournal().length;
+      expect(reports.map((r) => r.appliedAfter)).toEqual([expected, expected, expected]);
       expect(reports.filter((r) => r.appliedBefore === 0)).toHaveLength(1);
       const count = await query<{ n: string }>(
         database.migrationUrl,
         `select count(*) as n from drizzle.__drizzle_migrations`,
       );
-      expect(Number(count.rows[0]?.n)).toBe(1);
+      expect(Number(count.rows[0]?.n)).toBe(expected);
     } finally {
       await database.drop();
     }
@@ -168,6 +173,9 @@ describe('runtime role privileges', () => {
     ['create a schema', `create schema not_allowed`],
     ['change migration history', `delete from drizzle.__drizzle_migrations`],
     ['queue a job queue migration command', `insert into pgboss.bam (name) values ('x')`],
+    ['delete job queue migration commands', `delete from pgboss.bam`],
+    ['delete the job queue schema version', `delete from pgboss.version`],
+    ['change the job queue schema version number', `update pgboss.version set version = version + 1`],
   ])('cannot %s', async (_label, statement) => {
     await expect(query(database.url, statement)).rejects.toThrow(/permission denied|must be owner/);
   });
@@ -200,5 +208,131 @@ describe('runtime role privileges', () => {
         `insert into coldoutbox.diagnostic_runs (request_key, outcome, status) values ('constraint-check', 'succeed', 'completed')`,
       ),
     ).rejects.toThrow(/diagnostic_runs_completion_check/);
+  });
+});
+
+/** A copy of the real migrations folder plus extra files, for failure scenarios. */
+function migrationsFolderWith(extra: { tag: string; when: number; sql: string }[]): {
+  folder: string;
+  cleanup: () => void;
+} {
+  const folder = mkdtempSync(join(tmpdir(), 'coldoutbox-migrations-'));
+  cpSync(MIGRATIONS_FOLDER, folder, { recursive: true });
+  const journalPath = join(folder, 'meta', '_journal.json');
+  const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: Record<string, unknown>[] };
+  for (const item of extra) {
+    writeFileSync(join(folder, `${item.tag}.sql`), item.sql);
+    journal.entries.push({
+      idx: journal.entries.length,
+      version: '7',
+      when: item.when,
+      tag: item.tag,
+      breakpoints: true,
+    });
+  }
+  writeFileSync(journalPath, JSON.stringify(journal, null, 2));
+  return {
+    folder,
+    cleanup: () => {
+      rmSync(folder, { recursive: true, force: true });
+    },
+  };
+}
+
+describe('failed and invalid migrations', () => {
+  const latest = () => readMigrationJournal().at(-1)!.createdAt;
+
+  it('leaves no schema and no history when a pending migration fails', async () => {
+    const database = await createTestDatabase(cluster, { migrated: false });
+    const { folder, cleanup } = migrationsFolderWith([
+      {
+        tag: '9001_broken',
+        when: latest() + 1,
+        sql: 'create table coldoutbox.broken (id int);\n--> statement-breakpoint\nselect * from does_not_exist;',
+      },
+    ]);
+    try {
+      await expect(
+        runMigrations({
+          migrationUrl: database.migrationUrl,
+          runtimeRole: cluster.runtime.name,
+          logger: silentLogger,
+          folder,
+        }),
+      ).rejects.toThrow(/does_not_exist/);
+      const schema = await query<{ present: boolean }>(
+        database.migrationUrl,
+        `select exists (select 1 from pg_namespace where nspname = 'coldoutbox') as present`,
+      );
+      expect(schema.rows[0]?.present).toBe(false);
+      const history = await query<{ present: boolean }>(
+        database.migrationUrl,
+        `select coalesce((select count(*) > 0 from drizzle.__drizzle_migrations), false) as present`,
+      ).catch(() => ({ rows: [{ present: false }] }));
+      expect(history.rows[0]?.present).toBe(false);
+    } finally {
+      cleanup();
+      await database.drop();
+    }
+  });
+
+  it('refuses a new migration dated earlier than one already applied', async () => {
+    const database = await createTestDatabase(cluster);
+    const { folder, cleanup } = migrationsFolderWith([
+      { tag: '9002_backdated', when: latest() - 1, sql: 'create table coldoutbox.backdated (id int);' },
+    ]);
+    try {
+      await expect(
+        runMigrations({
+          migrationUrl: database.migrationUrl,
+          runtimeRole: cluster.runtime.name,
+          logger: silentLogger,
+          folder,
+        }),
+      ).rejects.toThrow(/Not every migration was applied/);
+    } finally {
+      cleanup();
+      await database.drop();
+    }
+  });
+
+  it('times out instead of waiting forever for a stuck migrator', async () => {
+    const database = await createTestDatabase(cluster);
+    const holder = new pg.Client({ connectionString: database.migrationUrl });
+    await holder.connect();
+    try {
+      await holder.query(`select pg_advisory_lock(hashtext('coldoutbox:migrate'))`);
+      await expect(
+        runMigrations({
+          migrationUrl: database.migrationUrl,
+          runtimeRole: cluster.runtime.name,
+          logger: silentLogger,
+          lockWaitMs: 500,
+        }),
+      ).rejects.toThrow(/held the lock/);
+    } finally {
+      await holder.end();
+      await database.drop();
+    }
+  });
+});
+
+describe('queue definitions', () => {
+  it('bring an existing queue back in line with the definition on the next migration', async () => {
+    const database = await createTestDatabase(cluster);
+    const boss = createBoss({ connectionString: database.migrationUrl, role: 'migrate', logger: silentLogger, max: 2 });
+    await boss.start();
+    try {
+      await boss.updateQueue(DIAGNOSTIC_QUEUE, { retryLimit: 9, heartbeatSeconds: 99 });
+      await runMigrations({
+        migrationUrl: database.migrationUrl,
+        runtimeRole: cluster.runtime.name,
+        logger: silentLogger,
+      });
+      expect(await boss.getQueue(DIAGNOSTIC_QUEUE)).toMatchObject({ retryLimit: 2, heartbeatSeconds: 10 });
+    } finally {
+      await boss.stop({ graceful: false });
+      await database.drop();
+    }
   });
 });

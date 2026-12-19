@@ -27,7 +27,7 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${String(port)}`,
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
-    // Block every request that is not to the local test server.
+    // Requests that leave the local test server are blocked by the fixture in tests/e2e/fixtures.ts.
     serviceWorkers: 'block',
   },
   projects: [

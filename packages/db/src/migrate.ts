@@ -38,18 +38,25 @@ export interface MigrationFile {
   createdAt: number;
 }
 
+const journalCache = new Map<string, MigrationFile[]>();
+
+/** The migration files this release ships, with their SHA-256 hashes. Read once per folder. */
 export function readMigrationJournal(folder = MIGRATIONS_FOLDER): MigrationFile[] {
+  const cached = journalCache.get(folder);
+  if (cached) return cached;
   const journal = JSON.parse(readFileSync(`${folder}/meta/_journal.json`, 'utf8')) as {
     entries: { tag: string; when: number }[];
   };
   const files = readMigrationFiles({ migrationsFolder: folder });
   if (files.length !== journal.entries.length)
     throw new MigrationIntegrityError('Migration journal and files disagree');
-  return files.map((file, index) => ({
+  const result = files.map((file, index) => ({
     tag: journal.entries[index]?.tag ?? `#${String(index)}`,
     hash: file.hash,
     createdAt: file.folderMillis,
   }));
+  journalCache.set(folder, result);
+  return result;
 }
 
 export interface AppliedMigration {
@@ -131,8 +138,10 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     `grant usage, select on all sequences in schema ${queue} to ${role}`,
     `grant execute on all functions in schema ${queue} to ${role}`,
     // pg-boss runtime-role guidance: no writes to bam, only four columns of version.
-    `revoke insert, update on ${queue}.bam from ${role}`,
-    `revoke update on ${queue}.version from ${role}`,
+    // The runtime role never creates queues or schema objects, so it also gets no
+    // DELETE on bam and no INSERT or DELETE on version.
+    `revoke insert, update, delete on ${queue}.bam from ${role}`,
+    `revoke insert, update, delete on ${queue}.version from ${role}`,
     `grant update (cron_on, flow_on, reindex_on, monitor_backoff_on) on ${queue}.version to ${role}`,
   ];
 }
@@ -153,31 +162,62 @@ export interface MigrateReport {
   latest: string | null;
 }
 
-export async function runMigrations(options: MigrateOptions): Promise<MigrateReport> {
+const LOCK_WAIT_MS = 60_000;
+
+/** Take the migration lock, or fail after `waitMs` instead of waiting forever behind a stuck migrator. */
+async function acquireLock(client: pg.PoolClient, waitMs: number): Promise<void> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const { rows } = await client.query<{ locked: boolean }>('select pg_try_advisory_lock(hashtext($1)) as locked', [
+      MIGRATION_LOCK_KEY,
+    ]);
+    if (rows[0]?.locked) return;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `Another migration has held the lock for more than ${String(waitMs / 1000)} s. Check for a stuck db:migrate.`,
+      );
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
+/**
+ * Every step is idempotent, so a failed run is fixed by correcting the cause and
+ * running db:migrate again. Application migrations apply in one transaction:
+ * either all pending files apply or none do.
+ */
+export async function runMigrations(options: MigrateOptions & { lockWaitMs?: number }): Promise<MigrateReport> {
   const folder = options.folder ?? MIGRATIONS_FOLDER;
   const files = readMigrationJournal(folder);
-  const pool = new pg.Pool({ connectionString: options.migrationUrl, max: 2, application_name: 'coldoutbox-migrate' });
+  const pool = new pg.Pool({ connectionString: options.migrationUrl, max: 1, application_name: 'coldoutbox-migrate' });
   pool.on('error', (err) => {
     options.logger.error({ err }, 'idle migration client error');
   });
-  const lockClient = await pool.connect();
+  // One connection holds the lock and runs the migration, so the lock cannot be
+  // lost while the migration transaction is still open.
+  const client = await pool.connect();
+  let locked = false;
   try {
-    await lockClient.query('select pg_advisory_lock(hashtext($1))', [MIGRATION_LOCK_KEY]);
+    await acquireLock(client, options.lockWaitMs ?? LOCK_WAIT_MS);
+    locked = true;
 
-    const before = (await readAppliedMigrations(lockClient)) ?? [];
+    const before = (await readAppliedMigrations(client)) ?? [];
     const problemsBefore = compareHistory(files, before);
     if (problemsBefore.length > 0) throw new MigrationIntegrityError(problemsBefore.join(' '));
 
-    await migrate(drizzle({ client: pool }), {
+    await migrate(drizzle({ client }), {
       migrationsFolder: folder,
       migrationsSchema: MIGRATIONS_SCHEMA,
       migrationsTable: MIGRATIONS_TABLE,
     });
 
-    const after = (await readAppliedMigrations(lockClient)) ?? [];
+    const after = (await readAppliedMigrations(client)) ?? [];
     const problemsAfter = compareHistory(files, after);
     if (problemsAfter.length > 0 || after.length !== files.length) {
-      throw new MigrationIntegrityError(problemsAfter.join(' ') || 'Not every migration was applied.');
+      throw new MigrationIntegrityError(
+        problemsAfter.join(' ') ||
+          'Not every migration was applied. A new migration may be dated earlier than one already applied; regenerate it.',
+      );
     }
     options.logger.info(
       { applied: after.length - before.length, total: after.length },
@@ -198,7 +238,7 @@ export async function runMigrations(options: MigrateOptions): Promise<MigrateRep
     }
     options.logger.info('job queue schema and queues up to date');
 
-    for (const statement of runtimeGrantStatements(options.runtimeRole)) await lockClient.query(statement);
+    for (const statement of runtimeGrantStatements(options.runtimeRole)) await client.query(statement);
     options.logger.info({ runtimeRole: options.runtimeRole }, 'runtime role grants applied');
 
     return {
@@ -208,8 +248,9 @@ export async function runMigrations(options: MigrateOptions): Promise<MigrateRep
       latest: files.at(-1)?.tag ?? null,
     };
   } finally {
-    await lockClient.query('select pg_advisory_unlock(hashtext($1))', [MIGRATION_LOCK_KEY]).catch(() => undefined);
-    lockClient.release();
+    if (locked)
+      await client.query('select pg_advisory_unlock(hashtext($1))', [MIGRATION_LOCK_KEY]).catch(() => undefined);
+    client.release();
     await pool.end();
   }
 }

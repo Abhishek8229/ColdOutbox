@@ -162,7 +162,7 @@ export async function lockDiagnosticRun(tx: Db, runId: string): Promise<LockedRu
 export async function completeDiagnosticRun(tx: Db, runId: string): Promise<boolean> {
   const { rows } = await tx.executeSql(
     `update coldoutbox.diagnostic_runs
-        set status = 'completed', completed_at = now(), effect_count = effect_count + 1
+        set status = 'completed', completed_at = clock_timestamp(), effect_count = effect_count + 1
       where id = $1 and status = 'queued'
       returning id`,
     [runId],

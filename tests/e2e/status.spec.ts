@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, node, openStatus, test } from './fixtures.ts';
+import { expect, node, openStatus, startJob, test } from './fixtures.ts';
 
 test.describe('development status page', () => {
   test('shows the identity, the preview label and the real state of every component', async ({ page }) => {
@@ -15,7 +15,7 @@ test.describe('development status page', () => {
     await expect(node(page, 'api')).toContainText('version smoke');
     await expect(node(page, 'database')).toContainText('connected');
     await expect(node(page, 'database')).toContainText(/postgres 18\.\d+/);
-    await expect(node(page, 'database')).toContainText('migrations 1 of 1');
+    await expect(node(page, 'database')).toContainText(/migrations (\d+) of \1(?!\d)/);
     await expect(node(page, 'background worker')).toContainText('running');
     await expect(node(page, 'background worker')).toContainText(/heartbeat (just now|\d+ s ago)/);
     await expect(page.getByRole('status')).toHaveText('Everything is running.');
@@ -24,8 +24,7 @@ test.describe('development status page', () => {
 
   test('runs a synthetic job through the queue and the worker', async ({ page }) => {
     await openStatus(page);
-    await page.getByRole('button', { name: 'run a synthetic job' }).click();
-    const row = page.getByRole('row').filter({ hasText: 'succeed' }).first();
+    const row = await startJob(page, 'run a synthetic job');
     await expect(row).toContainText('completed');
     await expect(row).toContainText('applied once');
     await expect(row).toContainText('1 of 3');
@@ -33,8 +32,7 @@ test.describe('development status page', () => {
 
   test('shows a job that fails after its retries', async ({ page }) => {
     await openStatus(page);
-    await page.getByRole('button', { name: 'run one that fails' }).click();
-    const row = page.getByRole('row').filter({ hasText: 'fail on purpose' }).first();
+    const row = await startJob(page, 'run one that fails');
     await expect(row).toContainText('failed', { timeout: 30_000 });
     await expect(row).toContainText('3 of 3');
     await expect(row).toContainText('not applied');
@@ -60,8 +58,13 @@ test.describe('development status page', () => {
       expect(outline).not.toBe('none');
     }
     expect(order).toEqual(['check now', 'run a synthetic job', 'run one that fails']);
+    const created = page.waitForResponse(
+      (r) => r.url().endsWith('/api/v1/diagnostics/runs') && r.request().method() === 'POST',
+    );
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('row').filter({ hasText: 'fail on purpose' }).first()).toBeVisible();
+    const { id, outcome } = (await (await created).json()) as { id: string; outcome: string };
+    expect(outcome).toBe('fail');
+    await expect(page.locator(`[title="${id}"]`)).toBeVisible();
   });
 
   test('fits the screen without horizontal scrolling', async ({ page }) => {
@@ -75,6 +78,9 @@ test.describe('development status page', () => {
 });
 
 test.describe('loading, error and recovery states', () => {
+  // These tests abort status and job requests on purpose. Only those may fail.
+  test.use({ expectedFailures: { urls: [/\/api\/v1\/system\/status$/, /\/api\/v1\/diagnostics\/runs$/] } });
+
   test('shows a loading skeleton while the status is on its way', async ({ page }) => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));
