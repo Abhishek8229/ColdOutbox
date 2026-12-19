@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ALL_PERMISSIONS, ROLES, type Permission } from '@coldoutbox/core';
+import { ACTIVITY_SUBJECTS, ALL_PERMISSIONS, ROLES, type Permission } from '@coldoutbox/core';
 
 /**
  * S01 contracts: sign-in, sessions and workspaces. Responses never contain
@@ -176,7 +176,7 @@ export const activityEntry = z.object({
   action: z.string(),
   actionLabel: z.string(),
   reason: z.string(),
-  subjectType: z.enum(['workspace', 'invitation', 'member']),
+  subjectType: z.enum(ACTIVITY_SUBJECTS),
   subjectLabel: z.string(),
   subjectId: z.uuid(),
   correlationId: z.string(),

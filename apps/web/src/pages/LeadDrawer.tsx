@@ -1,0 +1,446 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import type { LeadDetail } from '@coldoutbox/contracts';
+import {
+  COMPANY_MATCH_TEXT,
+  FIELD_LABELS,
+  LEAD_TEXT_FIELDS,
+  PRIOR_STATE_LABELS,
+  SUPPLIER_CLASS_LABELS,
+  TARGETS,
+} from '@coldoutbox/core';
+import { getLead, markDoNotContact, withdrawDoNotContact } from '../api.ts';
+import { workspaceKey } from '../components/AppShell.tsx';
+import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import {
+  Badge,
+  CheckBadges,
+  domainText,
+  formatDay,
+  priorSteps,
+  priorityLabel,
+  supplierTone,
+} from '../components/leads.tsx';
+
+export const leadKey = (workspaceId: string, leadId: string) => [...workspaceKey(workspaceId), 'lead', leadId] as const;
+
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  const id = useId();
+  return (
+    <section className="drawer__section" aria-labelledby={id}>
+      <h3 id={id} className="drawer__heading">
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
+function Facts({ items }: { items: [string, ReactNode][] }) {
+  const shown = items.filter(([, v]) => v !== null && v !== undefined && v !== '');
+  if (shown.length === 0) return <p className="faint">Nothing recorded.</p>;
+  return (
+    <dl className="facts">
+      {shown.map(([label, value]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function CopyButton({ text, label }: { text: string; label: string }) {
+  const [done, setDone] = useState(false);
+  return (
+    <button
+      type="button"
+      className="btn btn--secondary btn--small"
+      onClick={() => {
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            setDone(true);
+            setTimeout(() => {
+              setDone(false);
+            }, 1500);
+          })
+          .catch(() => undefined);
+      }}
+    >
+      {done ? 'Copied' : label}
+    </button>
+  );
+}
+
+export interface DrawerExtras {
+  /** Editing controls added by the tracker when the role allows it. */
+  renderEditor?: (lead: LeadDetail) => ReactNode;
+  renderActions?: (lead: LeadDetail) => ReactNode;
+}
+
+/**
+ * The lead's whole record in a side panel (a modal dialog: focus stays
+ * inside, Escape closes it and focus returns to the row that opened it).
+ */
+export function LeadDrawer({
+  workspaceId,
+  leadId,
+  onClose,
+  extras = {},
+  permissions = [],
+  onChanged,
+}: {
+  workspaceId: string;
+  leadId: string | null;
+  onClose: () => void;
+  extras?: DrawerExtras;
+  permissions?: readonly string[];
+  onChanged?: () => void;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const [searchParams] = useSearchParams();
+  // Opening a possible duplicate keeps the table's filters, sort and page.
+  const leadHref = (id: string) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('lead', id);
+    return `?${next.toString()}`;
+  };
+  const lead = useQuery({
+    queryKey: leadKey(workspaceId, leadId ?? ''),
+    queryFn: () => getLead(workspaceId, leadId ?? ''),
+    enabled: leadId !== null,
+  });
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (leadId && !dialog.open) dialog.showModal();
+    if (!leadId && dialog.open) dialog.close();
+  }, [leadId]);
+
+  const d = lead.data;
+  return (
+    <dialog
+      ref={ref}
+      className="drawer"
+      aria-labelledby={titleId}
+      // React passes a nested dialog's close event up the tree; only this dialog's own close counts.
+      onClose={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="drawer__bar">
+        <h2 id={titleId} className="drawer__title">
+          {d ? (d.fields.fullName ?? d.email) : 'Lead'}
+        </h2>
+        <button type="button" className="btn btn--secondary btn--small" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {lead.isPending && leadId ? (
+        <SkeletonRows rows={5} label="Loading the lead" />
+      ) : lead.isError ? (
+        <ErrorNotice error={lead.error} onRetry={() => void lead.refetch()} />
+      ) : d ? (
+        <div className="drawer__body">
+          <div className="drawer__identity">
+            <p className="cell-mono">{d.email}</p>
+            <CopyButton text={d.email} label="Copy address" />
+          </div>
+          <CheckBadges
+            lead={{
+              checks: {
+                shared: d.checks.shared,
+                disposable: d.checks.disposable,
+                companyMatch: d.checks.companyMatch,
+                suppressed: d.suppressed,
+              },
+              prior: d.prior,
+            }}
+          />
+          {d.archived ? (
+            <p className="notice">
+              Archived{d.archivedAt ? ` on ${formatDateTime(d.archivedAt)}` : ''}. It stays out of lists and counts
+              until restored.
+            </p>
+          ) : null}
+          {d.suppressed ? (
+            <p className="notice notice--error">
+              On the do-not-contact list. No campaign can include this address, whatever its stage or tags.
+            </p>
+          ) : null}
+          <SuppressionActions lead={d} workspaceId={workspaceId} permissions={permissions} onChanged={onChanged} />
+          {extras.renderActions?.(d)}
+
+          {extras.renderEditor ? (
+            extras.renderEditor(d)
+          ) : (
+            <Section title="Details">
+              <Facts
+                items={[
+                  ...LEAD_TEXT_FIELDS.map((f) => [FIELD_LABELS[f], d.fields[f]] as [string, ReactNode]),
+                  ['Priority', d.priority > 0 ? priorityLabel(d.priority) : null],
+                  ...Object.entries(d.customFields).map(([k, v]) => [k, v] as [string, ReactNode]),
+                ]}
+              />
+              {d.tags.length > 0 ? (
+                <p className="badges">
+                  {d.tags.map((t) => (
+                    <Badge key={t.id} tone="info">
+                      {t.name}
+                    </Badge>
+                  ))}
+                </p>
+              ) : null}
+            </Section>
+          )}
+
+          <Section title="ColdOutbox checks">
+            <Facts
+              items={[
+                [
+                  'Address format',
+                  `Valid format, checked ${formatDateTime(d.checks.formatCheckedAt)}. This does not show that the mailbox exists.`,
+                ],
+                [
+                  'Company domain',
+                  COMPANY_MATCH_TEXT[d.checks.companyMatch] +
+                    (d.checks.companyMatch === 'mismatch'
+                      ? ` Email: ${d.emailDomain}. Company: ${d.fields.companyDomain ?? d.fields.website ?? ''}.`
+                      : ''),
+                ],
+                ['Shared mailbox', d.checks.shared ? 'Yes. A team or function reads this address.' : 'No'],
+                ['Temporary inbox', d.checks.disposable ? `Yes (list ${d.checks.disposableList ?? ''})` : 'No'],
+                [
+                  'Email domain',
+                  d.domain
+                    ? `${domainText({ state: d.domain.state, route: d.domain.route, checkedAt: d.domain.checkedAt })} Checked ${formatDateTime(d.domain.checkedAt)}${d.domain.method === 'fixture' ? ' with test answers' : ''}. This is about the domain only, never one mailbox.`
+                    : 'Not checked yet. Domain checks run in the background after an import.',
+                ],
+                [
+                  'Colleagues here',
+                  d.colleagues > 0
+                    ? `${String(d.colleagues)} other leads at ${d.checks.companyKey ?? 'this company'}`
+                    : null,
+                ],
+              ]}
+            />
+            {d.possibleDuplicates.length > 0 ? (
+              <div className="notice notice--warn">
+                <p>Possibly the same person under another address:</p>
+                <ul className="plain-list">
+                  {d.possibleDuplicates.map((p) => (
+                    <li key={p.id}>
+                      <Link to={leadHref(p.id)}>{p.fullName ?? p.email}</Link> <span className="faint">{p.email}</span>{' '}
+                      <span className="faint">
+                        ({p.reason === 'linkedin' ? 'same LinkedIn' : 'same name and company'})
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </Section>
+
+          <Section title="Where this lead came from">
+            <ol className="sources">
+              {d.sources.map((s) => (
+                <li key={s.id} className="sources__item">
+                  <p>
+                    <strong>{s.sourceName ?? 'Unnamed source'}</strong>{' '}
+                    {s.importId ? (
+                      <Link to={`../imports/${s.importId}`} relative="path" className="faint">
+                        {s.importFileName ?? 'import'}
+                        {s.rowNumber ? `, row ${String(s.rowNumber)}` : ''}
+                      </Link>
+                    ) : (
+                      <span className="faint">added by hand</span>
+                    )}{' '}
+                    <span className="faint">· {formatDateTime(s.addedAt)}</span>
+                  </p>
+                  <Facts
+                    items={[
+                      ['Address as written', s.originalEmail !== d.email ? s.originalEmail : null],
+                      [
+                        'Supplier result',
+                        s.supplierLabel ? (
+                          <>
+                            <Badge tone={supplierTone(s.supplierClass)}>{s.supplierLabel}</Badge>{' '}
+                            <span className="faint">
+                              {SUPPLIER_CLASS_LABELS[s.supplierClass]}. Their claim, not a ColdOutbox check. Checked{' '}
+                              {s.supplierCheckedOn ? formatDay(s.supplierCheckedOn) : 'on an unknown date'}.
+                            </span>
+                          </>
+                        ) : (
+                          'None given'
+                        ),
+                      ],
+                      ['ID in the source', s.sourceRecordId],
+                      ['Created in the source', s.originalCreatedAt],
+                      ['Updated in the source', s.originalUpdatedAt],
+                      ...Object.entries(s.history).map(
+                        ([k, v]) =>
+                          [(TARGETS as Record<string, { label: string } | undefined>)[k]?.label ?? k, v] as [
+                            string,
+                            ReactNode,
+                          ],
+                      ),
+                      ...Object.entries(s.retained).map(([k, v]) => [`Kept column: ${k}`, v] as [string, ReactNode]),
+                    ]}
+                  />
+                </li>
+              ))}
+            </ol>
+          </Section>
+
+          <Section title="Outreach before ColdOutbox">
+            <p>{PRIOR_STATE_LABELS[d.prior.state]}</p>
+            {d.prior.state !== 'none' ? (
+              <p className="faint">
+                {priorSteps(d.prior)}
+                {d.prior.lastContactOn ? ` · last contact ${formatDay(d.prior.lastContactOn)}` : ''}. Imported history
+                never schedules anything.
+              </p>
+            ) : null}
+          </Section>
+
+          {d.suppressions.length > 0 ? (
+            <Section title="Do-not-contact record">
+              <ul className="plain-list">
+                {d.suppressions.map((s) => (
+                  <li key={s.id}>
+                    {s.reason === 'imported_refusal' ? 'Refusal recorded in an imported file' : 'Marked by hand'}
+                    {s.createdBy ? ` by ${s.createdBy}` : ''} · {formatDateTime(s.createdAt)}
+                    {s.note ? ` · “${s.note}”` : ''}
+                    {s.withdrawnAt
+                      ? ` · withdrawn ${formatDateTime(s.withdrawnAt)}${s.withdrawnBy ? ` by ${s.withdrawnBy}` : ''}${s.withdrawnNote ? `: “${s.withdrawnNote}”` : ''}`
+                      : ''}
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
+
+          {d.history.length > 0 ? (
+            <Section title="Changes">
+              <ol className="plain-list">
+                {d.history.map((h) => (
+                  <li key={h.id}>
+                    {h.reason}{' '}
+                    <span className="faint">
+                      by {h.actor} · {formatDateTime(h.occurredAt)}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </Section>
+          ) : null}
+          <p className="faint">
+            Added {formatDateTime(d.createdAt)} {d.createdVia === 'manual' ? 'by hand' : 'by import'} · last changed{' '}
+            {formatDateTime(d.updatedAt)}
+          </p>
+        </div>
+      ) : null}
+    </dialog>
+  );
+}
+
+/** Stop contact (any operator) and, for a mistaken manual entry, withdraw it (owners, with a reason). */
+function SuppressionActions({
+  lead,
+  workspaceId,
+  permissions,
+  onChanged,
+}: {
+  lead: LeadDetail;
+  workspaceId: string;
+  permissions: readonly string[];
+  onChanged: (() => void) | undefined;
+}) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState<'mark' | 'withdraw' | null>(null);
+  const [note, setNote] = useState('');
+  const noteId = useId();
+  const action = useMutation({
+    mutationFn: () =>
+      open === 'withdraw'
+        ? withdrawDoNotContact(workspaceId, lead.id, note)
+        : markDoNotContact(workspaceId, lead.id, note.trim() || undefined),
+    onSuccess: (next) => {
+      client.setQueryData(leadKey(workspaceId, lead.id), next);
+      setOpen(null);
+      setNote('');
+      onChanged?.();
+    },
+  });
+  const active = lead.suppressions.find((s) => s.withdrawnAt === null);
+  const canMark = permissions.includes('leads.suppress') && !lead.suppressed;
+  // A refusal a file recorded keeps the block even when a manual entry came first (the server refuses too).
+  const canWithdraw =
+    permissions.includes('leads.unsuppress') && active?.reason === 'manual' && lead.prior.state !== 'not_interested';
+  if (!canMark && !canWithdraw) return null;
+  return (
+    <div className="actions">
+      {canMark ? (
+        <button
+          type="button"
+          className="btn btn--secondary btn--small"
+          onClick={() => {
+            setOpen('mark');
+          }}
+        >
+          Do not contact
+        </button>
+      ) : null}
+      {canWithdraw ? (
+        <button
+          type="button"
+          className="btn btn--secondary btn--small"
+          onClick={() => {
+            setOpen('withdraw');
+          }}
+        >
+          Withdraw do-not-contact
+        </button>
+      ) : null}
+      <ConfirmDialog
+        open={open !== null}
+        title={open === 'withdraw' ? 'Withdraw this do-not-contact entry?' : 'Stop all contact with this address?'}
+        confirmLabel={open === 'withdraw' ? 'Withdraw entry' : 'Do not contact'}
+        tone={open === 'withdraw' ? 'primary' : 'danger'}
+        busy={action.isPending}
+        error={action.isError ? errorText(action.error) : null}
+        onConfirm={() => {
+          action.mutate();
+        }}
+        onClose={() => {
+          setOpen(null);
+          action.reset();
+        }}
+      >
+        <p>
+          {open === 'withdraw'
+            ? 'Only for an entry made by mistake. The history keeps both the entry and its withdrawal.'
+            : 'The address goes on the workspace do-not-contact list. It stays there through archiving, re-imports and later campaigns.'}
+        </p>
+        <div className="field">
+          <label htmlFor={noteId}>{open === 'withdraw' ? 'Why was it a mistake? (required)' : 'Note (optional)'}</label>
+          <input
+            id={noteId}
+            className="input"
+            value={note}
+            maxLength={300}
+            onChange={(e) => {
+              setNote(e.target.value);
+            }}
+          />
+        </div>
+      </ConfirmDialog>
+    </div>
+  );
+}

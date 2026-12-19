@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development. Not usable for email yet.** Stage S00, the engineering foundation, is complete. Stage S01 is in progress: Continue with Google, private workspaces, teams with roles, data isolation between workspaces and an activity history. There is still no mailbox connection, contact import, campaign or sending. Signing in never gives ColdOutbox access to your email.
+**Early development. Not usable for email yet.** Stages S00 (engineering foundation), S01 (Continue with Google, private workspaces, teams with roles, data isolation and an activity history) and S02 (spreadsheet import with column matching and a preview, field and domain checks, duplicate handling, a do-not-contact list and the lead tracker with stages, lists, saved views, bulk changes and export) are complete. There is still no mailbox connection, campaign or sending, and importing never schedules email. Signing in never gives ColdOutbox access to your email.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -20,7 +20,7 @@ These are planned, not available. See the PRD for the full register of 72 confir
 - Google sign-in, private workspaces and team roles.
 - Google Workspace and Microsoft mailboxes connected with separate consent.
 - Spreadsheet import with field checks, duplicate handling and a lead tracker.
-- Campaigns with individual, batch or campaign approval, simulation and at most one follow-up for the job-search preset.
+- Campaigns with individual, batch or campaign approval, simulation and a per-campaign choice of zero, one or two follow-ups.
 - A worker that rechecks approval, stop state, opt-outs and limits before every send, and holds anything uncertain.
 - A unified inbox for human replies, opt-outs that last, and honest results.
 - Optional AI drafting. Every manual path works without AI or payment.
@@ -81,6 +81,32 @@ Automated tests never use a real Google account. To check the live flow, use two
 4. **Removal.** In profile 1, select **Remove** next to B and confirm. In profile 2, reload: B no longer has access, and the switcher no longer lists A's workspace.
 5. **History.** In profile 1, open Activity. Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
 
+### Importing leads
+
+Open **Imports** and choose **Import a file**, or drop a CSV or .xlsx file on the page.
+
+1. **Upload.** Up to 25 MB and 25,000 rows per file (`IMPORT_MAX_MB`, `IMPORT_MAX_ROWS`). UTF-8, UTF-16 and Windows-1252 files and comma, semicolon, tab and pipe separators are detected. Older .xls files, macro workbooks and password-protected files are refused with a reason. Formulas are never run.
+2. **Match columns.** Headings are matched to lead fields whatever their case or separators (`First Name`, `first_name` and `firstName` all match). Check the sample values, change any choice, keep a column as a custom field, or keep every column you leave out with each lead's source record. Choices are remembered for the next file with the same headings.
+3. **Review.** The preview shows how many rows would create new leads, add details to existing ones, change nothing, repeat an earlier row or cannot be imported, plus everything worth a look: shared mailboxes, temporary inboxes, domains that differ from the company, possible duplicates, earlier outreach and refusals. Values that differ from an existing lead are listed per field; ColdOutbox keeps the existing value unless you choose the file's. Download every row to check as a CSV.
+4. **Confirm.** Say where the list came from (a source such as GetLeads; tags are separate) and import. The import either finishes completely or changes nothing, and can be retried. Re-importing the same file never creates duplicates.
+
+Addresses are compared case-insensitively without removing dots or plus tags. A valid format never means the mailbox exists. Supplier verification labels (VALID, good, catch-all) are kept as the supplier's claim with their source, never as a ColdOutbox check. A refusal recorded in a file puts the address on the workspace's do-not-contact list, which survives archiving and later imports. Rows a file marks as archived are imported as archived. Staged rows of a finished import are removed after 24 hours; the leads and their source records stay.
+
+### Domain checks and do-not-contact
+
+After an import, the worker checks each new email domain in the background: whether the domain exists and how it says it receives mail (mail servers, an address fallback, an explicit refusal, or no route). An unfinished lookup is shown as unknown and retried later; it is never treated as a missing domain. These checks look at domains only. ColdOutbox never connects to a mail server and never claims a mailbox exists. They use this machine's DNS servers, so a self-hosting operator can set `DOMAIN_CHECKS=off` (for the API and the worker) to skip them. Names reserved for testing, such as `.example`, internal names such as `.internal` or `.corp`, and anything without a public suffix are never looked up.
+
+Any owner or operator can mark an address **Do not contact** from the lead panel. The entry stays through archiving, re-imports and later campaigns, and stores only a per-workspace hash of the address. Only an owner can withdraw a manual entry made by mistake, with a reason; a refusal recorded in an imported file cannot be withdrawn.
+
+### Working with leads
+
+- **Find.** Search, the sidebar counts, **More filters** (stage, list, priority, supplier result, outreach before import) and sorting share one filter. The address keeps it, so a filtered table can be bookmarked. **Save view** stores the filters for everyone in the workspace. **Columns** chooses what this browser shows.
+- **Edit.** Open a lead to change its details, stage, priority, tags and custom fields. If someone else saved the lead in the meantime, your change is refused and you can load their version. The email address is the lead's identity and cannot be edited.
+- **Add.** **Add a lead** creates one lead by hand, recorded as its own source.
+- **Bulk changes.** Tick leads, or tick the page and choose **Select all matching**, then choose an action and **Review change**. The server counts what would change before anything happens, and the change is applied only if that count still matches.
+- **Export.** **Export** downloads the current filter, or the bulk bar downloads the selection, as a CSV that opens safely in a spreadsheet (formula-looking values are prefixed with an apostrophe) and re-imports with no changes.
+- **Stages and lists.** Rename, reorder and remove stages, manage lists, and rename tags and sources. Stages, lists and tags never decide whether a lead may be contacted.
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.
@@ -99,19 +125,19 @@ The development status page and synthetic jobs are only available when `APP_ENV`
 
 ## Testing
 
-| Command                          | What it runs                                                                                                              |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm format:check`, `pnpm lint` | Prettier and ESLint with type-aware rules.                                                                                |
-| `pnpm typecheck`                 | Strict TypeScript across every package.                                                                                   |
-| `pnpm docs:check`                | Markdown structure, relative links and anchors, and the PRD scope register.                                               |
-| `pnpm db:check`                  | The committed SQL migrations match the Drizzle schema. Needs no database.                                                 |
-| `pnpm audit --prod`              | Known advisories in production dependencies. Needs the npm registry, so a new advisory can fail it without a code change. |
-| `pnpm test`                      | Unit tests.                                                                                                               |
-| `pnpm test:integration`          | Database, migration, row security, sign-in, session, team, queue, worker, shutdown and API tests on real PostgreSQL.      |
-| `pnpm build`                     | Production build of every package and the web app.                                                                        |
-| `pnpm test:smoke`                | Starts the built API and worker, checks readiness, heartbeat, a synthetic job and clean shutdown.                         |
-| `pnpm test:e2e`                  | Browser tests with Playwright on desktop and phone sizes, including accessibility checks with axe-core.                   |
-| `pnpm verify`                    | All of the above in order, with test counts.                                                                              |
+| Command                          | What it runs                                                                                                                                                                                       |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format:check`, `pnpm lint` | Prettier and ESLint with type-aware rules.                                                                                                                                                         |
+| `pnpm typecheck`                 | Strict TypeScript across every package.                                                                                                                                                            |
+| `pnpm docs:check`                | Markdown structure, relative links and anchors, and the PRD scope register.                                                                                                                        |
+| `pnpm db:check`                  | The committed SQL migrations match the Drizzle schema. Needs no database.                                                                                                                          |
+| `pnpm audit --prod`              | Known advisories in production dependencies. Needs the npm registry, so a new advisory can fail it without a code change.                                                                          |
+| `pnpm test`                      | Unit tests.                                                                                                                                                                                        |
+| `pnpm test:integration`          | Database, migration, row security, sign-in, session, team, import, lead, queue, worker, shutdown and API tests on real PostgreSQL, including the 34-column legacy fixture and a 12,000-row import. |
+| `pnpm build`                     | Production build of every package and the web app.                                                                                                                                                 |
+| `pnpm test:smoke`                | Starts the built API and worker, checks readiness, heartbeat, a synthetic job and clean shutdown.                                                                                                  |
+| `pnpm test:e2e`                  | Browser tests with Playwright on desktop and phone sizes, including accessibility checks with axe-core.                                                                                            |
+| `pnpm verify`                    | All of the above in order, with test counts.                                                                                                                                                       |
 
 Integration, smoke and browser tests need `pnpm setup:local` first. They create their own temporary databases and roles and remove them afterwards. Browser tests need Chromium once: `pnpm exec playwright install chromium`. Smoke and browser tests run the production build, so run `pnpm build` before them.
 
@@ -121,12 +147,12 @@ All tests use synthetic data and local processes only. Sign-in tests use a signi
 
 ```text
 apps/
-  api/        Fastify API. Serves the built web app, health checks and development diagnostics.
-  web/        React and Vite app: sign-in, workspaces, team and activity, plus the development status page.
-  worker/     Background worker. Processes queued jobs. No public listener.
+  api/        Fastify API. Serves the built web app, health checks and development diagnostics. src/imports reads CSV and XLSX files.
+  web/        React and Vite app: sign-in, workspaces, team, activity, imports and the lead tracker, plus the development status page.
+  worker/     Background worker. Runs imports and other queued jobs. No public listener.
 packages/
   contracts/  Request and response schemas shared by the API and the web app.
-  core/       Pure business rules: roles, permissions and membership decisions.
+  core/       Pure business rules: roles, permissions, membership, lead fields, address checks, merging and follow-up options.
   db/         Schema, migrations, row security, transactions, the pg-boss job queue and query functions.
   providers/  Provider adapters. S01: Google ID token verification.
   runtime/    Configuration validation, logging with redaction and graceful shutdown.
@@ -141,7 +167,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 
 ## Current limitations
 
-- Only sign-in, workspaces and teams exist. Mailboxes, contacts, campaigns and sending are still planned.
+- Sign-in, workspaces, teams, imports and the lead tracker exist. Mailboxes, campaigns and sending are still planned.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.

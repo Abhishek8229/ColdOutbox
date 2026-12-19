@@ -1,0 +1,336 @@
+import type { EmailProblem } from './email.ts';
+import type { ColumnMapping } from './mapping.ts';
+import { applyMerge, planMerge, recordFromCandidate, type ConflictPolicy, type LeadRecord } from './merge.ts';
+import { priorIsRefusal, priorNeedsReview } from './history.ts';
+import { assessQuality } from './quality.ts';
+import { readRow, type LeadCandidate } from './rows.ts';
+import { nameKey } from './text.ts';
+
+/**
+ * The import plan: what every row of a file would do to the workspace's
+ * leads. The preview and the worker run this same function, so what a person
+ * reviews is what the import does (apart from changes made in between, which
+ * the worker sees because it plans again inside its own transaction).
+ *
+ * Nothing is dropped silently. Every row ends with an outcome, and rows that
+ * cannot become a lead (no address, an invalid address, an unreadable line)
+ * stay in the import's problem report for download and correction.
+ */
+
+export const ROW_OUTCOMES = [
+  'created',
+  'updated',
+  'unchanged',
+  'repeat',
+  'invalid_email',
+  'missing_email',
+  'unreadable',
+] as const;
+export type RowOutcome = (typeof ROW_OUTCOMES)[number];
+
+export const ROW_OUTCOME_TEXT: Record<RowOutcome, string> = {
+  created: 'New lead',
+  updated: 'Added details to an existing lead',
+  unchanged: 'Already in ColdOutbox, nothing new',
+  repeat: 'Repeats an earlier row in this file, combined with it',
+  invalid_email: 'Not imported: the email address is not valid',
+  missing_email: 'Not imported: no email address',
+  unreadable: 'Not imported: the row could not be read',
+};
+
+export const ROW_FLAGS = [
+  'suppressed',
+  'prior_refusal',
+  'prior_contact',
+  'conflict',
+  'possible_duplicate',
+  'archived_lead',
+  'archived_in_source',
+  'shared',
+  'disposable',
+  'company_mismatch',
+  'personal_address',
+  'supplier_invalid',
+  'truncated',
+  'priority_unrecognised',
+  'history_unclear',
+  'short_row',
+  'long_row',
+  'too_many_tags',
+] as const;
+export type RowFlag = (typeof ROW_FLAGS)[number];
+
+export const ROW_FLAG_TEXT: Record<RowFlag, string> = {
+  suppressed: 'Address is on the do-not-contact list. It stays blocked.',
+  prior_refusal: 'The file records a refusal. The address goes on the do-not-contact list.',
+  prior_contact: 'The file records earlier outreach. The lead is held for review.',
+  conflict: 'Some values differ from the existing lead.',
+  possible_duplicate: 'Same LinkedIn profile as a lead with a different address.',
+  archived_lead: 'Matches an archived lead. It stays archived.',
+  archived_in_source: 'Archived in the source file. Imported as archived.',
+  shared: 'Shared mailbox such as careers@. Check who reads it.',
+  disposable: 'Temporary-inbox service.',
+  company_mismatch: 'Email domain differs from the company domain.',
+  personal_address: 'Address at a public mail service.',
+  supplier_invalid: 'The supplier reported this address as invalid.',
+  truncated: 'A value was longer than ColdOutbox keeps and was shortened.',
+  priority_unrecognised: 'Priority value not recognised. Kept with the source row.',
+  history_unclear: 'Outreach history could not be read clearly. Held for review.',
+  short_row: 'The row has fewer values than the header.',
+  long_row: 'The row has more values than the header. Extra values were left out.',
+  too_many_tags: 'More than 50 tags. The rest were left out.',
+};
+
+export interface StagedRow {
+  rowNumber: number;
+  values: readonly string[];
+  /** Set when the file reader could not split this line into values. */
+  unreadable?: boolean;
+}
+
+export interface ExistingLead {
+  id: string;
+  key: string;
+  record: LeadRecord;
+  archived: boolean;
+  /** Name keys of the tags the lead already has. */
+  tagKeys: ReadonlySet<string>;
+}
+
+export interface PlanLookup {
+  /** Leads in the workspace with the same address, by comparison key. */
+  existing: ReadonlyMap<string, ExistingLead>;
+  /** Comparison keys on the do-not-contact list. */
+  suppressed: ReadonlySet<string>;
+  /** LinkedIn key → comparison key of an existing lead with that profile. */
+  linkedin: ReadonlyMap<string, string>;
+}
+
+export interface PlannedRow {
+  rowNumber: number;
+  outcome: RowOutcome;
+  flags: RowFlag[];
+  problem: EmailProblem | null;
+  key: string | null;
+  candidate: LeadCandidate | null;
+}
+
+export interface PlannedLead {
+  key: string;
+  /** Existing lead ID, or null for a lead this import creates. */
+  existingId: string | null;
+  email: string;
+  domain: string;
+  localPart: string;
+  record: LeadRecord;
+  original: LeadRecord | null;
+  changed: boolean;
+  archived: boolean;
+  tags: Set<string>;
+  linkedinKey: string | null;
+  refusal: boolean;
+}
+
+export interface ConflictSummary {
+  field: string;
+  count: number;
+  samples: { rowNumber: number; email: string; existing: string; incoming: string }[];
+}
+
+export interface PlanCounts {
+  rows: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  repeat: number;
+  invalid_email: number;
+  missing_email: number;
+  unreadable: number;
+  /** Distinct leads this file touches (new plus existing). */
+  leads: number;
+  flags: Record<RowFlag, number>;
+}
+
+export interface ImportPlan {
+  rows: PlannedRow[];
+  leads: Map<string, PlannedLead>;
+  counts: PlanCounts;
+  conflicts: ConflictSummary[];
+}
+
+export interface PlanOptions {
+  headers: readonly string[];
+  mapping: readonly ColumnMapping[];
+  retainUnmapped: boolean;
+  policy: ConflictPolicy;
+}
+
+const SAMPLES = 5;
+
+export function emptyCounts(): PlanCounts {
+  return {
+    rows: 0,
+    created: 0,
+    updated: 0,
+    unchanged: 0,
+    repeat: 0,
+    invalid_email: 0,
+    missing_email: 0,
+    unreadable: 0,
+    leads: 0,
+    flags: Object.fromEntries(ROW_FLAGS.map((f) => [f, 0])) as Record<RowFlag, number>,
+  };
+}
+
+/** Read every staged row, without looking at existing leads. Used to know which keys to look up. */
+export function readStagedRows(rows: readonly StagedRow[], options: PlanOptions): (LeadCandidate | null)[] {
+  return rows.map((row) =>
+    row.unreadable
+      ? null
+      : readRow(row.values, options.headers, options.mapping, { retainUnmapped: options.retainUnmapped }),
+  );
+}
+
+export function planImport(
+  rows: readonly StagedRow[],
+  candidates: readonly (LeadCandidate | null)[],
+  lookup: PlanLookup,
+  options: PlanOptions,
+): ImportPlan {
+  const counts = emptyCounts();
+  const leads = new Map<string, PlannedLead>();
+  const conflicts = new Map<string, ConflictSummary>();
+  const planned: PlannedRow[] = [];
+  const linkedinSeen = new Map<string, string>(lookup.linkedin);
+
+  rows.forEach((row, index) => {
+    counts.rows += 1;
+    const candidate = candidates[index] ?? null;
+    if (!candidate) {
+      counts.unreadable += 1;
+      planned.push({ rowNumber: row.rowNumber, outcome: 'unreadable', flags: [], problem: null, key: null, candidate });
+      return;
+    }
+    const flags = new Set<RowFlag>();
+    for (const w of candidate.warnings) {
+      if (w.startsWith('truncated:')) flags.add('truncated');
+      else flags.add(w as RowFlag);
+    }
+    if (!candidate.email.ok) {
+      const outcome: RowOutcome = candidate.email.problem === 'missing' ? 'missing_email' : 'invalid_email';
+      counts[outcome] += 1;
+      for (const f of flags) counts.flags[f] += 1;
+      planned.push({
+        rowNumber: row.rowNumber,
+        outcome,
+        flags: [...flags],
+        problem: candidate.email.problem,
+        key: null,
+        candidate,
+      });
+      return;
+    }
+
+    const { key, email, domain, localPart } = candidate.email;
+    const quality = assessQuality({
+      localPart,
+      emailDomain: domain,
+      companyDomain: candidate.values.companyDomain ?? null,
+      website: candidate.values.website ?? null,
+    });
+    if (quality.shared) flags.add('shared');
+    if (quality.disposable) flags.add('disposable');
+    if (quality.companyMatch === 'mismatch') flags.add('company_mismatch');
+    if (quality.companyMatch === 'personal') flags.add('personal_address');
+    if (candidate.evidence.supplierClass === 'invalid') flags.add('supplier_invalid');
+    if (lookup.suppressed.has(key)) flags.add('suppressed');
+    if (priorIsRefusal(candidate.prior.state)) flags.add('prior_refusal');
+    else if (priorNeedsReview(candidate.prior.state)) flags.add('prior_contact');
+    if (candidate.linkedinKey) {
+      const owner = linkedinSeen.get(candidate.linkedinKey);
+      if (owner && owner !== key) flags.add('possible_duplicate');
+      else if (!owner) linkedinSeen.set(candidate.linkedinKey, key);
+    }
+
+    let outcome: RowOutcome;
+    const seen = leads.get(key);
+    if (seen) {
+      // A repeat inside this file: combine, keeping the earlier row's values when they differ.
+      const merge = planMerge(seen.record, candidate, {});
+      seen.record = applyMerge(seen.record, merge);
+      seen.changed ||= merge.changed;
+      for (const t of candidate.tags) seen.tags.add(t);
+      seen.refusal ||= priorIsRefusal(candidate.prior.state);
+      outcome = 'repeat';
+    } else {
+      const existing = lookup.existing.get(key);
+      if (existing) {
+        const merge = planMerge(existing.record, candidate, options.policy);
+        for (const c of merge.conflicts) {
+          flags.add('conflict');
+          const summary = conflicts.get(c.field) ?? { field: c.field, count: 0, samples: [] };
+          summary.count += 1;
+          if (summary.samples.length < SAMPLES)
+            summary.samples.push({ rowNumber: row.rowNumber, email, existing: c.existing, incoming: c.incoming });
+          conflicts.set(c.field, summary);
+        }
+        if (existing.archived) flags.add('archived_lead');
+        leads.set(key, {
+          key,
+          existingId: existing.id,
+          email,
+          domain,
+          localPart,
+          record: applyMerge(existing.record, merge),
+          original: existing.record,
+          changed: merge.changed,
+          archived: existing.archived,
+          tags: new Set(candidate.tags),
+          linkedinKey: candidate.linkedinKey,
+          refusal: priorIsRefusal(candidate.prior.state),
+        });
+        const newTags = candidate.tags.some((t) => !existing.tagKeys.has(nameKey(t)));
+        outcome = merge.changed || newTags ? 'updated' : 'unchanged';
+      } else {
+        if (candidate.prior.archived) flags.add('archived_in_source');
+        leads.set(key, {
+          key,
+          existingId: null,
+          email,
+          domain,
+          localPart,
+          record: recordFromCandidate(candidate),
+          original: null,
+          changed: true,
+          archived: candidate.prior.archived,
+          tags: new Set(candidate.tags),
+          linkedinKey: candidate.linkedinKey,
+          refusal: priorIsRefusal(candidate.prior.state),
+        });
+        outcome = 'created';
+      }
+    }
+    counts[outcome] += 1;
+    for (const f of flags) counts.flags[f] += 1;
+    planned.push({ rowNumber: row.rowNumber, outcome, flags: [...flags], problem: null, key, candidate });
+  });
+
+  counts.leads = leads.size;
+  return {
+    rows: planned,
+    leads,
+    counts,
+    conflicts: [...conflicts.values()].sort((a, b) => b.count - a.count || a.field.localeCompare(b.field)),
+  };
+}
+
+/** Comparison keys and LinkedIn keys a set of candidates needs looked up. */
+export function lookupKeys(candidates: readonly (LeadCandidate | null)[]): { keys: string[]; linkedin: string[] } {
+  const keys = new Set<string>();
+  const linkedin = new Set<string>();
+  for (const c of candidates) {
+    if (c?.email.ok) keys.add(c.email.key);
+    if (c?.linkedinKey) linkedin.add(c.linkedinKey);
+  }
+  return { keys: [...keys], linkedin: [...linkedin] };
+}

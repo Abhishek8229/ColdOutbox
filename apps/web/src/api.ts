@@ -18,6 +18,23 @@ import {
   sessionStatus,
   systemStatus,
   workspaceDetail,
+  importDetail,
+  importList,
+  importPreview,
+  bulkResult,
+  createdId,
+  domainCheckQueued,
+  leadSettings,
+  type BulkActionInput,
+  type CreateLeadRequest,
+  type SelectionInput,
+  type UpdateLeadRequest,
+  leadDetail,
+  leadFacets,
+  leadPage,
+  type ConfirmImportRequest,
+  type LeadQueryInput,
+  type UpdateMappingRequest,
   type CreateInvitationRequest,
   type DiagnosticRunRequest,
   type GoogleSignInRequest,
@@ -199,3 +216,164 @@ export const getActivity = (workspaceId: string, before?: number, limit = 50) =>
     `/workspaces/${workspaceId}/activity?limit=${String(limit)}${before === undefined ? '' : `&before=${String(before)}`}`,
     activityPage,
   );
+
+// Imports (S02)
+export const listImports = (workspaceId: string) => request(`/workspaces/${workspaceId}/imports`, importList);
+export const getImportDetail = (workspaceId: string, importId: string) =>
+  request(`/workspaces/${workspaceId}/imports/${importId}`, importDetail);
+export const saveImportMapping = (workspaceId: string, importId: string, input: UpdateMappingRequest) =>
+  request(`/workspaces/${workspaceId}/imports/${importId}/mapping`, importDetail, { method: 'PUT', body: json(input) });
+export const getImportPreview = (workspaceId: string, importId: string, policy: Record<string, 'keep' | 'replace'>) =>
+  request(
+    `/workspaces/${workspaceId}/imports/${importId}/preview${
+      Object.keys(policy).length > 0 ? `?policy=${encodeURIComponent(JSON.stringify(policy))}` : ''
+    }`,
+    importPreview,
+  );
+export const confirmImport = (workspaceId: string, importId: string, input: ConfirmImportRequest) =>
+  request(`/workspaces/${workspaceId}/imports/${importId}/confirm`, importDetail, {
+    method: 'POST',
+    body: json(input),
+  });
+export const cancelImport = (workspaceId: string, importId: string) =>
+  request(`/workspaces/${workspaceId}/imports/${importId}/cancel`, importDetail, { method: 'POST' });
+export const retryImport = (workspaceId: string, importId: string) =>
+  request(`/workspaces/${workspaceId}/imports/${importId}/retry`, importDetail, { method: 'POST' });
+
+/**
+ * Upload a file as raw bytes. XMLHttpRequest instead of fetch, because only it
+ * reports upload progress. Same headers and error handling as every other call.
+ */
+export function uploadImportFile(
+  workspaceId: string,
+  file: File,
+  onProgress: (fraction: number) => void,
+  sheet?: string,
+): Promise<z.output<typeof importDetail>> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const query = `name=${encodeURIComponent(file.name)}${sheet ? `&sheet=${encodeURIComponent(sheet)}` : ''}`;
+    xhr.open('POST', `${API_PREFIX}/workspaces/${workspaceId}/imports?${query}`);
+    xhr.withCredentials = true;
+    xhr.setRequestHeader('content-type', 'application/octet-stream');
+    xhr.setRequestHeader('accept', 'application/json');
+    if (csrfToken) xhr.setRequestHeader('x-csrf-token', csrfToken);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) onProgress(event.loaded / event.total);
+    };
+    xhr.onerror = () => {
+      reject(new ApiError(null, 'network_error', 'ColdOutbox did not answer. Check your connection and try again.'));
+    };
+    xhr.onload = () => {
+      let body: unknown;
+      try {
+        body = JSON.parse(xhr.responseText) as unknown;
+      } catch {
+        body = null;
+      }
+      if (xhr.status === 201) {
+        const parsed = importDetail.safeParse(body);
+        if (parsed.success) resolve(parsed.data);
+        else
+          reject(
+            new ApiError(xhr.status, 'invalid_response', 'The server sent a response this page does not understand.'),
+          );
+        return;
+      }
+      const parsed = errorBody.safeParse(body);
+      const error = new ApiError(
+        xhr.status,
+        parsed.success ? parsed.data.error.code : xhr.status === 413 ? 'file_too_large' : 'http_error',
+        parsed.success
+          ? parsed.data.error.message
+          : xhr.status === 413
+            ? 'The file is larger than ColdOutbox accepts. Split it into smaller files.'
+            : `The server answered with status ${String(xhr.status)}.`,
+        parsed.success ? parsed.data.error.requestId : xhr.getResponseHeader('x-request-id'),
+      );
+      if (isSignedOutError(error)) for (const listener of signedOutListeners) listener(error);
+      reject(error);
+    };
+    xhr.send(file);
+  });
+}
+
+/** Fetch a CSV the server builds (problem rows, exports) and save it under its own name. */
+export async function downloadFile(path: string, init?: RequestInit): Promise<void> {
+  const response = await sendWithRecovery(path, init);
+  if (!response.ok) throw await failure(response, path);
+  const blob = await response.blob();
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'coldoutbox.csv';
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 10_000);
+}
+
+// Leads (S02)
+export const queryLeads = (workspaceId: string, query: LeadQueryInput) =>
+  request(`/workspaces/${workspaceId}/leads/query`, leadPage, { method: 'POST', body: json(query) });
+export const getLeadFacets = (workspaceId: string) => request(`/workspaces/${workspaceId}/leads/facets`, leadFacets);
+export const getLead = (workspaceId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}`, leadDetail);
+export const markDoNotContact = (workspaceId: string, leadId: string, note?: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/do-not-contact`, leadDetail, {
+    method: 'POST',
+    body: json(note ? { note } : {}),
+  });
+export const withdrawDoNotContact = (workspaceId: string, leadId: string, note: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/do-not-contact/withdraw`, leadDetail, {
+    method: 'POST',
+    body: json({ note }),
+  });
+export const requestDomainChecks = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/leads/domain-checks`, domainCheckQueued, { method: 'POST' });
+
+// Tracker (S02)
+export const getLeadSettings = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/lead-settings`, leadSettings);
+export const createStage = (workspaceId: string, name: string, kind?: string) =>
+  request(`/workspaces/${workspaceId}/stages`, createdId, { method: 'POST', body: json({ name, kind }) });
+export const updateStage = (workspaceId: string, id: string, name: string, kind?: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/stages/${id}`, { method: 'PATCH', body: json({ name, kind }) });
+export const deleteStage = (workspaceId: string, id: string, moveTo: string | null) =>
+  requestNoContent(`/workspaces/${workspaceId}/stages/${id}/delete`, { method: 'POST', body: json({ moveTo }) });
+export const reorderStages = (workspaceId: string, ids: string[]) =>
+  requestNoContent(`/workspaces/${workspaceId}/stages/order`, { method: 'PUT', body: json({ ids }) });
+export const createList = (workspaceId: string, name: string, description?: string | null) =>
+  request(`/workspaces/${workspaceId}/lists`, createdId, { method: 'POST', body: json({ name, description }) });
+export const renameNamed = (workspaceId: string, kind: 'lists' | 'tags' | 'sources', id: string, name: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/${kind}/${id}`, { method: 'PATCH', body: json({ name }) });
+export const deleteNamed = (workspaceId: string, kind: 'lists' | 'tags' | 'views', id: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/${kind}/${id}`, { method: 'DELETE' });
+export const saveView = (workspaceId: string, name: string, query: LeadQueryInput) =>
+  request(`/workspaces/${workspaceId}/views`, createdId, { method: 'POST', body: json({ name, query }) });
+export const updateLead = (workspaceId: string, leadId: string, input: UpdateLeadRequest) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}`, leadDetail, { method: 'PATCH', body: json(input) });
+export const createLead = (workspaceId: string, input: CreateLeadRequest) =>
+  request(`/workspaces/${workspaceId}/leads`, leadDetail, { method: 'POST', body: json(input) });
+export const previewBulk = (workspaceId: string, selection: SelectionInput, action: BulkActionInput) =>
+  request(`/workspaces/${workspaceId}/leads/bulk/preview`, bulkResult, {
+    method: 'POST',
+    body: json({ selection, action }),
+  });
+export const applyBulk = (
+  workspaceId: string,
+  selection: SelectionInput,
+  action: BulkActionInput,
+  expectedMatched: number,
+  selectionKey: string,
+) =>
+  request(`/workspaces/${workspaceId}/leads/bulk`, bulkResult, {
+    method: 'POST',
+    body: json({ selection, action, expectedMatched, selectionKey }),
+  });
+export const exportLeads = (workspaceId: string, selection: SelectionInput) =>
+  downloadFile(`/workspaces/${workspaceId}/leads/export`, { method: 'POST', body: json({ selection }) });

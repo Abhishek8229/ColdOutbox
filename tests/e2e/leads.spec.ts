@@ -1,0 +1,379 @@
+/**
+ * Imports and the lead tracker in a real browser against the production build:
+ * upload, column matching, review, confirmation, progress, summary, the
+ * problem report, the table, filters, the lead panel and role limits.
+ * Synthetic files only.
+ */
+import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
+import { expect, openProfile, signInAs, test } from './fixtures.ts';
+import { syntheticIdentity } from '../support/fake-google.ts';
+import type { Page } from '@playwright/test';
+
+const FILE = [
+  'Email,First Name,Last Name,Job Title,Company,Company Domain,Tags,Email Verification Status,Hiring Signal',
+  'ada@acme.example,Ada,Lovelace,Engineer,Acme,acme.example,"remote, backend",VALID,old note',
+  'grace@navy.example,Grace,Hopper,CTO,Navy Labs,labs.example,,good,',
+  'careers@acme.example,,,,Acme,acme.example,,,',
+  'not-an-address,=1+2,Broken,,,,,,',
+  'ADA@acme.example,,,,,,frontend,,',
+].join('\n');
+
+async function uploadFile(page: Page, name: string, body: string) {
+  await page.getByRole('link', { name: 'Imports', exact: true }).click();
+  await page.getByRole('link', { name: 'Import a file' }).first().click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Import a file' })).toBeVisible();
+  await page.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(body) });
+  await expect(page.getByRole('heading', { name: 'Step 2 of 3: match columns' })).toBeVisible();
+}
+
+async function finishImport(page: Page, source = 'Synthetic supplier') {
+  await expect(page.locator('.tally')).toBeVisible();
+  await page.getByLabel('Where did this list come from?').fill(source);
+  await page.getByRole('button', { name: /^Import \d/ }).click();
+  await expect(page.getByRole('heading', { name: 'Imported' })).toBeVisible({ timeout: 30_000 });
+}
+
+test.describe('importing leads', () => {
+  test('match columns, review, confirm and see the result', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('ivy'));
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'No leads yet.' })).toBeVisible();
+    await expectAccessible(page);
+
+    await uploadFile(page, 'synthetic.csv', FILE);
+    // Suggested columns, with an unknown heading left out until chosen.
+    await expect(page.getByLabel('Email', { exact: true })).toHaveValue('email');
+    await expect(page.getByLabel('Hiring Signal')).toHaveValue('ignore');
+    await page.getByLabel('Hiring Signal').selectOption('custom');
+    await page.getByLabel('Custom field name for Hiring Signal').fill('Hiring signal');
+    await expect(page.getByRole('button', { name: /^Import \d/ })).toBeDisabled();
+    await page.getByRole('button', { name: 'Apply column choices' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Column choices saved' })).toBeAttached();
+
+    const tally = page.locator('.tally');
+    await expect(tally).toContainText('New lead');
+    await expect(tally.locator('.tally__item').filter({ hasText: 'New lead' })).toContainText('3');
+    await expect(tally.locator('.tally__item').filter({ hasText: 'Repeats an earlier row' })).toContainText('1');
+    await expect(page.getByRole('region', { name: 'Rows to check' })).toContainText('The address has no @.');
+    await expect(page.locator('.flag-list').getByText('Shared mailbox such as careers@.')).toBeVisible();
+    await expectAccessible(page);
+    await expectNoHorizontalScroll(page);
+
+    // The problem report keeps formula-looking values inert.
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download all as CSV' }).click();
+    const file = await download;
+    const text = await (await file.createReadStream()).toArray();
+    const csv = Buffer.concat(text as Buffer[]).toString('utf8');
+    expect(csv).toContain("'=1+2");
+    expect(csv).not.toMatch(/,=1\+2/);
+
+    await finishImport(page);
+    await expect(page.locator('.tally__item').filter({ hasText: 'New lead' })).toContainText('3');
+    await expectAccessible(page);
+
+    await page.getByRole('link', { name: 'View these leads' }).click();
+    const table = page.getByRole('region', { name: /^Leads, 3 results/ });
+    await expect(table).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Active filters' })).toContainText('Import: synthetic.csv');
+    await expect(table).toContainText('Ada Lovelace');
+    await expect(table).toContainText('Shared mailbox');
+    await expect(table).toContainText('Domain differs');
+    await expectAccessible(page);
+    await expectNoHorizontalScroll(page);
+
+    // Search narrows the table and the address keeps the filter.
+    await page.getByLabel('Search leads').fill('grace');
+    await expect(page.getByRole('region', { name: /^Leads, 1 result/ })).toBeVisible();
+    await expect(page).toHaveURL(/q=grace/);
+
+    // The lead panel shows the supplier's claim separately from ColdOutbox's own checks.
+    await page.getByRole('button', { name: /Grace Hopper/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Grace Hopper' });
+    await expect(panel).toBeVisible();
+    await expect(panel).toContainText('Their claim, not a ColdOutbox check');
+    await expect(panel).toContainText('This does not show that the mailbox exists');
+    await expect(panel).toContainText('Synthetic supplier');
+    await expectAccessible(page);
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(page.getByRole('button', { name: /Grace Hopper/ })).toBeFocused();
+  });
+});
+
+test.describe('refused files', () => {
+  // The server answers 422 on purpose here.
+  test.use({ expectedFailures: { urls: [/\/api\/v1\/workspaces\/[0-9a-f-]{36}\/imports\?name=/] } });
+
+  test('refuses a file that cannot be read, with a plain reason', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('jules'));
+    await page.getByRole('link', { name: 'Imports', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'No imports yet.' })).toBeVisible();
+    await page.getByRole('link', { name: 'Import a file' }).first().click();
+    await page
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'notes.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF') });
+    await expect(page.getByRole('alert')).toContainText('Choose a CSV file or an .xlsx workbook');
+    await page
+      .locator('input[type=file]')
+      .setInputFiles({ name: 'empty.csv', mimeType: 'text/csv', buffer: Buffer.from('Email,Name\n') });
+    await expect(page.getByRole('alert')).toContainText('This file has a header but no rows below it.');
+    await expectAccessible(page);
+  });
+});
+
+test.describe('the lead table', () => {
+  test('sorts, pages and filters by the sidebar counts @desktop-only', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('kira'));
+    const rows = ['Email,Company,Job Title,Tags'];
+    for (let i = 0; i < 60; i += 1)
+      rows.push(
+        `p${String(i).padStart(3, '0')}@co${String(i % 7)}.example,Co ${String(i % 7)},Role ${String(i)},${i % 2 ? 'even' : 'odd'}`,
+      );
+    await uploadFile(page, 'sixty.csv', rows.join('\n'));
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByText('1–50 of 60')).toBeVisible();
+    await page.getByRole('button', { name: 'Next' }).click();
+    await expect(page.getByText('51–60 of 60')).toBeVisible();
+    await page.getByRole('button', { name: 'Name and address' }).click();
+    await expect(page.getByRole('columnheader', { name: /Name and address/ })).toHaveAttribute(
+      'aria-sort',
+      'ascending',
+    );
+    await expect(page.locator('.grid--leads tbody tr').first()).toContainText('p000@co0.example');
+    await page
+      .getByRole('navigation', { name: 'Lead views and filters' })
+      .getByRole('button', { name: /^odd/ })
+      .click();
+    await expect(page.getByText('1–30 of 30')).toBeVisible();
+    await expect(page.getByRole('list', { name: 'Active filters' })).toContainText('Tag: odd');
+    await page.getByRole('button', { name: 'Remove filter Tag: odd' }).click();
+    await expect(page.getByText('1–50 of 60')).toBeVisible();
+    // Keyboard: the first row opens with Enter and Escape returns.
+    await page.locator('.cell-open').first().focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.cell-open').first()).toBeFocused();
+  });
+});
+
+test.describe('who can see and import leads', () => {
+  test('a reviewer can look but not import, and a viewer is told why there is nothing', async ({
+    page,
+    google,
+    browser,
+    baseURL,
+    problems,
+  }) => {
+    test.setTimeout(120_000);
+    const owner = syntheticIdentity('lior');
+    await signInAs(page, google, owner);
+    await uploadFile(page, 'team.csv', 'Email,Company\nshared@team.example,Team Co\n');
+    await finishImport(page);
+    for (const [label, role] of [
+      ['milareviewer', 'Reviewer'],
+      ['nedviewer', 'Viewer'],
+    ] as const) {
+      await page.getByRole('link', { name: 'Team', exact: true }).click();
+      // A fresh page, so the link field cannot still show the previous invitation.
+      await page.reload();
+      const who = syntheticIdentity(label);
+      await page.getByLabel('Google account email').fill(who.email);
+      await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
+      await page.getByRole('button', { name: 'Create invitation link' }).click();
+      const link = await page.getByLabel('Invitation link').inputValue();
+      const profile = await openProfile(browser, baseURL ?? '', problems);
+      try {
+        profile.google.as(who);
+        await profile.page.goto(link);
+        await profile.page.getByRole('button', { name: 'Continue with Google' }).click();
+        await profile.page.getByRole('button', { name: /^Join / }).click();
+        await expect(profile.page.getByText(`You are a ${role} here.`)).toBeVisible();
+        if (role === 'Reviewer') {
+          await profile.page.getByRole('link', { name: 'Leads', exact: true }).click();
+          await expect(profile.page.getByRole('region', { name: /^Leads, 1 result/ })).toBeVisible();
+          await expect(profile.page.getByRole('link', { name: 'Import a file' })).toHaveCount(0);
+          await expect(profile.page.getByRole('button', { name: 'Add a lead' })).toHaveCount(0);
+          await expect(profile.page.getByRole('checkbox')).toHaveCount(0);
+          await profile.page.getByRole('button', { name: /shared@team\.example/ }).click();
+          await expect(profile.page.getByRole('dialog')).toBeVisible();
+          await expect(profile.page.getByRole('form', { name: 'Edit lead' })).toHaveCount(0);
+          await profile.page.keyboard.press('Escape');
+        } else {
+          await expect(profile.page.getByRole('link', { name: 'Leads', exact: true })).toHaveCount(0);
+          await profile.page.goto(`${new URL(profile.page.url()).pathname}/leads`);
+          await expect(profile.page.getByRole('heading', { name: 'Your role does not include leads.' })).toBeVisible();
+          await expectAccessible(profile.page);
+        }
+      } finally {
+        await profile.context.close();
+      }
+    }
+  });
+});
+
+test.describe('lead safety', () => {
+  test('shows domain results and stops contact with one address', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('wren'));
+    await uploadFile(
+      page,
+      'domains.csv',
+      'Email,First Name\nok@fine-mx.test,Ok\ngone@lost-nxdomain.test,Gone\nno@refuse-nullmx.test,No\n',
+    );
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    // Domain checks run in the background with fixed test answers; the counts refresh on reload.
+    await expect(async () => {
+      await page.reload();
+      await expect(page.getByText(/Domains checked: 3/)).toBeVisible({ timeout: 2_000 });
+    }).toPass({ timeout: 30_000 });
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
+    // On a phone the filters start folded away.
+    const phone = test.info().project.name === 'phone';
+    if (phone) await page.getByText('Views and filters', { exact: true }).click();
+    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    await sidebar.getByRole('button', { name: /Domain cannot receive mail/ }).click();
+    const table = page.getByRole('region', { name: /^Leads, 2 results/ });
+    await expect(table).toContainText('Domain not found');
+    await expect(table).toContainText('Refuses mail');
+    await expectAccessible(page);
+
+    await page.getByRole('button', { name: 'Remove filter Domain cannot receive mail' }).click();
+    await page.getByRole('button', { name: /^Ok ok@fine-mx\.test/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Ok' });
+    await expect(panel).toContainText('The domain names mail servers (MX).');
+    await expect(panel).toContainText('never one mailbox');
+    await panel.getByRole('button', { name: 'Do not contact' }).click();
+    const confirm = page.getByRole('dialog', { name: 'Stop all contact with this address?' });
+    await confirm.getByLabel('Note (optional)').fill('Asked to stop');
+    await expectAccessible(page);
+    await confirm.getByRole('button', { name: 'Do not contact' }).click();
+    await expect(panel).toContainText('On the do-not-contact list.');
+    // An owner can withdraw a mistaken manual entry, with a reason.
+    await expect(panel.getByRole('button', { name: 'Withdraw do-not-contact' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Do not contact');
+  });
+});
+
+test.describe('working with leads', () => {
+  test('bulk stage with a review, editing, adding, exporting and stage settings', async ({ page, google }) => {
+    test.setTimeout(90_000);
+    await signInAs(page, google, syntheticIdentity('tamsin'));
+    await uploadFile(
+      page,
+      'work.csv',
+      'Email,First Name,Last Name,Company\nada@acme.example,Ada,Lovelace,Acme\ngrace@navy.example,Grace,Hopper,Navy\nlin@labs.example,Lin,Wu,Labs\n',
+    );
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
+
+    // Select the page, choose a stage, review the server's count, then apply.
+    // Phones hide the table heading, so they get their own page checkbox.
+    await (
+      test.info().project.name === 'phone'
+        ? page.getByLabel('Select the leads on this page')
+        : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+    ).check();
+    const bar = page.getByRole('region', { name: 'Selected leads' });
+    await expect(bar).toContainText('3 leads selected');
+    await bar.getByLabel('Action for the selected leads').selectOption('set_stage');
+    await bar.getByLabel('Stage for the selected leads').selectOption({ label: 'Shortlisted' });
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    const review = page.getByRole('dialog', { name: 'Review the change' });
+    await expect(review).toContainText(/This will set the stage to “Shortlisted”/);
+    await expectAccessible(page);
+    await review.getByRole('button', { name: /^Apply to/ }).click();
+    await expect(page.getByText(/^Done: 3 leads changed/)).toBeVisible();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Shortlisted');
+
+    // Edit one lead in the side panel.
+    await page.getByRole('button', { name: /Ada Lovelace/ }).click();
+    const panel = page.getByRole('dialog', { name: 'Ada Lovelace' });
+    const editor = panel.getByRole('form', { name: 'Edit lead' });
+    await editor.getByLabel('Company', { exact: true }).fill('Acme Labs');
+    await editor.getByLabel('Tags').fill('warm, referral');
+    await editor.getByRole('button', { name: 'Save changes' }).click();
+    await expect(editor.getByRole('status')).toHaveText('Saved.');
+    await expectAccessible(page);
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Acme Labs');
+
+    // Add a lead by hand; a formula-looking value stays inert in the export.
+    await page.getByRole('button', { name: 'Add a lead' }).click();
+    const adding = page.getByRole('dialog', { name: 'Add a lead' });
+    await adding.getByLabel('Email address').fill('nia@fresh.example');
+    await adding.getByLabel('First name').fill('Nia');
+    await adding.getByLabel('Company').fill('=SUM(1,2)');
+    await expectAccessible(page);
+    await adding.getByRole('button', { name: 'Add lead' }).click();
+    await expect(page.getByText('Lead added.')).toBeVisible();
+    await expect(page.getByRole('dialog', { name: /Nia/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('region', { name: /^Leads, 4 results/ })).toBeVisible();
+
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Export 4 leads' }).click();
+    const file = await download;
+    const csv = Buffer.concat((await (await file.createReadStream()).toArray()) as Buffer[]).toString('utf8');
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toContain('nia@fresh.example');
+    expect(csv).toContain('Acme Labs');
+    expect(csv).toContain("'=SUM(1,2)");
+    expect(csv.split('\r\n').filter((l) => l.trim() !== '')).toHaveLength(5);
+
+    // Stages are the workspace's own and can be added and renamed.
+    await page.getByRole('link', { name: 'Stages and lists' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Stages and lists' })).toBeVisible();
+    const stages = page.getByRole('region', { name: 'Stages' });
+    await expect(stages.getByText('3 leads')).toBeVisible();
+    await stages.getByLabel('New stage').fill('Phone screen');
+    await stages.getByRole('button', { name: 'Add stage' }).click();
+    await expect(stages.getByRole('textbox', { name: 'Stage name' }).last()).toHaveValue('Phone screen');
+    await expectAccessible(page);
+    await expectNoHorizontalScroll(page);
+  });
+});
+
+test.describe('a bulk review that cannot count', () => {
+  // The preview answers 409 on purpose here (review finding: the dialog used to trap the person).
+  test.use({ expectedFailures: { urls: [/\/leads\/bulk\/preview$/] } });
+
+  test('can still be cancelled with Cancel or Escape', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('ugo'));
+    await uploadFile(page, 'two.csv', 'Email\na@one.example\nb@two.example\n');
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByRole('region', { name: /^Leads, 2 results/ })).toBeVisible();
+    await page.route('**/leads/bulk/preview', (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: { code: 'target_not_found', message: 'That list no longer exists.', requestId: 'req-test' },
+        }),
+      }),
+    );
+    await (
+      test.info().project.name === 'phone'
+        ? page.getByLabel('Select the leads on this page')
+        : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+    ).check();
+    const bar = page.getByRole('region', { name: 'Selected leads' });
+    await bar.getByLabel('Action for the selected leads').selectOption('archive');
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    const review = page.getByRole('dialog', { name: 'Review the change' });
+    await expect(review.getByRole('alert')).toContainText('That list no longer exists.');
+    await expect(review.getByRole('button', { name: 'Apply' })).toBeDisabled();
+    await expect(review.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(review).toBeHidden();
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    await review.getByRole('button', { name: 'Cancel' }).click();
+    await expect(review).toBeHidden();
+  });
+});

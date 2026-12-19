@@ -4,6 +4,10 @@ import { AppShell } from './components/AppShell.tsx';
 import { ErrorNotice, Splash, useDocumentTitle } from './components/common.tsx';
 import { ActivityPage } from './pages/ActivityPage.tsx';
 import { DevStatusPage } from './pages/DevStatusPage.tsx';
+import { ImportPage, NewImportPage } from './pages/ImportPage.tsx';
+import { ImportsPage } from './pages/ImportsPage.tsx';
+import { LeadsGate, LeadsRoute } from './pages/LeadsRoute.tsx';
+import { LeadSettingsPage } from './pages/LeadSettingsPage.tsx';
 import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
 import { SignInPage } from './pages/SignInPage.tsx';
@@ -89,6 +93,32 @@ export const router = createBrowserRouter([
         ),
         children: [
           { index: true, element: <WorkspaceHomePage /> },
+          { path: 'leads', element: <LeadsRoute /> },
+          { path: 'leads/settings', element: <LeadSettingsPage /> },
+          {
+            path: 'imports',
+            element: (
+              <LeadsGate permission="leads.view">
+                <ImportsPage />
+              </LeadsGate>
+            ),
+          },
+          {
+            path: 'imports/new',
+            element: (
+              <LeadsGate permission="leads.import">
+                <NewImportPage />
+              </LeadsGate>
+            ),
+          },
+          {
+            path: 'imports/:importId',
+            element: (
+              <LeadsGate permission="leads.view">
+                <ImportPage />
+              </LeadsGate>
+            ),
+          },
           { path: 'team', element: <TeamPage /> },
           { path: 'activity', element: <ActivityPage /> },
         ],

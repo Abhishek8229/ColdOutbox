@@ -9,12 +9,25 @@ export const workerEnvShape = {
   WORKER_HEARTBEAT_SECONDS: positiveInt(10, 60),
   WORKER_POLL_INTERVAL_SECONDS: z.coerce.number().min(0.5).max(30).default(2),
   WORKER_MONITOR_INTERVAL_SECONDS: positiveInt(30, 600),
+  /**
+   * Domain checks for lead addresses (existence and mail routing, never one
+   * mailbox): `dns` uses this machine's DNS servers, `off` skips them and
+   * `fixture` gives fixed answers for automated tests. Default: `dns`, except
+   * `off` when APP_ENV is test, so tests never send DNS queries by accident.
+   */
+  DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
 };
 
 export type WorkerConfig = ReturnType<typeof loadWorkerConfig>;
 
 export function loadWorkerConfig(env: Record<string, string | undefined>) {
-  return parseEnv(workerEnvShape, env, {
-    refine: (c) => databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
+  const config = parseEnv(workerEnvShape, env, {
+    refine: (c) => [
+      ...databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
+      ...(c.DOMAIN_CHECKS === 'fixture' && c.APP_ENV !== 'test'
+        ? ['DOMAIN_CHECKS=fixture is only for automated tests (APP_ENV=test).']
+        : []),
+    ],
   });
+  return { ...config, DOMAIN_CHECKS: config.DOMAIN_CHECKS ?? (config.APP_ENV === 'test' ? 'off' : 'dns') };
 }

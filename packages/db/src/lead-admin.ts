@@ -1,0 +1,659 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq, sql } from 'drizzle-orm';
+import { LEAD_TEXT_FIELDS, NO_PRIOR_OUTREACH, nameKey, type LeadTextField, type Priority } from '@coldoutbox/core';
+import type { Transaction } from './client.ts';
+import { leadWhere, type LeadFilter } from './lead-queries.ts';
+import { COLUMN, addManualSuppressions, emailHash, leadColumns, recordFromRow, upsertNames } from './leads.ts';
+import { leads } from './schema.ts';
+
+/**
+ * The tracker's own records: stages, lists, tags, sources and saved views;
+ * editing one lead; adding one by hand; bulk changes and exports. Callers run
+ * these in withDbContext() with the workspace set, after checking permission.
+ */
+
+const uuidArray = (values: readonly string[]) => sql`${sql.param(values)}::uuid[]`;
+
+export class Conflict extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Named things
+// ---------------------------------------------------------------------------
+
+export interface StageRow {
+  id: string;
+  name: string;
+  kind: string;
+  position: number;
+  count: number;
+}
+
+export async function listStages(tx: Transaction, workspaceId: string): Promise<StageRow[]> {
+  const rows = await tx.execute<StageRow & Record<string, unknown>>(sql`
+    select s.id, s.name, s.kind, s.position,
+           (select count(*)::int from coldoutbox.leads l
+             where l.workspace_id = s.workspace_id and l.stage_id = s.id and l.archived_at is null) as count
+      from coldoutbox.lead_stages s where s.workspace_id = ${workspaceId}
+     order by s.position, s.name_key`);
+  return rows.rows;
+}
+
+async function assertNameFree(tx: Transaction, table: string, workspaceId: string, name: string, exceptId?: string) {
+  const rows = await tx.execute<{ id: string }>(sql`
+    select id from ${sql.raw(`coldoutbox.${table}`)}
+     where workspace_id = ${workspaceId} and name_key = ${nameKey(name)}
+       and (${exceptId ?? null}::uuid is null or id <> ${exceptId ?? null}::uuid)`);
+  if (rows.rows.length > 0) throw new Conflict('name_taken', `“${name}” is already used. Choose another name.`);
+}
+
+export async function createStage(
+  tx: Transaction,
+  input: { workspaceId: string; name: string; kind: string },
+): Promise<string> {
+  await assertNameFree(tx, 'lead_stages', input.workspaceId, input.name);
+  const id = randomUUID();
+  await tx.execute(sql`
+    insert into coldoutbox.lead_stages (id, workspace_id, name, name_key, kind, position)
+    values (${id}, ${input.workspaceId}, ${input.name}, ${nameKey(input.name)}, ${input.kind},
+            coalesce((select max(position) + 1 from coldoutbox.lead_stages where workspace_id = ${input.workspaceId}), 1))`);
+  return id;
+}
+
+/** Rename a stage, list, tag or source. Returns the old name, or null when it does not exist here. */
+export async function renameNamed(
+  tx: Transaction,
+  table: 'lead_stages' | 'lead_lists' | 'tags' | 'sources',
+  input: { workspaceId: string; id: string; name: string; kind?: string; description?: string | null },
+): Promise<string | null> {
+  const target = sql.raw(`coldoutbox.${table}`);
+  const current = await tx.execute<{ name: string }>(
+    sql`select name from ${target} where workspace_id = ${input.workspaceId} and id = ${input.id} for update`,
+  );
+  const old = current.rows[0]?.name;
+  if (old === undefined) return null;
+  await assertNameFree(tx, table, input.workspaceId, input.name, input.id);
+  await tx.execute(sql`
+    update ${target} set name = ${input.name}, name_key = ${nameKey(input.name)}
+      ${input.kind && table === 'lead_stages' ? sql`, kind = ${input.kind}` : sql``}
+      ${input.description !== undefined && table === 'lead_lists' ? sql`, description = ${input.description}` : sql``}
+     where workspace_id = ${input.workspaceId} and id = ${input.id}`);
+  return old;
+}
+
+/** Remove a stage; its leads move to another stage or to no stage. */
+export async function deleteStage(
+  tx: Transaction,
+  input: { workspaceId: string; id: string; moveTo: string | null },
+): Promise<{ name: string; moved: number } | null> {
+  // Like edits and bulk changes: wait a few seconds for a running import, then say so instead of hanging.
+  await tx.execute(sql`set local lock_timeout = '5s'`);
+  const current = await tx.execute<{ name: string }>(sql`
+    select name from coldoutbox.lead_stages where workspace_id = ${input.workspaceId} and id = ${input.id} for update`);
+  const name = current.rows[0]?.name;
+  if (name === undefined) return null;
+  if (input.moveTo === input.id) throw new Conflict('same_stage', 'Choose a different stage for its leads.');
+  if (input.moveTo) {
+    const target = await tx.execute(
+      sql`select 1 from coldoutbox.lead_stages where workspace_id = ${input.workspaceId} and id = ${input.moveTo}`,
+    );
+    if (target.rows.length === 0) throw new Conflict('stage_not_found', 'The stage to move leads to no longer exists.');
+  }
+  const moved = await tx.execute(sql`
+    update coldoutbox.leads set stage_id = ${input.moveTo}, updated_at = now(), version = version + 1
+     where workspace_id = ${input.workspaceId} and stage_id = ${input.id}`);
+  await tx.execute(
+    sql`delete from coldoutbox.lead_stages where workspace_id = ${input.workspaceId} and id = ${input.id}`,
+  );
+  return { name, moved: moved.rowCount ?? 0 };
+}
+
+export async function reorderStages(tx: Transaction, workspaceId: string, ids: readonly string[]): Promise<boolean> {
+  const existing = await listStages(tx, workspaceId);
+  if (existing.length !== ids.length || !existing.every((s) => ids.includes(s.id))) return false;
+  await tx.execute(sql`
+    update coldoutbox.lead_stages s set position = v.position
+      from (select id, ordinality::int as position from unnest(${uuidArray(ids)}) with ordinality as t(id, ordinality)) v
+     where s.workspace_id = ${workspaceId} and s.id = v.id`);
+  return true;
+}
+
+export interface ListRow {
+  id: string;
+  name: string;
+  description: string | null;
+  count: number;
+}
+
+export async function listLists(tx: Transaction, workspaceId: string): Promise<ListRow[]> {
+  const rows = await tx.execute<ListRow & Record<string, unknown>>(sql`
+    select g.id, g.name, g.description,
+           (select count(*)::int from coldoutbox.list_members m
+              join coldoutbox.leads l on l.workspace_id = m.workspace_id and l.id = m.lead_id and l.archived_at is null
+             where m.workspace_id = g.workspace_id and m.list_id = g.id) as count
+      from coldoutbox.lead_lists g where g.workspace_id = ${workspaceId}
+     order by g.name_key`);
+  return rows.rows;
+}
+
+export async function createList(
+  tx: Transaction,
+  input: { workspaceId: string; name: string; description: string | null; createdBy: string },
+): Promise<string> {
+  await assertNameFree(tx, 'lead_lists', input.workspaceId, input.name);
+  const id = randomUUID();
+  await tx.execute(sql`
+    insert into coldoutbox.lead_lists (id, workspace_id, name, name_key, description, created_by)
+    values (${id}, ${input.workspaceId}, ${input.name}, ${nameKey(input.name)}, ${input.description}, ${input.createdBy})`);
+  return id;
+}
+
+/** Delete a list, a tag or a saved view. Leads stay; only the grouping goes. Returns the name and how many leads it held. */
+export async function deleteNamed(
+  tx: Transaction,
+  table: 'lead_lists' | 'tags' | 'saved_views',
+  input: { workspaceId: string; id: string },
+): Promise<{ name: string; count: number } | null> {
+  const target = sql.raw(`coldoutbox.${table}`);
+  const current = await tx.execute<{ name: string }>(
+    sql`select name from ${target} where workspace_id = ${input.workspaceId} and id = ${input.id} for update`,
+  );
+  const name = current.rows[0]?.name;
+  if (name === undefined) return null;
+  let count = 0;
+  if (table !== 'saved_views') {
+    const members = sql.raw(table === 'tags' ? 'coldoutbox.lead_tags' : 'coldoutbox.list_members');
+    const column = sql.raw(table === 'tags' ? 'tag_id' : 'list_id');
+    const res = await tx.execute<{ n: number }>(
+      sql`select count(*)::int as n from ${members} where workspace_id = ${input.workspaceId} and ${column} = ${input.id}`,
+    );
+    count = res.rows[0]?.n ?? 0;
+  }
+  await tx.execute(sql`delete from ${target} where workspace_id = ${input.workspaceId} and id = ${input.id}`);
+  return { name, count };
+}
+
+export interface ViewRow {
+  id: string;
+  name: string;
+  query: Record<string, unknown>;
+  createdAt: string;
+}
+
+export async function listViews(tx: Transaction, workspaceId: string): Promise<ViewRow[]> {
+  const rows = await tx.execute<ViewRow & Record<string, unknown>>(sql`
+    select id, name, query, created_at::text as "createdAt" from coldoutbox.saved_views
+     where workspace_id = ${workspaceId} order by name_key`);
+  return rows.rows;
+}
+
+/** Save a view under a name; the same name replaces that view's filter. */
+export async function saveView(
+  tx: Transaction,
+  input: { workspaceId: string; name: string; query: Record<string, unknown>; createdBy: string },
+): Promise<string> {
+  const rows = await tx.execute<{ id: string }>(sql`
+    insert into coldoutbox.saved_views (workspace_id, name, name_key, query, created_by)
+    values (${input.workspaceId}, ${input.name}, ${nameKey(input.name)}, ${JSON.stringify(input.query)}::jsonb, ${input.createdBy})
+    on conflict (workspace_id, name_key) do update set name = excluded.name, query = excluded.query
+    returning id`);
+  return rows.rows[0]?.id ?? '';
+}
+
+// ---------------------------------------------------------------------------
+// One lead
+// ---------------------------------------------------------------------------
+
+export interface LeadChanges {
+  fields?: Partial<Record<LeadTextField, string | null>>;
+  priority?: Priority;
+  stageId?: string | null;
+  customFields?: Record<string, string>;
+  tags?: string[];
+}
+
+export type UpdateResult = { kind: 'updated'; changed: string[] } | { kind: 'stale' } | { kind: 'not_found' };
+
+/**
+ * Edit one lead from the version the person saw. Checks are recomputed from
+ * the new values. The address is the lead's identity and is never edited.
+ */
+export async function updateLead(
+  tx: Transaction,
+  input: { workspaceId: string; leadId: string; version: number; changes: LeadChanges },
+): Promise<UpdateResult> {
+  // An import holds lead locks for a few seconds; wait briefly, then let the person retry.
+  await tx.execute(sql`set local lock_timeout = '4s'`);
+  const [row] = await tx
+    .select()
+    .from(leads)
+    .where(and(eq(leads.workspaceId, input.workspaceId), eq(leads.id, input.leadId)))
+    .for('update');
+  if (!row) return { kind: 'not_found' };
+  if (row.version !== input.version) return { kind: 'stale' };
+  const record = recordFromRow(row);
+  const changed: string[] = [];
+  const { changes } = input;
+  for (const [field, value] of Object.entries(changes.fields ?? {}) as [LeadTextField, string | null][]) {
+    if (!(LEAD_TEXT_FIELDS as readonly string[]).includes(field)) continue;
+    if ((record.values[field] ?? null) !== value) {
+      record.values[field] = value;
+      changed.push(field);
+    }
+  }
+  if (changes.priority !== undefined && changes.priority !== record.priority) {
+    record.priority = changes.priority;
+    changed.push('priority');
+  }
+  if (changes.customFields && JSON.stringify(changes.customFields) !== JSON.stringify(record.custom)) {
+    record.custom = changes.customFields;
+    changed.push('custom fields');
+  }
+  let stageChanged = false;
+  if (changes.stageId !== undefined && changes.stageId !== row.stageId) {
+    if (changes.stageId) {
+      const stage = await tx.execute(
+        sql`select 1 from coldoutbox.lead_stages where workspace_id = ${input.workspaceId} and id = ${changes.stageId}`,
+      );
+      if (stage.rows.length === 0) throw new Conflict('stage_not_found', 'That stage no longer exists.');
+    }
+    stageChanged = true;
+    changed.push('stage');
+  }
+  if (changes.tags) {
+    const current = await tx.execute<{ name_key: string }>(sql`
+      select t.name_key from coldoutbox.lead_tags lt join coldoutbox.tags t on t.workspace_id = lt.workspace_id and t.id = lt.tag_id
+       where lt.workspace_id = ${input.workspaceId} and lt.lead_id = ${input.leadId}`);
+    const before = new Set(current.rows.map((r) => r.name_key));
+    const after = new Set(changes.tags.map(nameKey));
+    if (before.size !== after.size || [...after].some((k) => !before.has(k))) {
+      await tx.execute(
+        sql`delete from coldoutbox.lead_tags where workspace_id = ${input.workspaceId} and lead_id = ${input.leadId}`,
+      );
+      const ids = await upsertNames(tx, 'tags', input.workspaceId, changes.tags);
+      for (const id of new Set(ids.values())) {
+        await tx.execute(
+          sql`insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id) values (${input.workspaceId}, ${input.leadId}, ${id})`,
+        );
+      }
+      changed.push('tags');
+    }
+  }
+  if (changed.length === 0) return { kind: 'updated', changed };
+  const columns = leadColumns({
+    record,
+    localPart: row.email.slice(0, row.email.lastIndexOf('@')),
+    emailDomain: row.emailDomain,
+  });
+  const assignments = Object.entries(columns).map(([column, value]) =>
+    column === 'custom_fields'
+      ? sql`${sql.raw(column)} = ${JSON.stringify(value)}::jsonb`
+      : sql`${sql.raw(column)} = ${value}`,
+  );
+  if (stageChanged) assignments.push(sql`stage_id = ${changes.stageId ?? null}`);
+  await tx.execute(sql`
+    update coldoutbox.leads set ${sql.join(assignments, sql`, `)}, updated_at = now(), version = version + 1
+     where workspace_id = ${input.workspaceId} and id = ${input.leadId}`);
+  return { kind: 'updated', changed };
+}
+
+/** Add one lead by hand. Its source record says so. A repeat of an existing address is refused. */
+export async function createManualLead(
+  tx: Transaction,
+  input: {
+    workspaceId: string;
+    email: { email: string; key: string; localPart: string; domain: string; input: string };
+    fields: Partial<Record<LeadTextField, string>>;
+    priority: Priority;
+    tags: string[];
+    createdBy: string;
+    sourceName: string;
+  },
+): Promise<{ kind: 'created'; id: string } | { kind: 'exists'; id: string }> {
+  // The same lock imports take, so a hand-added lead and an import cannot race on one address.
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`coldoutbox:leads:${input.workspaceId}`}))`);
+  const existing = await tx.execute<{ id: string }>(
+    sql`select id from coldoutbox.leads where workspace_id = ${input.workspaceId} and email_key = ${input.email.key}`,
+  );
+  if (existing.rows[0]) return { kind: 'exists', id: existing.rows[0].id };
+  const id = randomUUID();
+  const values = Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, input.fields[f] ?? null])) as Record<
+    LeadTextField,
+    string | null
+  >;
+  if (!values.fullName && (values.firstName || values.lastName)) {
+    values.fullName = [values.firstName, values.lastName].filter(Boolean).join(' ');
+  }
+  const columns = leadColumns({
+    record: { values, priority: input.priority, custom: {}, prior: NO_PRIOR_OUTREACH },
+    localPart: input.email.localPart,
+    emailDomain: input.email.domain,
+  });
+  const names = Object.keys(columns);
+  await tx.execute(sql`
+    insert into coldoutbox.leads (id, workspace_id, email, email_key, email_hash, email_domain, created_via, created_by,
+                                  ${sql.raw(names.join(', '))})
+    values (${id}, ${input.workspaceId}, ${input.email.email}, ${input.email.key}, ${emailHash(input.workspaceId, input.email.key)},
+            ${input.email.domain}, 'manual', ${input.createdBy},
+            ${sql.join(
+              names.map((n) =>
+                n === 'custom_fields' ? sql`${JSON.stringify(columns[n])}::jsonb` : sql`${columns[n]}`,
+              ),
+              sql`, `,
+            )})`);
+  const sources = await upsertNames(tx, 'sources', input.workspaceId, [input.sourceName]);
+  await tx.execute(sql`
+    insert into coldoutbox.lead_source_rows (workspace_id, lead_id, source_id, original_email, added_by)
+    values (${input.workspaceId}, ${id}, ${sources.get(nameKey(input.sourceName)) ?? null}, ${input.email.input}, ${input.createdBy})`);
+  if (input.tags.length > 0) {
+    const tagIds = await upsertNames(tx, 'tags', input.workspaceId, input.tags);
+    for (const tagId of new Set(tagIds.values())) {
+      await tx.execute(
+        sql`insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id) values (${input.workspaceId}, ${id}, ${tagId}) on conflict do nothing`,
+      );
+    }
+  }
+  return { kind: 'created', id };
+}
+
+// ---------------------------------------------------------------------------
+// Bulk changes (1.33): preview the affected count, then apply only if the
+// selection still matches that count.
+// ---------------------------------------------------------------------------
+
+export type Selection = { kind: 'ids'; ids: string[] } | { kind: 'filter'; filter: LeadFilter };
+
+export type BulkAction =
+  | { type: 'set_stage'; stageId: string | null }
+  | { type: 'set_priority'; priority: Priority }
+  | { type: 'add_tag'; tag: string }
+  | { type: 'remove_tag'; tagId: string }
+  | { type: 'add_to_list'; listId: string }
+  | { type: 'remove_from_list'; listId: string }
+  | { type: 'archive' }
+  | { type: 'restore' }
+  | { type: 'do_not_contact' };
+
+export const MAX_BULK = 25_000;
+
+/** The selected leads that exist in this workspace, as a SQL set of IDs. */
+function selectionSql(workspaceId: string, selection: Selection) {
+  return selection.kind === 'ids'
+    ? sql`select l.id from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.id = any(${uuidArray(selection.ids)})`
+    : sql`select l.id from coldoutbox.leads l where ${leadWhere(workspaceId, selection.filter)}`;
+}
+
+/** How many leads a change would actually change; the rest already match. */
+function changesSql(workspaceId: string, action: BulkAction) {
+  switch (action.type) {
+    case 'set_stage':
+      return sql`l.stage_id is distinct from ${action.stageId}::uuid`;
+    case 'set_priority':
+      return sql`l.priority <> ${action.priority}`;
+    case 'add_tag':
+      return sql`not exists (select 1 from coldoutbox.lead_tags t join coldoutbox.tags g on g.workspace_id = t.workspace_id and g.id = t.tag_id
+        where t.workspace_id = l.workspace_id and t.lead_id = l.id and g.name_key = ${nameKey(action.tag)})`;
+    case 'remove_tag':
+      return sql`exists (select 1 from coldoutbox.lead_tags t where t.workspace_id = l.workspace_id and t.lead_id = l.id and t.tag_id = ${action.tagId})`;
+    case 'add_to_list':
+      return sql`not exists (select 1 from coldoutbox.list_members m where m.workspace_id = l.workspace_id and m.lead_id = l.id and m.list_id = ${action.listId})`;
+    case 'remove_from_list':
+      return sql`exists (select 1 from coldoutbox.list_members m where m.workspace_id = l.workspace_id and m.lead_id = l.id and m.list_id = ${action.listId})`;
+    case 'archive':
+      return sql`l.archived_at is null`;
+    case 'restore':
+      return sql`l.archived_at is not null`;
+    case 'do_not_contact':
+      return sql`not exists (select 1 from coldoutbox.suppressions s
+        where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null)`;
+  }
+}
+
+export interface BulkPreview {
+  matched: number;
+  willChange: number;
+  unchanged: number;
+  /** A digest of exactly which leads matched, so a change cannot apply to a different set of the same size. */
+  selectionKey: string;
+}
+
+const SELECTION_KEY = sql`encode(sha256(convert_to(coalesce(string_agg(l.id::text, ',' order by l.id), ''), 'UTF8')), 'hex')`;
+
+export async function previewBulk(
+  tx: Transaction,
+  workspaceId: string,
+  selection: Selection,
+  action: BulkAction,
+): Promise<BulkPreview> {
+  await assertActionTargets(tx, workspaceId, action);
+  const [row] = (
+    await tx.execute<{ matched: number; change: number; key: string }>(sql`
+      select count(*)::int as matched, count(*) filter (where ${changesSql(workspaceId, action)})::int as change,
+             ${SELECTION_KEY} as key
+        from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})`)
+  ).rows;
+  const matched = row?.matched ?? 0;
+  const willChange = row?.change ?? 0;
+  return { matched, willChange, unchanged: matched - willChange, selectionKey: row?.key ?? '' };
+}
+
+async function assertActionTargets(tx: Transaction, workspaceId: string, action: BulkAction): Promise<void> {
+  const check = async (table: string, id: string, message: string) => {
+    const res = await tx.execute(
+      sql`select 1 from ${sql.raw(`coldoutbox.${table}`)} where workspace_id = ${workspaceId} and id = ${id}`,
+    );
+    if (res.rows.length === 0) throw new Conflict('target_not_found', message);
+  };
+  if (action.type === 'set_stage' && action.stageId)
+    await check('lead_stages', action.stageId, 'That stage no longer exists.');
+  if (action.type === 'remove_tag') await check('tags', action.tagId, 'That tag no longer exists.');
+  if (action.type === 'add_to_list' || action.type === 'remove_from_list')
+    await check('lead_lists', action.listId, 'That list no longer exists.');
+}
+
+/**
+ * Apply a bulk change in one transaction. The selection is evaluated again
+ * under lock; if it is no longer exactly the set of leads that was previewed
+ * (same count and the same digest of IDs), nothing changes and the person
+ * reviews again. A filter whose members changed but kept its size is caught.
+ */
+export async function applyBulk(
+  tx: Transaction,
+  input: {
+    workspaceId: string;
+    selection: Selection;
+    action: BulkAction;
+    expectedMatched: number;
+    selectionKey: string;
+    actorUserId: string;
+  },
+): Promise<BulkPreview> {
+  const { workspaceId, action } = input;
+  await tx.execute(sql`set local lock_timeout = '5s'`);
+  // Count before locking, so an oversized selection is refused without locking every row in it.
+  if ((await countSelection(tx, workspaceId, input.selection)) > MAX_BULK)
+    throw new Conflict('too_many', `Change at most ${MAX_BULK.toLocaleString('en')} leads at once.`);
+  const ids = (
+    await tx.execute<{ id: string }>(sql`${selectionSql(workspaceId, input.selection)} order by l.id for update`)
+  ).rows.map((r) => r.id);
+  const changed = () =>
+    new Conflict(
+      'selection_changed',
+      ids.length === input.expectedMatched
+        ? 'Different leads match the selection now. Review it again.'
+        : `The selection now has ${ids.length.toLocaleString('en')} leads, not ${input.expectedMatched.toLocaleString('en')}. Review it again.`,
+    );
+  if (ids.length !== input.expectedMatched || ids.length > MAX_BULK) throw changed();
+  const preview = await previewBulk(tx, workspaceId, { kind: 'ids', ids }, action);
+  if (preview.selectionKey !== input.selectionKey) throw changed();
+  const set = uuidArray(ids);
+  const touch = sql`updated_at = now(), version = version + 1`;
+  switch (action.type) {
+    case 'set_stage':
+      await tx.execute(sql`update coldoutbox.leads set stage_id = ${action.stageId}::uuid, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and stage_id is distinct from ${action.stageId}::uuid`);
+      break;
+    case 'set_priority':
+      await tx.execute(sql`update coldoutbox.leads set priority = ${action.priority}, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and priority <> ${action.priority}`);
+      break;
+    case 'add_tag': {
+      const tagIds = await upsertNames(tx, 'tags', workspaceId, [action.tag]);
+      const tagId = tagIds.get(nameKey(action.tag));
+      // Tags are part of what the editor saves, so a tag change raises the version: an editor
+      // open from before is refused as stale instead of silently undoing this change.
+      await tx.execute(sql`with added as (
+          insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id)
+          select ${workspaceId}, id, ${tagId} from unnest(${set}) as id on conflict do nothing returning lead_id)
+        update coldoutbox.leads set ${touch}
+         where workspace_id = ${workspaceId} and id in (select lead_id from added)`);
+      break;
+    }
+    case 'remove_tag':
+      await tx.execute(sql`with removed as (
+          delete from coldoutbox.lead_tags
+           where workspace_id = ${workspaceId} and tag_id = ${action.tagId} and lead_id = any(${set}) returning lead_id)
+        update coldoutbox.leads set ${touch}
+         where workspace_id = ${workspaceId} and id in (select lead_id from removed)`);
+      break;
+    case 'add_to_list':
+      await tx.execute(sql`insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)
+        select ${workspaceId}, ${action.listId}, id, ${input.actorUserId} from unnest(${set}) as id on conflict do nothing`);
+      break;
+    case 'remove_from_list':
+      await tx.execute(
+        sql`delete from coldoutbox.list_members where workspace_id = ${workspaceId} and list_id = ${action.listId} and lead_id = any(${set})`,
+      );
+      break;
+    case 'archive':
+      await tx.execute(sql`update coldoutbox.leads set archived_at = now(), archived_by = ${input.actorUserId}, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is null`);
+      break;
+    case 'restore':
+      // Restoring never lifts a do-not-contact entry: that list is separate from leads.
+      await tx.execute(sql`update coldoutbox.leads set archived_at = null, archived_by = null, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is not null`);
+      break;
+    case 'do_not_contact': {
+      const hashes = await tx.execute<{ email_hash: string }>(
+        sql`select email_hash from coldoutbox.leads where workspace_id = ${workspaceId} and id = any(${set})`,
+      );
+      await addManualSuppressions(tx, {
+        workspaceId,
+        emailHashes: hashes.rows.map((r) => r.email_hash),
+        note: null,
+        createdBy: input.actorUserId,
+      });
+      break;
+    }
+  }
+  return preview;
+}
+
+// ---------------------------------------------------------------------------
+// Export (1.36)
+// ---------------------------------------------------------------------------
+
+export interface ExportRow {
+  email: string;
+  values: Record<LeadTextField, string | null>;
+  priority: number;
+  custom: Record<string, string>;
+  stage: string | null;
+  tags: string[];
+  lists: string[];
+  sources: string[];
+  supplier: string | null;
+  supplierCheckedOn: string | null;
+  suppressed: boolean;
+  priorState: string;
+  priorEmailsSent: number | null;
+  priorInitialOn: string | null;
+  priorFollowUp1On: string | null;
+  priorFollowUp2On: string | null;
+  companyMatch: string;
+  shared: boolean;
+  disposable: boolean;
+  domainState: string | null;
+  mailRoute: string | null;
+  domainCheckedAt: string | null;
+  archived: boolean;
+  createdAt: string;
+}
+
+/** Every lead in the selection, in creation order, with the facts an export carries. */
+export async function exportRows(tx: Transaction, workspaceId: string, selection: Selection): Promise<ExportRow[]> {
+  const cols = sql.raw(LEAD_TEXT_FIELDS.map((f) => `l.${COLUMN[f]} as "${f}"`).join(', '));
+  const rows = await tx.execute(sql`
+    select l.email, ${cols}, l.priority, l.custom_fields, st.name as stage,
+           coalesce((select array_agg(t.name order by t.name_key) from coldoutbox.lead_tags lt
+             join coldoutbox.tags t on t.workspace_id = lt.workspace_id and t.id = lt.tag_id
+            where lt.workspace_id = l.workspace_id and lt.lead_id = l.id), '{}') as tags,
+           coalesce((select array_agg(g.name order by g.name_key) from coldoutbox.list_members m
+             join coldoutbox.lead_lists g on g.workspace_id = m.workspace_id and g.id = m.list_id
+            where m.workspace_id = l.workspace_id and m.lead_id = l.id), '{}') as lists,
+           coalesce((select array_agg(distinct s.name) from coldoutbox.lead_source_rows r
+             join coldoutbox.sources s on s.workspace_id = r.workspace_id and s.id = r.source_id
+            where r.workspace_id = l.workspace_id and r.lead_id = l.id), '{}') as sources,
+           (select r.supplier_label from coldoutbox.lead_source_rows r
+             where r.workspace_id = l.workspace_id and r.lead_id = l.id and r.supplier_class <> 'none'
+             order by r.added_at desc limit 1) as supplier,
+           (select to_char(r.supplier_checked_on, 'YYYY-MM-DD') from coldoutbox.lead_source_rows r
+             where r.workspace_id = l.workspace_id and r.lead_id = l.id and r.supplier_checked_on is not null
+             order by r.added_at desc limit 1) as supplier_checked_on,
+           exists (select 1 from coldoutbox.suppressions s
+             where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null) as suppressed,
+           l.prior_state, l.prior_emails_sent,
+           to_char(l.prior_initial_on, 'YYYY-MM-DD') as prior_initial_on,
+           to_char(l.prior_follow_up_1_on, 'YYYY-MM-DD') as prior_follow_up_1_on,
+           to_char(l.prior_follow_up_2_on, 'YYYY-MM-DD') as prior_follow_up_2_on,
+           l.company_match, l.is_shared, l.is_disposable, d.domain_state, d.mail_route,
+           d.checked_at::text as domain_checked_at, l.archived_at is not null as archived, l.created_at::text as created_at
+      from coldoutbox.leads l
+      left join coldoutbox.lead_stages st on st.workspace_id = l.workspace_id and st.id = l.stage_id
+      left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
+     where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})
+     order by l.created_at, l.id`);
+  return rows.rows.map((r) => ({
+    email: r.email as string,
+    values: Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, (r[f] as string | null) ?? null])) as Record<
+      LeadTextField,
+      string | null
+    >,
+    priority: r.priority as number,
+    custom: r.custom_fields as Record<string, string>,
+    stage: r.stage as string | null,
+    tags: r.tags as string[],
+    lists: r.lists as string[],
+    sources: r.sources as string[],
+    supplier: r.supplier as string | null,
+    supplierCheckedOn: r.supplier_checked_on as string | null,
+    suppressed: r.suppressed as boolean,
+    priorState: r.prior_state as string,
+    priorEmailsSent: r.prior_emails_sent as number | null,
+    priorInitialOn: r.prior_initial_on as string | null,
+    priorFollowUp1On: r.prior_follow_up_1_on as string | null,
+    priorFollowUp2On: r.prior_follow_up_2_on as string | null,
+    companyMatch: r.company_match as string,
+    shared: r.is_shared as boolean,
+    disposable: r.is_disposable as boolean,
+    domainState: r.domain_state as string | null,
+    mailRoute: r.mail_route as string | null,
+    domainCheckedAt: r.domain_checked_at as string | null,
+    archived: r.archived as boolean,
+    createdAt: r.created_at as string,
+  }));
+}
+
+/** Lead IDs a selection covers, for a guard on size. */
+export async function countSelection(tx: Transaction, workspaceId: string, selection: Selection): Promise<number> {
+  const [row] = (
+    await tx.execute<{ n: number }>(sql`select count(*)::int as n from (${selectionSql(workspaceId, selection)}) s`)
+  ).rows;
+  return row?.n ?? 0;
+}

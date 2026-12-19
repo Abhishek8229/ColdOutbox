@@ -18,10 +18,47 @@ export const ACTIVITY_ACTIONS = [
   'member.removed',
   'member.left',
   'ownership.transferred',
+  'import.uploaded',
+  'import.confirmed',
+  'import.completed',
+  'import.failed',
+  'import.cancelled',
+  'import.retried',
+  'lead.created',
+  'lead.updated',
+  'lead.do_not_contact_withdrawn',
+  'leads.bulk_changed',
+  'leads.exported',
+  'leads.do_not_contact',
+  'leads.domain_checks_requested',
+  'tag.renamed',
+  'tag.deleted',
+  'source.renamed',
+  'list.created',
+  'list.renamed',
+  'list.deleted',
+  'stage.created',
+  'stage.renamed',
+  'stage.deleted',
+  'stage.reordered',
+  'view.saved',
+  'view.deleted',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
-export const ACTIVITY_SUBJECTS = ['workspace', 'invitation', 'member'] as const;
+export const ACTIVITY_SUBJECTS = [
+  'workspace',
+  'invitation',
+  'member',
+  'import',
+  'lead',
+  'leads',
+  'tag',
+  'source',
+  'list',
+  'stage',
+  'view',
+] as const;
 export type ActivitySubject = (typeof ACTIVITY_SUBJECTS)[number];
 
 export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
@@ -35,6 +72,31 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'member.removed': 'Member removed',
   'member.left': 'Member left',
   'ownership.transferred': 'Ownership transferred',
+  'import.uploaded': 'File uploaded for import',
+  'import.confirmed': 'Import started',
+  'import.completed': 'Import finished',
+  'import.failed': 'Import failed',
+  'import.cancelled': 'Import cancelled',
+  'import.retried': 'Import retried',
+  'lead.created': 'Lead added',
+  'lead.updated': 'Lead edited',
+  'lead.do_not_contact_withdrawn': 'Do-not-contact withdrawn',
+  'leads.bulk_changed': 'Leads changed in bulk',
+  'leads.exported': 'Leads exported',
+  'leads.do_not_contact': 'Leads marked do not contact',
+  'leads.domain_checks_requested': 'Domain checks requested',
+  'tag.renamed': 'Tag renamed',
+  'tag.deleted': 'Tag deleted',
+  'source.renamed': 'Source renamed',
+  'list.created': 'List created',
+  'list.renamed': 'List renamed',
+  'list.deleted': 'List deleted',
+  'stage.created': 'Stage added',
+  'stage.renamed': 'Stage renamed',
+  'stage.deleted': 'Stage removed',
+  'stage.reordered': 'Stages reordered',
+  'view.saved': 'View saved',
+  'view.deleted': 'View deleted',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -52,4 +114,29 @@ export const activityReason = {
   left: (role: Role) => `Left the workspace. Previous role: ${ROLE_LABELS[role]}.`,
   transferred: (newRoleForPrevious: Role) =>
     `Ownership handed over. The previous owner is now ${ROLE_LABELS[newRoleForPrevious]}.`,
+  importUploaded: (rows: number) => `${count(rows)} rows staged for review. Nothing was imported yet.`,
+  importConfirmed: (rows: number) => `A person reviewed the preview of ${count(rows)} rows and started the import.`,
+  importCompleted: (c: { created: number; updated: number; unchanged: number; notImported: number }) =>
+    `${count(c.created)} new, ${count(c.updated)} updated, ${count(c.unchanged)} already present, ${count(c.notImported)} rows not imported.`,
+  importFailed: () => 'The import stopped with an error. No leads were changed.',
+  importCancelled: () => 'Cancelled before importing. The staged rows were removed.',
+  importRetried: () => 'Started again. Nothing from the earlier attempt had been kept.',
+  leadCreated: () => 'Added by hand.',
+  leadUpdated: (fields: readonly string[]) => `Changed: ${fields.join(', ')}.`,
+  bulkChanged: (n: number, what: string) => `${what} for ${count(n)} leads, after a preview of the same count.`,
+  exported: (n: number) => `${count(n)} leads exported to CSV with spreadsheet-safe values.`,
+  doNotContact: (n: number) => `${count(n)} addresses added to the do-not-contact list.`,
+  doNotContactWithdrawn: () => 'A manual do-not-contact entry was withdrawn by an owner, with a reason.',
+  domainChecksRequested: (n: number) => `Domain checks queued for ${count(n)} domains.`,
+  nameChanged: (from: string, to: string) => `Renamed from "${from}" to "${to}".`,
+  created: (name: string) => `"${name}" created.`,
+  deleted: (name: string, n: number) => `"${name}" removed from ${count(n)} leads and deleted.`,
+  stageDeleted: (name: string, n: number, into: string) => `"${name}" removed. ${count(n)} leads moved to "${into}".`,
+  reordered: () => 'The order of stages changed.',
+  stageKindChanged: (name: string, kind: string) => `"${name}" now counts as "${kind}".`,
+  viewSaved: (name: string) => `Saved the view "${name}".`,
 };
+
+function count(n: number): string {
+  return n.toLocaleString('en');
+}

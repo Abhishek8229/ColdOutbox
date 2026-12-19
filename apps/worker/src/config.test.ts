@@ -25,4 +25,12 @@ describe('loadWorkerConfig', () => {
   it('refuses a weak database password in production', () => {
     expect(() => loadWorkerConfig({ ...base, APP_ENV: 'production' })).toThrow(/at least 16 characters/);
   });
+
+  it('checks domains by default, but never sends DNS queries in tests unless asked', () => {
+    expect(loadWorkerConfig(base).DOMAIN_CHECKS).toBe('dns');
+    expect(loadWorkerConfig({ ...base, APP_ENV: 'test' }).DOMAIN_CHECKS).toBe('off');
+    expect(loadWorkerConfig({ ...base, DOMAIN_CHECKS: 'off' }).DOMAIN_CHECKS).toBe('off');
+    expect(loadWorkerConfig({ ...base, APP_ENV: 'test', DOMAIN_CHECKS: 'fixture' }).DOMAIN_CHECKS).toBe('fixture');
+    expect(() => loadWorkerConfig({ ...base, DOMAIN_CHECKS: 'fixture' })).toThrow(/only for automated tests/);
+  });
 });

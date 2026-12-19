@@ -5,9 +5,14 @@ interface Props {
   title: string;
   children: ReactNode;
   confirmLabel: string;
+  /** Working: nothing can be pressed and the dialog stays open until the work ends. */
   busy?: boolean;
+  /** Only the confirm button is unavailable (nothing to confirm yet); Cancel and Escape still close. */
+  confirmDisabled?: boolean;
   error?: string | null;
   tone?: 'danger' | 'primary';
+  /** The ID of a form in the body: the confirm button submits it, so Enter in a field confirms too. */
+  formId?: string;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -22,8 +27,10 @@ export function ConfirmDialog({
   children,
   confirmLabel,
   busy = false,
+  confirmDisabled = false,
   error = null,
   tone = 'danger',
+  formId,
   onConfirm,
   onClose,
 }: Props) {
@@ -65,10 +72,11 @@ export function ConfirmDialog({
           Cancel
         </button>
         <button
-          type="button"
+          type={formId ? 'submit' : 'button'}
+          form={formId}
           className={tone === 'danger' ? 'btn btn--danger' : 'btn btn--primary'}
-          onClick={onConfirm}
-          disabled={busy}
+          onClick={formId ? undefined : onConfirm}
+          disabled={busy || confirmDisabled}
         >
           {busy ? 'Working…' : confirmLabel}
         </button>

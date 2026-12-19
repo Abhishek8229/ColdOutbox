@@ -65,8 +65,8 @@ export function AppShell() {
     if (next === workspaceId) return;
     // Drop the previous workspace's data before showing the next one.
     client.removeQueries({ queryKey: ['workspace', workspaceId] });
-    const section = location.pathname.split('/')[3];
-    void navigate(`/w/${next}${section === 'team' || section === 'activity' ? `/${section}` : ''}`);
+    const section = location.pathname.split('/')[3] ?? '';
+    void navigate(`/w/${next}${['team', 'activity', 'leads', 'imports'].includes(section) ? `/${section}` : ''}`);
   };
 
   const permissions = new Set(detail.data?.permissions ?? []);
@@ -126,6 +126,16 @@ export function AppShell() {
             <NavLink end to={`/w/${workspaceId}`} className="tab">
               Home
             </NavLink>
+            {permissions.has('leads.view') ? (
+              <>
+                <NavLink to={`/w/${workspaceId}/leads`} className="tab">
+                  Leads
+                </NavLink>
+                <NavLink to={`/w/${workspaceId}/imports`} className="tab">
+                  Imports
+                </NavLink>
+              </>
+            ) : null}
             <NavLink to={`/w/${workspaceId}/team`} className="tab">
               Team
             </NavLink>
