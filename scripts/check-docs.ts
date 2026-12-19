@@ -15,7 +15,17 @@ import {
 } from './lib/docs-check.ts';
 
 const root = resolve(import.meta.dirname, '..');
-const skipDirs = new Set(['node_modules', '.git', 'dist', 'coverage', 'test-results', 'playwright-report', '.tools', '.pnpm-store', 'reports']);
+const skipDirs = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'coverage',
+  'test-results',
+  'playwright-report',
+  '.tools',
+  '.pnpm-store',
+  'reports',
+]);
 
 function markdownFiles(dir: string): string[] {
   const found: string[] = [];

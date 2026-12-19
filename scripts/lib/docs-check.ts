@@ -151,9 +151,11 @@ export function validateScopeRegister(register: ScopeRegister, expected: ScopeEx
   }
 
   const postmaster = confirmed.get('2.06');
-  if (postmaster !== 'S10') problems.push(`Google Postmaster Tools (2.06) must be the last stage S10, found ${postmaster ?? 'missing'}`);
+  if (postmaster !== 'S10')
+    problems.push(`Google Postmaster Tools (2.06) must be the last stage S10, found ${postmaster ?? 'missing'}`);
   for (const [id, stage] of confirmed) {
-    if (id !== '2.06' && stage === 'S10') problems.push(`Only Google Postmaster Tools may be scheduled in S10, found ${id}`);
+    if (id !== '2.06' && stage === 'S10')
+      problems.push(`Only Google Postmaster Tools may be scheduled in S10, found ${id}`);
   }
   return problems;
 }

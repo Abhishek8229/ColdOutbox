@@ -6,7 +6,14 @@
  */
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { decide, evaluateJobs, evaluateReports, summariseJUnit, type JobResult, type ReportSummary } from './lib/ci-gate.ts';
+import {
+  decide,
+  evaluateJobs,
+  evaluateReports,
+  summariseJUnit,
+  type JobResult,
+  type ReportSummary,
+} from './lib/ci-gate.ts';
 
 const list = (value: string | undefined): string[] =>
   (value ?? '')

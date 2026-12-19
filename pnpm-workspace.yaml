@@ -1,0 +1,7 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Fail fast on an unsupported Node.js version and pin exact versions on add.
+engineStrict: true
+saveExact: true

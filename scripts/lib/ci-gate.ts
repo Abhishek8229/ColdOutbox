@@ -62,14 +62,23 @@ export function evaluateReports(summaries: readonly ReportSummary[]): string[] {
   for (const s of summaries) {
     if (s.files === 0) problems.push(`Test report "${s.name}" is missing.`);
     else if (s.tests === 0) problems.push(`Test report "${s.name}" contains zero tests.`);
-    if (s.failures > 0 || s.errors > 0) problems.push(`Test report "${s.name}" has ${s.failures} failure(s) and ${s.errors} error(s).`);
-    if (s.skipped > 0) problems.push(`Test report "${s.name}" skipped ${s.skipped} test(s). Required suites may not skip tests.`);
+    if (s.failures > 0 || s.errors > 0)
+      problems.push(`Test report "${s.name}" has ${s.failures} failure(s) and ${s.errors} error(s).`);
+    if (s.skipped > 0)
+      problems.push(`Test report "${s.name}" skipped ${s.skipped} test(s). Required suites may not skip tests.`);
   }
   return problems;
 }
 
-export function decide(jobProblems: readonly string[], reportProblems: readonly string[], summaries: readonly ReportSummary[]): GateDecision {
-  const lines = summaries.map((s) => `report ${s.name}: ${s.tests} tests, ${s.failures} failures, ${s.errors} errors, ${s.skipped} skipped (${s.files} file(s))`);
+export function decide(
+  jobProblems: readonly string[],
+  reportProblems: readonly string[],
+  summaries: readonly ReportSummary[],
+): GateDecision {
+  const lines = summaries.map(
+    (s) =>
+      `report ${s.name}: ${s.tests} tests, ${s.failures} failures, ${s.errors} errors, ${s.skipped} skipped (${s.files} file(s))`,
+  );
   const problems = [...jobProblems, ...reportProblems];
   return { passed: problems.length === 0, lines: [...lines, ...problems] };
 }

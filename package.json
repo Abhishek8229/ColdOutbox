@@ -1,5 +1,6 @@
 {
   "name": "coldoutbox",
+  "version": "0.0.0",
   "private": true,
   "description": "Cold email made simple. Built for inboxes. No cost to start. Low cost to run.",
   "type": "module",
@@ -8,9 +9,24 @@
     "node": ">=24.12.0 <25"
   },
   "scripts": {
-    "docs:check": "markdownlint-cli2 && node scripts/check-docs.ts"
+    "docs:check": "markdownlint-cli2 && node scripts/check-docs.ts",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "eslint . --max-warnings 0",
+    "typecheck": "tsc -p tsconfig.json && pnpm -r --workspace-concurrency=1 typecheck",
+    "test": "vitest run --project unit",
+    "build": "pnpm -r build"
   },
   "devDependencies": {
-    "markdownlint-cli2": "0.25.0"
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.5",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "globals": "17.15.0",
+    "markdownlint-cli2": "0.25.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
   }
 }

@@ -8,29 +8,27 @@
 
 Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTURE.md#build-sequence). This list only tracks status.
 
-| Stage | Deliverable | Status |
-|---|---|---|
-| S00 | Reproducible project and CI | In progress |
-| S01 | Google-only login, teams, data isolation and provider feasibility | Not started |
-| S02 | Import, field checks and lead tracker | Not started |
-| S03 | Google and Microsoft mailbox adapters, read-only inbox | Not started |
-| S04 | Domain checks, protection and recipient history | Not started |
-| S05 | Manual campaigns, approvals and simulation | Not started |
-| S06 | Worker dispatch, manual replies and manual placement tests | Not started |
-| S07 | Results, variants and optional AI | Not started |
-| S08 | Trial, personal keys and one-time top-ups | Not started |
-| S09 | Portable installation, abuse controls, restore and release rehearsal | Not started |
-| S10 | Google Postmaster Tools, last | Not started |
+| Stage | Deliverable                                                          | Status      |
+| ----- | -------------------------------------------------------------------- | ----------- |
+| S00   | Reproducible project and CI                                          | In progress |
+| S01   | Google-only login, teams, data isolation and provider feasibility    | Not started |
+| S02   | Import, field checks and lead tracker                                | Not started |
+| S03   | Google and Microsoft mailbox adapters, read-only inbox               | Not started |
+| S04   | Domain checks, protection and recipient history                      | Not started |
+| S05   | Manual campaigns, approvals and simulation                           | Not started |
+| S06   | Worker dispatch, manual replies and manual placement tests           | Not started |
+| S07   | Results, variants and optional AI                                    | Not started |
+| S08   | Trial, personal keys and one-time top-ups                            | Not started |
+| S09   | Portable installation, abuse controls, restore and release rehearsal | Not started |
+| S10   | Google Postmaster Tools, last                                        | Not started |
 
 ## S00 milestones
 
-| Milestone | Status |
-|---|---|
-| M0 Repository bootstrap on `main`: owner documents, repository configuration, documentation check and gate | In progress |
-| M1 Workspace toolchain, shared runtime package and unit tests | Not started |
-| M2 PostgreSQL, migrations, job queue and worker with integration tests | Not started |
-| M3 API, web shell, browser tests and smoke tests | Not started |
-| M4 Final reviews, gate rehearsal, pull request and merge | Not started |
+- **M0 Repository bootstrap on `main`.** Done. Owner documents, repository configuration, documentation check and gate. Commit `a8ecd65`, CI run [50466592579](https://github.com/Abhishek8229/ColdOutbox/actions/runs/50466592579) passed (docs, gate).
+- **M1 Workspace toolchain, shared runtime package and unit tests.** In progress on `feat/s00-engineering-foundation`.
+- **M2 PostgreSQL, migrations, job queue and worker with integration tests.** Not started.
+- **M3 API, web shell, browser tests and smoke tests.** Not started.
+- **M4 Final reviews, gate rehearsal, pull request and merge.** Not started.
 
 ## Resuming after an interruption
 
