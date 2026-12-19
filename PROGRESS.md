@@ -25,9 +25,9 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 ## S00 milestones
 
 - **M0 Repository bootstrap on `main`.** Done. Owner documents, repository configuration, documentation check and gate. Commit `a8ecd65`, CI run [50466592579](https://github.com/Abhishek8229/ColdOutbox/actions/runs/50466592579) passed (docs, gate).
-- **M1 Workspace toolchain, shared runtime package and unit tests.** In progress on `feat/s00-engineering-foundation`.
-- **M2 PostgreSQL, migrations, job queue and worker with integration tests.** Not started.
-- **M3 API, web shell, browser tests and smoke tests.** Not started.
+- **M1 Workspace toolchain, shared runtime package and unit tests.** Done. Commits `204047b` and `a16e02c` (gate artifact-layout fix). CI run [50467658625](https://github.com/Abhishek8229/ColdOutbox/actions/runs/50467658625) passed docs, quality, unit (58 tests) and gate.
+- **M2 PostgreSQL, migrations, job queue and worker with integration tests.** Pushed for CI. Local: 75 unit tests and 31 integration tests pass on Windows.
+- **M3 API, web shell, browser tests and smoke tests.** In progress.
 - **M4 Final reviews, gate rehearsal, pull request and merge.** Not started.
 
 ## Resuming after an interruption

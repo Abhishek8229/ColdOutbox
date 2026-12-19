@@ -5,3 +5,16 @@ packages:
 # Fail fast on an unsupported Node.js version and pin exact versions on add.
 engineStrict: true
 saveExact: true
+
+# Dependency install scripts are denied unless reviewed. esbuild ships its
+# binary through a platform package, so its optional install check is not needed.
+allowBuilds:
+  esbuild: false
+
+# Patched versions for advisories in development-only tools. Both tools are
+# exercised by CI (docs check, migration generation check) after the override.
+# - esbuild GHSA-67mh-4wv8-2f99, via drizzle-kit > @esbuild-kit/core-utils
+# - katex GHSA-238p-pmpm-9mq7, via markdownlint-cli2 > micromark-extension-math
+overrides:
+  '@esbuild-kit/core-utils>esbuild': 0.25.12
+  'micromark-extension-math>katex': 0.18.2

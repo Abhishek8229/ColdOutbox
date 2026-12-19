@@ -1,0 +1,94 @@
+import { PgBoss, type JobWithMetadata, type Queue } from 'pg-boss';
+import type { Logger } from '@coldoutbox/runtime';
+
+/**
+ * The PostgreSQL-backed job queue. pg-boss keeps its tables in its own schema.
+ * Only `db:migrate` installs or upgrades that schema; the API and worker run
+ * with `migrate: false` under the runtime role. Jobs carry record IDs only,
+ * never raw files, tokens or message content.
+ */
+
+export const QUEUE_SCHEMA = 'pgboss';
+
+export const DIAGNOSTIC_QUEUE = 'diagnostic-run';
+
+export interface DiagnosticJobData {
+  runId: string;
+}
+
+/** Every queue the application uses. Created and updated by db:migrate. */
+export const QUEUE_DEFINITIONS: readonly Queue[] = [
+  {
+    name: DIAGNOSTIC_QUEUE,
+    policy: 'standard',
+    retryLimit: 2,
+    retryDelay: 1,
+    retryBackoff: false,
+    expireInSeconds: 60,
+    heartbeatSeconds: 10,
+  },
+];
+
+export type BossRole = 'api' | 'worker' | 'migrate';
+
+export interface BossOptions {
+  connectionString: string;
+  role: BossRole;
+  logger: Logger;
+  max?: number;
+  /** How often the worker's supervisor recovers expired or stalled jobs (also sets the supervise interval). */
+  monitorIntervalSeconds?: number;
+}
+
+export function createBoss(options: BossOptions): PgBoss {
+  const boss = new PgBoss({
+    connectionString: options.connectionString,
+    schema: QUEUE_SCHEMA,
+    application_name: `coldoutbox-${options.role}`,
+    max: options.max ?? 4,
+    migrate: options.role === 'migrate',
+    // Only the worker runs maintenance and stalled-job recovery.
+    supervise: options.role === 'worker',
+    schedule: false,
+    registerInstance: options.role === 'worker',
+    instanceName: `coldoutbox-${options.role}`,
+    // The supervise timer drives stalled-job recovery, so it follows the monitor interval.
+    ...(options.monitorIntervalSeconds
+      ? {
+          monitorIntervalSeconds: options.monitorIntervalSeconds,
+          superviseIntervalSeconds: options.monitorIntervalSeconds,
+        }
+      : {}),
+    openTelemetry: { enabled: false },
+  });
+  boss.on('error', (err: unknown) => {
+    options.logger.error({ err }, 'job queue error');
+  });
+  boss.on('warning', (warning: unknown) => {
+    options.logger.warn({ warning }, 'job queue warning');
+  });
+  return boss;
+}
+
+/** Create missing queues and bring existing ones in line with QUEUE_DEFINITIONS. */
+export async function ensureQueues(boss: PgBoss): Promise<void> {
+  for (const definition of QUEUE_DEFINITIONS) {
+    const {
+      name,
+      policy: _policy,
+      partition: _partition,
+      heartbeatSeconds: _heartbeat,
+      deadLetter,
+      ...rest
+    } = definition;
+    const existing = await boss.getQueue(name);
+    if (existing === null) await boss.createQueue(name, definition);
+    else await boss.updateQueue(name, { ...rest, ...(deadLetter ? { deadLetter } : {}) });
+  }
+}
+
+/** One job by ID with its state and metadata, or null when it does not exist. */
+export async function findJob<T = object>(boss: PgBoss, queue: string, id: string): Promise<JobWithMetadata<T> | null> {
+  const [job] = await boss.findJobs<T>(queue, { id, limit: 1 });
+  return job ?? null;
+}

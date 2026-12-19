@@ -76,10 +76,45 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  integration:
+    name: integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The same setup path a developer uses: generated .env, isolated Compose
+      # database, owner and runtime roles. Passwords are random for this run.
+      - run: pnpm setup:local
+      - run: pnpm db:migrate
+      - run: pnpm test:integration
+        env:
+          JUNIT_OUTPUT: reports/integration/junit.xml
+      - name: Show database logs on failure
+        if: ${{ failure() }}
+        run: docker compose -f ops/local/compose.yaml --env-file .env logs --tail 200 postgres
+      - name: Stop database
+        if: ${{ always() }}
+        run: docker compose -f ops/local/compose.yaml --env-file .env down --volumes
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ always() }}
+        with:
+          name: report-integration
+          path: reports/
+          if-no-files-found: error
+          retention-days: 7
+
   gate:
     name: gate
     if: ${{ always() }}
-    needs: [docs, quality, unit]
+    needs: [docs, quality, unit, integration]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -99,6 +134,6 @@ jobs:
       - name: Require every job to succeed with real test reports
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          REQUIRED_JOBS: docs,quality,unit
-          REQUIRED_REPORTS: unit
+          REQUIRED_JOBS: docs,quality,unit,integration
+          REQUIRED_REPORTS: unit,integration
         run: node scripts/ci-gate.ts reports

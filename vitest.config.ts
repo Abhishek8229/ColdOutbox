@@ -1,11 +1,24 @@
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 
-/** Resolve workspace packages to their TypeScript sources during tests. */
-const conditions = ['@coldoutbox/source', 'module', 'node', 'import', 'default'];
+// Local runs read the database administrator URL from the .env file written by
+// `pnpm setup:local`. Existing environment variables always win.
+if (existsSync('.env')) process.loadEnvFile('.env');
 
+const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
+/**
+ * Tests run against workspace TypeScript sources, not built output. Explicit
+ * aliases keep third-party packages on their normal resolution rules.
+ */
 const shared = {
-  resolve: { conditions },
-  ssr: { resolve: { conditions, externalConditions: ['@coldoutbox/source'] } },
+  resolve: {
+    alias: {
+      '@coldoutbox/runtime': source('./packages/runtime/src/index.ts'),
+      '@coldoutbox/db': source('./packages/db/src/index.ts'),
+    },
+  },
 };
 
 /** CI sets JUNIT_OUTPUT so the gate job can verify real test counts. */
@@ -22,6 +35,20 @@ export default defineConfig({
           environment: 'node',
           include: ['packages/*/src/**/*.test.ts', 'apps/*/src/**/*.test.ts', 'scripts/**/*.test.ts'],
           exclude: ['**/*.int.test.ts', '**/node_modules/**', '**/dist/**'],
+        },
+      },
+      {
+        ...shared,
+        test: {
+          name: 'integration',
+          environment: 'node',
+          include: ['tests/integration/**/*.int.test.ts'],
+          globalSetup: ['tests/support/vitest-global-setup.ts'],
+          // Files run one at a time: each starts workers and connection pools, and
+          // timing-sensitive shutdown tests stay deterministic on small machines.
+          fileParallelism: false,
+          testTimeout: 90_000,
+          hookTimeout: 60_000,
         },
       },
     ],
