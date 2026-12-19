@@ -3,6 +3,7 @@ import { Link, Navigate, createBrowserRouter, useRouteError } from 'react-router
 import { AppShell } from './components/AppShell.tsx';
 import { ErrorNotice, Splash, useDocumentTitle } from './components/common.tsx';
 import { DevStatusPage } from './pages/DevStatusPage.tsx';
+import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
 import { SignInPage } from './pages/SignInPage.tsx';
 import { TeamPage } from './pages/TeamPage.tsx';
@@ -90,6 +91,7 @@ export const router = createBrowserRouter([
           { path: 'team', element: <TeamPage /> },
         ],
       },
+      { path: '/invite', element: <InvitationPage /> },
       { path: '/dev/status', element: <DevStatusPage /> },
       { path: '*', element: <NotFoundPage /> },
     ],

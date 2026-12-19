@@ -1,9 +1,11 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   check,
   foreignKey,
   index,
   integer,
+  jsonb,
   pgSchema,
   primaryKey,
   text,
@@ -204,5 +206,89 @@ export const memberships = appSchema.table(
     foreignKey({ name: 'memberships_user_fk', columns: [table.userId], foreignColumns: [users.id] }),
     index('memberships_user_id_idx').on(table.userId),
     check('memberships_role_check', sql`${table.role} in ('owner', 'operator', 'reviewer', 'viewer')`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S01: invitations and activity history. Row security in
+// 0004_s01_team_row_security.sql.
+// ---------------------------------------------------------------------------
+
+export const INVITATION_ROLES = ['operator', 'reviewer', 'viewer'] as const;
+
+/**
+ * A private invitation link. The link carries a random secret; only its SHA-256
+ * is stored. Bound to one normalised email address and one role. Used once.
+ * Names are snapshots so the invited person can see who invited them without
+ * reading the workspace's member list.
+ */
+export const invitations = appSchema.table(
+  'invitations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    email: text('email').notNull(),
+    role: text('role').$type<(typeof INVITATION_ROLES)[number]>().notNull(),
+    tokenHash: text('token_hash').notNull().unique('invitations_token_hash_unique'),
+    workspaceName: text('workspace_name').notNull(),
+    inviterName: text('inviter_name').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true }),
+    revokedBy: uuid('revoked_by'),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    acceptedBy: uuid('accepted_by'),
+    declinedAt: timestamp('declined_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('invitations_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({ name: 'invitations_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    foreignKey({ name: 'invitations_created_by_fk', columns: [table.createdBy], foreignColumns: [users.id] }),
+    foreignKey({ name: 'invitations_accepted_by_fk', columns: [table.acceptedBy], foreignColumns: [users.id] }),
+    index('invitations_workspace_created_idx').on(table.workspaceId, table.createdAt.desc()),
+    check('invitations_role_check', sql`${table.role} in ('operator', 'reviewer', 'viewer')`),
+    check('invitations_token_hash_check', sha256Hex('token_hash')),
+    check(
+      'invitations_email_check',
+      sql`char_length(${table.email}) between 3 and 254 and ${table.email} = lower(${table.email})`,
+    ),
+    check(
+      'invitations_single_outcome_check',
+      sql`num_nonnulls(${table.revokedAt}, ${table.acceptedAt}, ${table.declinedAt}) <= 1`,
+    ),
+    check('invitations_accepted_check', sql`(${table.acceptedAt} is null) = (${table.acceptedBy} is null)`),
+  ],
+);
+
+export const activityEvents = appSchema.table(
+  'activity_events',
+  {
+    /** Ordering and cursor. Gaps are normal. */
+    seq: bigint('seq', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    id: uuid('id').notNull().defaultRandom().unique('activity_events_id_unique'),
+    workspaceId: uuid('workspace_id').notNull(),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull().defaultNow(),
+    /** Null for automated decisions. */
+    actorUserId: uuid('actor_user_id'),
+    actorName: text('actor_name').notNull(),
+    action: text('action').notNull(),
+    reason: text('reason').notNull(),
+    subjectType: text('subject_type').notNull(),
+    subjectId: uuid('subject_id').notNull(),
+    subjectLabel: text('subject_label').notNull(),
+    /** Small structured facts such as roles. Never addresses, links, tokens or content. */
+    details: jsonb('details').$type<Record<string, string>>().notNull().default({}),
+    correlationId: text('correlation_id').notNull(),
+  },
+  (table) => [
+    foreignKey({ name: 'activity_events_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    index('activity_events_workspace_seq_idx').on(table.workspaceId, table.seq.desc()),
+    check('activity_events_subject_type_check', sql`${table.subjectType} in ('workspace', 'invitation', 'member')`),
+    check(
+      'activity_events_text_check',
+      sql`char_length(${table.reason}) <= 300 and char_length(${table.subjectLabel}) <= 200 and char_length(${table.actorName}) <= 100`,
+    ),
+    check('activity_events_correlation_check', sql`char_length(${table.correlationId}) between 1 and 64`),
   ],
 );

@@ -7,6 +7,7 @@ import fastifyStatic from '@fastify/static';
 import Fastify, {
   type FastifyError,
   type FastifyInstance,
+  type FastifyRequest,
   type RawReplyDefaultExpression,
   type RawRequestDefaultExpression,
   type RawServerDefault,
@@ -39,7 +40,10 @@ import {
   type DiagnosticRunView,
   type MigrationStatus,
   type PgBoss,
+  type WorkspaceCreatedHook,
+  recordActivity,
 } from '@coldoutbox/db';
+import { activityReason } from '@coldoutbox/core';
 import { createGoogleIdTokenVerifier, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
 import { AppError, isAppError, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
@@ -47,6 +51,7 @@ import { registerAuthRoutes } from './auth-routes.ts';
 import { diagnosticsEnabled, isLoopbackHost, signInState, testIdentityKeys, type ApiConfig } from './config.ts';
 import { checkOrigin, isUnsafeMethod } from './security.ts';
 import { sessionTools } from './session.ts';
+import { registerTeamRoutes } from './team-routes.ts';
 import { registerWorkspaceRoutes } from './workspace-routes.ts';
 
 export interface AppDependencies {
@@ -373,8 +378,25 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   // -------------------------------------------------------------------------
 
   const tools = sessionTools({ config, db });
-  registerAuthRoutes(app, { config, db, identity, tools });
+  // Every new workspace is recorded in its own history, in the same transaction.
+  const workspaceCreated =
+    (request: FastifyRequest, actorName: string, how: 'sign-in' | 'request'): WorkspaceCreatedHook =>
+    (tx, workspace) =>
+      recordActivity(tx, {
+        workspaceId: workspace.id,
+        actorUserId: workspace.ownerId,
+        actorName,
+        action: 'workspace.created',
+        reason:
+          how === 'sign-in' ? activityReason.workspaceCreatedAtSignIn() : activityReason.workspaceCreatedOnRequest(),
+        subjectType: 'workspace',
+        subjectId: workspace.id,
+        subjectLabel: workspace.name,
+        correlationId: request.id,
+      });
+  registerAuthRoutes(app, { config, db, identity, tools, onWorkspaceCreated: workspaceCreated });
   registerWorkspaceRoutes(app, { tools });
+  registerTeamRoutes(app, { config, db, tools, workspaceCreated });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

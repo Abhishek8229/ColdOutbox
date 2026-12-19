@@ -54,7 +54,7 @@ export interface AuthRouteDeps {
   identity: GoogleIdTokenVerifier | null;
   tools: SessionTools;
   /** Records "workspace created" in the same transaction (activity history). */
-  onWorkspaceCreated?: (request: FastifyRequest, actorName: string) => WorkspaceCreatedHook;
+  onWorkspaceCreated?: (request: FastifyRequest, actorName: string, how: 'sign-in' | 'request') => WorkspaceCreatedHook;
 }
 
 const signInUnavailable = () =>
@@ -183,7 +183,7 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
           previousTokenHash: previous ? sha256Hex(previous) : null,
           timing,
         },
-        deps.onWorkspaceCreated?.(request, displayName),
+        deps.onWorkspaceCreated?.(request, displayName, 'sign-in'),
       );
       request.log.info(
         { userId: result.userId, newUser: result.isNewUser, workspaceCreated: result.createdWorkspaceId !== null },
@@ -263,7 +263,7 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
       const result = await ensureOwnWorkspace(
         db,
         { userId: auth.session.userId, name: defaultWorkspaceName({ name: auth.session.displayName }) },
-        deps.onWorkspaceCreated?.(request, auth.session.displayName),
+        deps.onWorkspaceCreated?.(request, auth.session.displayName, 'request'),
       );
       if (!result.created || !result.workspaceId) {
         throw new AppError('already_member', 'You already belong to a workspace.', 409);

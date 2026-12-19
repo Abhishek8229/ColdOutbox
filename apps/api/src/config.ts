@@ -29,6 +29,8 @@ export const apiEnvShape = {
   SESSION_IDLE_MINUTES: positiveInt(720, 10_080),
   /** Sign out after this long regardless of activity. */
   SESSION_ABSOLUTE_HOURS: positiveInt(168, 720),
+  /** How long an invitation link stays usable. */
+  INVITATION_TTL_HOURS: positiveInt(168, 720),
   /** Per address, per minute, for sign-in requests. */
   AUTH_RATE_LIMIT_PER_MINUTE: positiveInt(20, 10_000),
   /** Per signed-in user (or address), per minute, for other API requests. */

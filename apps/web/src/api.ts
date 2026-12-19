@@ -2,7 +2,12 @@ import type { z } from 'zod';
 import {
   API_PREFIX,
   authConfig,
+  createdInvitation,
   createdWorkspace,
+  invitationAccepted,
+  invitationDeclined,
+  invitationList,
+  invitationPreview,
   diagnosticRun,
   diagnosticRunList,
   errorBody,
@@ -12,6 +17,7 @@ import {
   sessionStatus,
   systemStatus,
   workspaceDetail,
+  type CreateInvitationRequest,
   type DiagnosticRunRequest,
   type GoogleSignInRequest,
 } from '@coldoutbox/contracts';
@@ -123,3 +129,27 @@ export const createOwnWorkspace = () => request('/workspaces', createdWorkspace,
 // Workspaces
 export const getWorkspace = (workspaceId: string) => request(`/workspaces/${workspaceId}`, workspaceDetail);
 export const getMembers = (workspaceId: string) => request(`/workspaces/${workspaceId}/members`, memberList);
+export const changeMemberRole = (workspaceId: string, userId: string, role: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/members/${userId}`, { method: 'PATCH', body: json({ role }) });
+export const removeMember = (workspaceId: string, userId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/members/${userId}`, { method: 'DELETE' });
+export const transferOwnership = (workspaceId: string, userId: string, newRole: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/ownership-transfer`, {
+    method: 'POST',
+    body: json({ userId, newRole }),
+  });
+
+// Invitations
+export const getInvitations = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/invitations`, invitationList);
+export const createInvitation = (workspaceId: string, input: CreateInvitationRequest) =>
+  request(`/workspaces/${workspaceId}/invitations`, createdInvitation, { method: 'POST', body: json(input) });
+export const revokeInvitation = (workspaceId: string, invitationId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/invitations/${invitationId}`, { method: 'DELETE' });
+// The secret from the link's fragment goes in the request body, never in a URL.
+export const previewInvitation = (secret: string) =>
+  request('/invitations/preview', invitationPreview, { method: 'POST', body: json({ secret }) });
+export const acceptInvitation = (secret: string) =>
+  request('/invitations/accept', invitationAccepted, { method: 'POST', body: json({ secret }) });
+export const declineInvitation = (secret: string) =>
+  request('/invitations/decline', invitationDeclined, { method: 'POST', body: json({ secret }) });

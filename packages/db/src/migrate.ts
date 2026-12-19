@@ -143,6 +143,9 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     `revoke insert, update, delete on ${queue}.bam from ${role}`,
     `revoke insert, update, delete on ${queue}.version from ${role}`,
     `grant update (cron_on, flow_on, reindex_on, monitor_backoff_on) on ${queue}.version to ${role}`,
+    // The activity history is append-only (1.57). Row security already has no
+    // update or delete policy; the privileges are withdrawn too.
+    `do $$ begin if to_regclass('${APP_SCHEMA}.activity_events') is not null then revoke update, delete, truncate on ${app}.activity_events from ${role}; end if; end $$`,
   ];
 }
 

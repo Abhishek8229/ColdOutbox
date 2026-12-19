@@ -100,3 +100,89 @@ export const memberList = z.object({ members: z.array(member) });
 export type MemberList = z.infer<typeof memberList>;
 
 export const createdWorkspace = z.object({ workspaceId: z.uuid() });
+
+// ---------------------------------------------------------------------------
+// Team: invitations, roles, removal and ownership
+// ---------------------------------------------------------------------------
+
+export const invitableRole = z.enum(['operator', 'reviewer', 'viewer']);
+export const invitationState = z.enum(['pending', 'accepted', 'declined', 'revoked', 'expired']);
+
+/** An invitation as its workspace's owners see it. Never includes the link or its secret. */
+export const invitation = z.object({
+  id: z.uuid(),
+  email: z.string(),
+  role: invitableRole,
+  state: invitationState,
+  invitedBy: z.string(),
+  createdAt: isoDateTime,
+  expiresAt: isoDateTime,
+});
+export type Invitation = z.infer<typeof invitation>;
+
+export const invitationList = z.object({ invitations: z.array(invitation) });
+
+export const createInvitationRequest = z.object({
+  email: z.string().trim().min(3).max(254),
+  role: invitableRole,
+});
+export type CreateInvitationRequest = z.input<typeof createInvitationRequest>;
+
+/**
+ * Returned once, to the owner who created the invitation. The secret goes into
+ * the link's fragment (/invite#...), which browsers never send to servers.
+ */
+export const createdInvitation = z.object({ invitation, secret: z.string() });
+export type CreatedInvitation = z.infer<typeof createdInvitation>;
+
+/** The invited person sends the secret from the link in the body, never in a URL. */
+export const invitationSecretRequest = z.object({ secret: z.string().min(43).max(43) });
+
+/** What the invited person may see before choosing. */
+export const invitationPreview = z.object({
+  workspaceName: z.string(),
+  invitedBy: z.string(),
+  role: invitableRole,
+  state: invitationState,
+  expiresAt: isoDateTime,
+  /** The intended address, masked (j•••@example.com). */
+  intendedFor: z.string(),
+  forThisAccount: z.boolean(),
+  alreadyMember: z.boolean(),
+});
+export type InvitationPreview = z.infer<typeof invitationPreview>;
+
+export const invitationAccepted = z.object({ workspaceId: z.uuid(), session });
+export const invitationDeclined = z.object({ workspaceId: z.uuid().nullable() });
+
+export const roleChangeRequest = z.object({ role });
+export const ownershipTransferRequest = z.object({
+  userId: z.uuid(),
+  /** Your role after the hand-over. */
+  newRole: z.enum(['operator', 'reviewer', 'viewer']),
+});
+
+// ---------------------------------------------------------------------------
+// Activity history
+// ---------------------------------------------------------------------------
+
+export const activityEntry = z.object({
+  id: z.uuid(),
+  occurredAt: isoDateTime,
+  actor: z.string(),
+  action: z.string(),
+  actionLabel: z.string(),
+  reason: z.string(),
+  subjectType: z.enum(['workspace', 'invitation', 'member']),
+  subjectLabel: z.string(),
+  subjectId: z.uuid(),
+  correlationId: z.string(),
+});
+export type ActivityEntry = z.infer<typeof activityEntry>;
+
+export const activityPage = z.object({
+  entries: z.array(activityEntry),
+  /** Pass as `before` for the next, older page. Null when there is nothing older. */
+  nextCursor: z.number().int().positive().nullable(),
+});
+export type ActivityPage = z.infer<typeof activityPage>;

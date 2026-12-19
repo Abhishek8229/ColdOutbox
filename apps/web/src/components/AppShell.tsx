@@ -130,7 +130,7 @@ export function AppShell() {
           </details>
         </div>
         {known && !lostAccess ? (
-          <nav className="container tabs" aria-label="Workspace">
+          <nav className="container tabs" aria-label="Workspace sections">
             <NavLink end to={`/w/${workspaceId}`} className="tab">
               Home
             </NavLink>

@@ -63,7 +63,9 @@ describe('migrations on a fresh database', () => {
       `select table_name from information_schema.tables where table_schema = 'coldoutbox' order by table_name`,
     );
     expect(tables.rows.map((r) => r.table_name)).toEqual([
+      'activity_events',
       'diagnostic_runs',
+      'invitations',
       'login_attempts',
       'memberships',
       'service_heartbeats',
@@ -307,7 +309,15 @@ describe('upgrade from the S00 release', () => {
           order by 1`,
       );
       expect(secured.rows.map((r) => r.relname)).toEqual(
-        expect.arrayContaining(['login_attempts', 'memberships', 'sessions', 'users', 'workspaces']),
+        expect.arrayContaining([
+          'activity_events',
+          'invitations',
+          'login_attempts',
+          'memberships',
+          'sessions',
+          'users',
+          'workspaces',
+        ]),
       );
       expect(
         (await getMigrationStatus({ query: (text: string, values?: unknown[]) => query(database.url, text, values) }))

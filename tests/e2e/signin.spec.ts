@@ -59,6 +59,8 @@ test.describe('signing in', () => {
     await page.locator('summary', { hasText: 'Account and sign out' }).click();
     await page.getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByText('You signed out.')).toBeVisible();
+    // The button appears once a fresh sign-in attempt is prepared; leaving earlier would abort that request.
+    await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
 
     // Going back to the workspace URL shows sign-in, not cached workspace data.
     await page.goto(home);
@@ -114,6 +116,7 @@ test.describe('sessions across tabs and people', () => {
     await second.locator('summary', { hasText: 'Account and sign out' }).click();
     await second.getByRole('button', { name: 'Sign out' }).click();
     await expect(second.getByText('You signed out.')).toBeVisible();
+    await expect(second.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
 
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
     await expect(page.getByText("Tabs' workspace")).toHaveCount(0);

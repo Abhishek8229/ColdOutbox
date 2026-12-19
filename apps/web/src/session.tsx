@@ -54,6 +54,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     queryKey: SESSION_KEY,
     queryFn: async (): Promise<Session | null> => {
       const status = await getSessionStatus();
+      // Set before any screen renders with this session, so its first change request carries the token.
+      setCsrfToken(status.session?.csrfToken ?? null);
       if (status.session === null && status.signedOutReason === 'session_expired') setReason('expired');
       return status.session;
     },

@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ACTIVITY_ACTIONS,
+  ACTIVITY_LABELS,
   ALL_PERMISSIONS,
+  activityReason,
+  decideInvitationResponse,
+  invitationState,
   INVITABLE_ROLES,
   ROLES,
   can,
@@ -118,5 +123,71 @@ describe('identity helpers', () => {
     expect(defaultWorkspaceName({ givenName: 'y'.repeat(200) }).length).toBeLessThanOrEqual(80);
     expect(normalizeWorkspaceName('  Team   One ')).toBe('Team One');
     expect(normalizeWorkspaceName('   ')).toBeNull();
+  });
+});
+
+describe('invitations', () => {
+  const now = new Date('2026-12-19T12:00:00Z');
+  const base = {
+    email: 'guest@example.com',
+    acceptedAt: null,
+    declinedAt: null,
+    revokedAt: null,
+    expiresAt: new Date('2026-12-26T12:00:00Z'),
+  };
+  const account = { email: 'Guest@Example.com', isMember: false };
+
+  it('reports each state', () => {
+    expect(invitationState(base, now)).toBe('pending');
+    expect(invitationState({ ...base, expiresAt: now }, now)).toBe('expired');
+    expect(invitationState({ ...base, acceptedAt: now }, now)).toBe('accepted');
+    expect(invitationState({ ...base, declinedAt: now }, now)).toBe('declined');
+    expect(invitationState({ ...base, revokedAt: now }, now)).toBe('revoked');
+  });
+
+  it('allows only the intended account, once, before expiry', () => {
+    expect(decideInvitationResponse(base, account, now)).toEqual({ allowed: true });
+    expect(decideInvitationResponse(base, { ...account, email: 'other@example.com' }, now)).toMatchObject({
+      reason: 'invitation_wrong_account',
+    });
+    expect(decideInvitationResponse(base, { ...account, isMember: true }, now)).toMatchObject({
+      reason: 'already_member',
+    });
+    expect(decideInvitationResponse({ ...base, acceptedAt: now }, account, now)).toMatchObject({
+      reason: 'invitation_used',
+    });
+    expect(decideInvitationResponse({ ...base, declinedAt: now }, account, now)).toMatchObject({
+      reason: 'invitation_used',
+    });
+    expect(decideInvitationResponse({ ...base, revokedAt: now }, account, now)).toMatchObject({
+      reason: 'invitation_revoked',
+    });
+    expect(decideInvitationResponse({ ...base, expiresAt: now }, account, now)).toMatchObject({
+      reason: 'invitation_expired',
+    });
+  });
+});
+
+describe('activity vocabulary', () => {
+  it('labels every action and keeps reasons free of addresses', () => {
+    for (const action of ACTIVITY_ACTIONS) expect(ACTIVITY_LABELS[action]).toBeTruthy();
+    const reasons = [
+      activityReason.workspaceCreatedAtSignIn(),
+      activityReason.workspaceCreatedOnRequest(),
+      activityReason.invited('viewer'),
+      activityReason.replacedByNewInvitation(),
+      activityReason.withdrawnByOwner(),
+      activityReason.accepted('operator'),
+      activityReason.declined(),
+      activityReason.roleChanged('viewer', 'owner'),
+      activityReason.removed('reviewer'),
+      activityReason.left('viewer'),
+      activityReason.transferred('operator'),
+    ];
+    for (const reason of reasons) {
+      expect(reason).not.toMatch(/@|https?:/);
+      expect(reason.length).toBeLessThanOrEqual(300);
+    }
+    expect(activityReason.roleChanged('viewer', 'owner')).toBe('Changed from Viewer to Owner by an owner.');
   });
 });

@@ -12,3 +12,4 @@ export * from './status.ts';
 export * from './workspaces.ts';
 export { PgBoss } from 'pg-boss';
 export type { Db as QueueDb, Job, WorkOptions } from 'pg-boss';
+export * from './team.ts';
