@@ -17,6 +17,7 @@ const shared = {
     alias: {
       '@coldoutbox/runtime': source('./packages/runtime/src/index.ts'),
       '@coldoutbox/db': source('./packages/db/src/index.ts'),
+      '@coldoutbox/contracts': source('./packages/contracts/src/index.ts'),
     },
   },
 };
@@ -49,6 +50,17 @@ export default defineConfig({
           fileParallelism: false,
           testTimeout: 90_000,
           hookTimeout: 60_000,
+        },
+      },
+      {
+        ...shared,
+        test: {
+          name: 'smoke',
+          environment: 'node',
+          include: ['tests/smoke/**/*.smoke.test.ts'],
+          fileParallelism: false,
+          testTimeout: 60_000,
+          hookTimeout: 120_000,
         },
       },
     ],

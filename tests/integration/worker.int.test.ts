@@ -51,7 +51,7 @@ async function request(outcome: 'succeed' | 'fail', holdMs = 0) {
   return result.run.id;
 }
 
-const viewOf = (id: string) => getDiagnosticRun(db, boss, id);
+const viewOf = (id: string) => getDiagnosticRun(db, id);
 
 beforeAll(async () => {
   database = await createTestDatabase(cluster);
@@ -129,6 +129,28 @@ describe('worker processing', () => {
     expect(view.job).toMatchObject({ state: 'failed', retryCount: 2, retryLimit: 2 });
     expect(view.job?.failureMessage).toBe('Synthetic failure requested by the diagnostic run.');
     expect(view.run).toMatchObject({ status: 'queued', effectCount: 0, completedAt: null });
+  });
+
+  it('never reports a completed job without its effect while the worker is committing', async () => {
+    // Regression: the run row and the job state used to be read separately, so a
+    // read could land between them and show "completed" with no effect.
+    await launch({ WORKER_CONCURRENCY: '4' });
+    const ids = await Promise.all(Array.from({ length: 20 }, () => request('succeed')));
+    let observations = 0;
+    await waitFor(
+      async () => {
+        const views = await Promise.all(ids.map(viewOf));
+        for (const view of views) {
+          observations += 1;
+          if (view?.job?.state === 'completed') expect(view.run).toMatchObject({ status: 'completed', effectCount: 1 });
+          else expect(view?.run.effectCount).toBe(0);
+        }
+        return views.every((v) => v?.job?.state === 'completed');
+      },
+      30_000,
+      'all runs to complete',
+    );
+    expect(observations).toBeGreaterThan(ids.length);
   });
 
   it('applies the effect once when the same run is delivered by two jobs', async () => {

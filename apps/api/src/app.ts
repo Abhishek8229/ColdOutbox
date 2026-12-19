@@ -1,0 +1,305 @@
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import helmet from '@fastify/helmet';
+import fastifyStatic from '@fastify/static';
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type RawReplyDefaultExpression,
+  type RawRequestDefaultExpression,
+  type RawServerDefault,
+} from 'fastify';
+import { z } from 'zod';
+import {
+  API_PREFIX,
+  diagnosticRun as diagnosticRunSchema,
+  diagnosticRunList,
+  diagnosticRunRequest,
+  errorBody,
+  liveResponse,
+  readyResponse,
+  systemStatus,
+  type DiagnosticRun,
+  type ReadyResponse,
+  type SystemStatus,
+} from '@coldoutbox/contracts';
+import {
+  DIAGNOSTIC_QUEUE,
+  checkDatabase,
+  classifyWorker,
+  createDiagnosticRun,
+  getDiagnosticRun,
+  getMigrationStatus,
+  latestHeartbeat,
+  listRecentDiagnosticRuns,
+  queueCounts,
+  type Database,
+  type DiagnosticRunView,
+  type MigrationStatus,
+  type PgBoss,
+} from '@coldoutbox/db';
+import { AppError, isAppError, type Logger } from '@coldoutbox/runtime';
+import type pg from 'pg';
+import { diagnosticsEnabled, type ApiConfig } from './config.ts';
+
+export interface AppDependencies {
+  config: ApiConfig;
+  logger: Logger;
+  pool: pg.Pool;
+  db: Database;
+  boss: PgBoss;
+  /** Directory with the built web app, or null to serve the API only. */
+  webDist: string | null;
+}
+
+const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
+const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
+const errorSchema = json(errorBody);
+
+const iso = (value: Date | null): string | null => (value ? value.toISOString() : null);
+
+function migrationState(status: MigrationStatus | null): ReadyResponse['checks']['migrations'] {
+  if (status === null) return 'unknown';
+  if (!status.consistent) return 'mismatch';
+  return status.pending > 0 ? 'pending' : 'current';
+}
+
+function toRunResponse(view: DiagnosticRunView): DiagnosticRun {
+  return {
+    id: view.run.id,
+    outcome: view.run.outcome,
+    holdMs: view.run.holdMs,
+    status: view.run.status,
+    effectCount: view.run.effectCount,
+    requestedAt: view.run.requestedAt.toISOString(),
+    completedAt: iso(view.run.completedAt),
+    job: view.job,
+  };
+}
+
+export type ApiApp = FastifyInstance<RawServerDefault, RawRequestDefaultExpression, RawReplyDefaultExpression, Logger>;
+
+/**
+ * Build the Fastify application. Separated from main.ts so tests can inject
+ * requests without opening a port.
+ */
+export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
+  const { config, logger, pool, db, boss } = deps;
+  const startedAt = Date.now();
+  const production = config.APP_ENV === 'production';
+
+  const app = Fastify({
+    loggerInstance: logger,
+    // Incoming request IDs are not trusted; every request gets a fresh one.
+    genReqId: () => randomUUID(),
+    requestIdHeader: false,
+    bodyLimit: 16 * 1024,
+    trustProxy: false,
+    return503OnClosing: true,
+    ajv: { customOptions: { removeAdditional: false, coerceTypes: false, allErrors: false } },
+  });
+
+  app.addHook('onSend', async (request, reply) => {
+    reply.header('x-request-id', request.id);
+    if (request.url.startsWith('/api/')) reply.header('cache-control', 'no-store');
+  });
+
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'"],
+        imgSrc: ["'self'", 'data:'],
+        fontSrc: ["'self'"],
+        connectSrc: ["'self'"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'none'"],
+        ...(production ? { upgradeInsecureRequests: [] } : {}),
+      },
+    },
+    hsts: production ? { maxAge: 31_536_000, includeSubDomains: true } : false,
+    referrerPolicy: { policy: 'no-referrer' },
+    crossOriginEmbedderPolicy: false,
+  });
+
+  app.setErrorHandler((error: FastifyError, request, reply) => {
+    if (error.validation) {
+      return reply.status(422).send({
+        error: { code: 'invalid_request', message: `Invalid request: ${error.message}`, requestId: request.id },
+      });
+    }
+    if (isAppError(error)) {
+      return reply
+        .status(error.statusCode)
+        .send({ error: { code: error.code, message: error.message, requestId: request.id } });
+    }
+    if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+      return reply.status(error.statusCode).send({
+        error: { code: error.code.toLowerCase(), message: error.message, requestId: request.id },
+      });
+    }
+    request.log.error({ err: error }, 'request failed');
+    return reply.status(500).send({
+      error: { code: 'internal_error', message: 'Something went wrong. Try again in a moment.', requestId: request.id },
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Health. Available in every environment; reveals no internals.
+  // -------------------------------------------------------------------------
+
+  app.get(`${API_PREFIX}/health/live`, { schema: { response: { 200: json(liveResponse) } } }, () => ({
+    status: 'ok' as const,
+  }));
+
+  app.get(
+    `${API_PREFIX}/health/ready`,
+    { schema: { response: { 200: json(readyResponse), 503: json(readyResponse) } } },
+    async (_request, reply) => {
+      const database = await checkDatabase(pool);
+      const migrations = database.reachable ? await getMigrationStatus(pool).catch(() => null) : null;
+      const body: ReadyResponse = {
+        status: 'not-ready',
+        checks: { database: database.reachable ? 'ok' : 'unavailable', migrations: migrationState(migrations) },
+      };
+      if (body.checks.database === 'ok' && body.checks.migrations === 'current') body.status = 'ready';
+      return reply.status(body.status === 'ready' ? 200 : 503).send(body);
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Development diagnostics. Never registered in production.
+  // -------------------------------------------------------------------------
+
+  if (diagnosticsEnabled(config)) {
+    const environment = config.APP_ENV as SystemStatus['environment'];
+
+    app.get(`${API_PREFIX}/system/status`, { schema: { response: { 200: json(systemStatus) } } }, async () => {
+      const database = await checkDatabase(pool);
+      const [migrations, heartbeat, counts] = database.reachable
+        ? await Promise.all([
+            getMigrationStatus(pool).catch(() => null),
+            latestHeartbeat(db, 'worker').catch(() => undefined),
+            queueCounts(pool, DIAGNOSTIC_QUEUE).catch(() => null),
+          ])
+        : [null, undefined, null];
+
+      const status: SystemStatus = {
+        environment,
+        checkedAt: new Date().toISOString(),
+        api: {
+          status: 'ok',
+          version: config.COLDOUTBOX_VERSION,
+          nodeVersion: process.versions.node,
+          uptimeSeconds: Math.floor((Date.now() - startedAt) / 1000),
+        },
+        database: {
+          status: database.reachable ? 'ok' : 'unavailable',
+          latencyMs: database.latencyMs,
+          serverVersion: database.serverVersion,
+        },
+        migrations: {
+          status: migrationState(migrations),
+          applied: migrations?.applied ?? null,
+          expected: migrations?.expected ?? 0,
+        },
+        worker: {
+          status: heartbeat === undefined ? 'unknown' : classifyWorker(heartbeat, config.WORKER_STALE_AFTER_SECONDS),
+          lastSeenAt: iso(heartbeat?.lastSeenAt ?? null),
+          ageSeconds: heartbeat ? Math.round(heartbeat.ageSeconds) : null,
+          version: heartbeat?.version ?? null,
+          staleAfterSeconds: config.WORKER_STALE_AFTER_SECONDS,
+        },
+        queue: {
+          name: DIAGNOSTIC_QUEUE,
+          status: counts ? 'ok' : 'unknown',
+          waiting: counts?.waiting ?? null,
+          active: counts?.active ?? null,
+          completed: counts?.completed ?? null,
+          failed: counts?.failed ?? null,
+        },
+      };
+      return status;
+    });
+
+    app.post(
+      `${API_PREFIX}/diagnostics/runs`,
+      {
+        schema: {
+          body: jsonInput(diagnosticRunRequest),
+          response: { 200: json(diagnosticRunSchema), 202: json(diagnosticRunSchema), 409: errorSchema },
+        },
+      },
+      async (request, reply) => {
+        const input = diagnosticRunRequest.parse(request.body);
+        const result = await createDiagnosticRun(db, boss, input);
+        if (result.kind === 'conflict') {
+          throw new AppError('request_key_conflict', 'This request key was already used with different settings.', 409);
+        }
+        const view = await getDiagnosticRun(db, result.run.id);
+        if (!view) throw new Error('A diagnostic run disappeared right after it was created.');
+        request.log.info(
+          { runId: result.run.id, outcome: input.outcome, kind: result.kind },
+          'diagnostic run requested',
+        );
+        return reply.status(result.kind === 'created' ? 202 : 200).send(toRunResponse(view));
+      },
+    );
+
+    app.get(`${API_PREFIX}/diagnostics/runs`, { schema: { response: { 200: json(diagnosticRunList) } } }, async () => {
+      const views = await listRecentDiagnosticRuns(db, 5);
+      return { runs: views.map(toRunResponse) };
+    });
+
+    app.get<{ Params: { id: string } }>(
+      `${API_PREFIX}/diagnostics/runs/:id`,
+      {
+        schema: {
+          params: { type: 'object', properties: { id: { type: 'string', format: 'uuid' } }, required: ['id'] },
+          response: { 200: json(diagnosticRunSchema), 404: errorSchema },
+        },
+      },
+      async (request) => {
+        const view = await getDiagnosticRun(db, request.params.id);
+        if (!view) throw new AppError('not_found', 'No diagnostic run has this ID.', 404);
+        return toRunResponse(view);
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Built web app, with client-side routing fallback for HTML navigations.
+  // -------------------------------------------------------------------------
+
+  const webDist = deps.webDist && existsSync(deps.webDist) ? deps.webDist : null;
+  if (webDist) {
+    await app.register(fastifyStatic, {
+      root: webDist,
+      wildcard: false,
+      index: ['index.html'],
+      setHeaders(res, path) {
+        res.header(
+          'cache-control',
+          path.includes('/assets/') || path.includes('\\assets\\') ? 'public, max-age=31536000, immutable' : 'no-cache',
+        );
+      },
+    });
+  } else {
+    logger.warn('web app build not found; serving the API only');
+  }
+
+  app.setNotFoundHandler((request, reply) => {
+    const wantsHtml =
+      request.method === 'GET' &&
+      !request.url.startsWith('/api/') &&
+      (request.headers.accept ?? '').includes('text/html');
+    if (webDist && wantsHtml) return reply.header('cache-control', 'no-cache').sendFile('index.html');
+    return reply.status(404).send({ error: { code: 'not_found', message: 'Not found.', requestId: request.id } });
+  });
+
+  return app;
+}

@@ -1,7 +1,7 @@
-import { desc, eq, sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { fromDrizzle, type Db, type PgBoss } from 'pg-boss';
 import type { Database, Transaction } from './client.ts';
-import { DIAGNOSTIC_QUEUE, findJob, type DiagnosticJobData } from './queue.ts';
+import { DIAGNOSTIC_QUEUE, type DiagnosticJobData } from './queue.ts';
 import { MAX_DIAGNOSTIC_HOLD_MS, diagnosticRuns, type DiagnosticOutcome } from './schema.ts';
 
 /**
@@ -73,31 +73,68 @@ export interface DiagnosticRunView {
   job: { state: JobState; retryCount: number; retryLimit: number; failureMessage: string | null } | null;
 }
 
-function failureMessage(output: unknown): string | null {
-  if (typeof output !== 'object' || output === null) return null;
-  const message = (output as { message?: unknown }).message;
-  return typeof message === 'string' ? message.slice(0, 200) : null;
-}
+// A type alias (not an interface) so it satisfies drizzle's Record<string, unknown> row constraint.
+type ViewRow = {
+  id: string;
+  request_key: string;
+  outcome: DiagnosticOutcome;
+  hold_ms: number;
+  status: 'queued' | 'completed';
+  effect_count: number;
+  requested_at: Date;
+  completed_at: Date | null;
+  job_state: JobState | null;
+  retry_count: number | null;
+  retry_limit: number | null;
+  failure_message: string | null;
+};
 
-export async function getDiagnosticRun(db: Database, boss: PgBoss, id: string): Promise<DiagnosticRunView | null> {
-  const [run] = await db.select().from(diagnosticRuns).where(eq(diagnosticRuns.id, id));
-  if (!run) return null;
-  const job = await findJob(boss, DIAGNOSTIC_QUEUE, id);
+/**
+ * The run and its job are read in one statement, so both come from the same
+ * snapshot. Two separate reads could pair a stale run row with a newer job state
+ * (for example "completed" with no effect) when the worker commits in between.
+ * The join reads pg-boss's documented job table.
+ */
+const VIEW_SELECT = sql`
+  select r.id, r.request_key, r.outcome, r.hold_ms, r.status, r.effect_count, r.requested_at, r.completed_at,
+         j.state::text as job_state, j.retry_count, j.retry_limit,
+         case when j.state in ('failed', 'retry') then left(j.output->>'message', 200) end as failure_message
+    from coldoutbox.diagnostic_runs r
+    left join pgboss.job j on j.name = ${DIAGNOSTIC_QUEUE} and j.id = r.id`;
+
+function toView(row: ViewRow): DiagnosticRunView {
   return {
-    run,
-    job: job
-      ? {
-          state: job.state,
-          retryCount: job.retryCount,
-          retryLimit: job.retryLimit,
-          failureMessage: job.state === 'failed' || job.state === 'retry' ? failureMessage(job.output) : null,
-        }
-      : null,
+    run: {
+      id: row.id,
+      requestKey: row.request_key,
+      outcome: row.outcome,
+      holdMs: row.hold_ms,
+      status: row.status,
+      effectCount: row.effect_count,
+      requestedAt: new Date(row.requested_at),
+      completedAt: row.completed_at ? new Date(row.completed_at) : null,
+    },
+    job:
+      row.job_state === null
+        ? null
+        : {
+            state: row.job_state,
+            retryCount: row.retry_count ?? 0,
+            retryLimit: row.retry_limit ?? 0,
+            failureMessage: row.failure_message,
+          },
   };
 }
 
-export async function listRecentDiagnosticRuns(db: Database, limit: number): Promise<DiagnosticRun[]> {
-  return db.select().from(diagnosticRuns).orderBy(desc(diagnosticRuns.requestedAt)).limit(limit);
+export async function getDiagnosticRun(db: Database, id: string): Promise<DiagnosticRunView | null> {
+  const result = await db.execute<ViewRow>(sql`${VIEW_SELECT} where r.id = ${id}`);
+  const row = result.rows[0];
+  return row ? toView(row) : null;
+}
+
+export async function listRecentDiagnosticRuns(db: Database, limit: number): Promise<DiagnosticRunView[]> {
+  const result = await db.execute<ViewRow>(sql`${VIEW_SELECT} order by r.requested_at desc limit ${limit}`);
+  return result.rows.map(toView);
 }
 
 // ---------------------------------------------------------------------------

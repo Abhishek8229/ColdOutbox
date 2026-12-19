@@ -66,7 +66,7 @@ async function request(holdMs: number) {
   return result.run.id;
 }
 
-const stateOf = async (id: string) => (await getDiagnosticRun(db, boss, id))?.job?.state;
+const stateOf = async (id: string) => (await getDiagnosticRun(db, id))?.job?.state;
 
 beforeAll(async () => {
   database = await createTestDatabase(cluster);
@@ -102,7 +102,7 @@ describe.each<[string, StopMethod]>([
     requestStop(worker, method);
     expect(await worker.exited).toBe(0);
 
-    const view = await getDiagnosticRun(db, boss, id);
+    const view = await getDiagnosticRun(db, id);
     expect(view?.job?.state).toBe('completed');
     expect(view?.run.effectCount).toBe(1);
     const heartbeat = await latestHeartbeat(db, 'worker');
@@ -122,14 +122,14 @@ describe('shutdown with work that outlasts the timeout', () => {
 
     requestStop(first, 'ipc');
     expect(await first.exited).toBe(0);
-    const interrupted = await getDiagnosticRun(db, boss, id);
+    const interrupted = await getDiagnosticRun(db, id);
     expect(interrupted?.job?.state).toBe('retry');
     expect(interrupted?.run).toMatchObject({ status: 'queued', effectCount: 0 });
 
     const second = startWorkerProcess();
     await waitForReady(second);
     await waitFor(async () => (await stateOf(id)) === 'completed', 30_000, 'retried job to complete');
-    expect((await getDiagnosticRun(db, boss, id))?.run.effectCount).toBe(1);
+    expect((await getDiagnosticRun(db, id))?.run.effectCount).toBe(1);
   });
 });
 
@@ -143,7 +143,7 @@ describe('crash recovery', () => {
     crash(doomed);
     await doomed.exited;
     // The killed worker's transaction rolled back, so nothing was applied.
-    expect((await getDiagnosticRun(db, boss, id))?.run).toMatchObject({ status: 'queued', effectCount: 0 });
+    expect((await getDiagnosticRun(db, id))?.run).toMatchObject({ status: 'queued', effectCount: 0 });
     expect(await stateOf(id)).toBe('active');
 
     // A new worker's supervisor sees the missed heartbeat, fails the stale claim and retries it.
@@ -152,6 +152,6 @@ describe('crash recovery', () => {
     await waitFor(async () => (await stateOf(id)) === 'completed', 60_000, 'stale job to be recovered and completed');
     const job = await findJob(boss, DIAGNOSTIC_QUEUE, id);
     expect(job?.retryCount).toBeGreaterThanOrEqual(1);
-    expect((await getDiagnosticRun(db, boss, id))?.run.effectCount).toBe(1);
+    expect((await getDiagnosticRun(db, id))?.run.effectCount).toBe(1);
   });
 });
