@@ -60,7 +60,26 @@ export function defaultWorkspaceName(claims: { givenName?: string | null; name?:
   return `${first.slice(0, MAX_WORKSPACE_NAME - suffix.length)}${suffix}`;
 }
 
-export function normalizeWorkspaceName(value: string): string | null {
+export const WORKSPACE_NAME_MAX = MAX_WORKSPACE_NAME;
+
+export type WorkspaceNameProblem = 'empty' | 'too_long';
+
+/** Trim, collapse spaces and remove control characters, then check the length. */
+export function checkWorkspaceName(
+  value: string,
+): { ok: true; name: string } | { ok: false; problem: WorkspaceNameProblem } {
   const name = clean(value);
-  return name.length >= 1 && name.length <= MAX_WORKSPACE_NAME ? name : null;
+  if (name.length === 0) return { ok: false, problem: 'empty' };
+  if (name.length > MAX_WORKSPACE_NAME) return { ok: false, problem: 'too_long' };
+  return { ok: true, name };
+}
+
+export const WORKSPACE_NAME_MESSAGES: Record<WorkspaceNameProblem, string> = {
+  empty: 'Enter a name for the workspace.',
+  too_long: `Use ${String(MAX_WORKSPACE_NAME)} characters or fewer.`,
+};
+
+export function normalizeWorkspaceName(value: string): string | null {
+  const result = checkWorkspaceName(value);
+  return result.ok ? result.name : null;
 }

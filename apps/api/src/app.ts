@@ -217,8 +217,14 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error.validation) {
+      // The validator's text names fields and rules; it belongs in the diagnostic log, not on screen.
+      request.log.info({ validation: error.message, route: request.routeOptions.url }, 'request failed validation');
       return reply.status(422).send({
-        error: { code: 'invalid_request', message: `Invalid request: ${error.message}`, requestId: request.id },
+        error: {
+          code: 'invalid_request',
+          message: 'Some of the details sent were not accepted. Check them and try again.',
+          requestId: request.id,
+        },
       });
     }
     if (isAppError(error)) {
@@ -227,20 +233,27 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
         .send({ error: { code: error.code, message: error.message, requestId: request.id } });
     }
     if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
-      // Framework errors (FST_*) have safe messages. Others, such as a 416 from
-      // static file serving, may have no code, so they get a generic reason.
+      // Framework errors (FST_*) describe parser internals ("Unsupported Media Type: text/plain").
+      // Their code stays for diagnosis; the person gets a plain reason. The detail goes to the log.
       const framework = typeof error.code === 'string' && error.code.startsWith('FST_');
+      request.log.info({ code: error.code, detail: error.message, statusCode: error.statusCode }, 'request refused');
+      const message =
+        error.statusCode === 413
+          ? 'That was more than ColdOutbox accepts in one request.'
+          : error.statusCode === 415 || error.statusCode === 400
+            ? 'ColdOutbox could not read that request. Reload the page and try again.'
+            : 'The request could not be completed. Reload the page and try again.';
       return reply.status(error.statusCode).send({
-        error: {
-          code: framework ? error.code.toLowerCase() : 'request_error',
-          message: framework ? error.message : 'The request could not be completed.',
-          requestId: request.id,
-        },
+        error: { code: framework ? error.code.toLowerCase() : 'request_error', message, requestId: request.id },
       });
     }
     request.log.error({ err: error }, 'request failed');
     return reply.status(500).send({
-      error: { code: 'internal_error', message: 'Something went wrong. Try again in a moment.', requestId: request.id },
+      error: {
+        code: 'internal_error',
+        message: 'Something went wrong on the ColdOutbox server. Try again in a moment.',
+        requestId: request.id,
+      },
     });
   });
 
@@ -436,7 +449,9 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
       !request.url.startsWith('/api/') &&
       (request.headers.accept ?? '').includes('text/html');
     if (webDist && wantsHtml) return reply.header('cache-control', 'no-cache').sendFile('index.html');
-    return reply.status(404).send({ error: { code: 'not_found', message: 'Not found.', requestId: request.id } });
+    return reply.status(404).send({
+      error: { code: 'not_found', message: 'ColdOutbox has nothing at this address.', requestId: request.id },
+    });
   });
 
   return app;

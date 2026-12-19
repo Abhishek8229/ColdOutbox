@@ -81,3 +81,16 @@ export async function listMembers(tx: Transaction, workspaceId: string): Promise
       asc(memberships.userId),
     );
 }
+
+/**
+ * Rename the context workspace. Pending invitations carry a snapshot of the
+ * name for the invited person, so their snapshots follow the new name.
+ * Used and withdrawn invitations keep the name they were sent with.
+ */
+export async function renameWorkspace(tx: Transaction, workspaceId: string, name: string): Promise<void> {
+  await tx.update(workspaces).set({ name }).where(eq(workspaces.id, workspaceId));
+  await tx.execute(sql`
+    update coldoutbox.invitations set workspace_name = ${name}
+     where workspace_id = ${workspaceId}
+       and accepted_at is null and declined_at is null and revoked_at is null`);
+}

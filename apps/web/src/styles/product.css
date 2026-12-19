@@ -651,3 +651,28 @@ code {
   gap: var(--space-2xs);
   margin-left: var(--space-xs);
 }
+
+/* Workspace rename */
+.page-head__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm) var(--space-lg);
+}
+.rename {
+  display: grid;
+  gap: var(--space-sm);
+  /* Its own row under the name while editing. */
+  flex: 0 0 100%;
+  margin-bottom: var(--space-sm);
+}
+.rename__field {
+  max-width: 36rem;
+}
+.field__error {
+  color: var(--color-error);
+  font-size: var(--text-sm);
+}
+.input[aria-invalid='true'] {
+  border-color: var(--color-error);
+}

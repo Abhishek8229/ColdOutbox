@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { ApiError } from '../api.ts';
+import { describeError } from '../errors.ts';
 
 export function useDocumentTitle(title: string): void {
   useEffect(() => {
@@ -17,11 +17,16 @@ export function Splash({ label = 'Loading ColdOutbox' }: { label?: string }) {
   );
 }
 
-export function errorText(error: unknown, fallback = 'Something went wrong. Try again.'): string {
-  return error instanceof ApiError ? error.message : fallback;
+/** A plain-language explanation of any failure. Never a bare status code. */
+export function errorText(error: unknown): string {
+  return describeError(error).message;
 }
 
-/** An error with a retry button and, when the server gave one, the request ID for support. */
+/**
+ * An error with its next step: a retry button when trying again can help, and
+ * the request ID to quote when asking for help. Technical detail stays in the
+ * server's logs under that ID.
+ */
 export function ErrorNotice({
   error,
   onRetry,
@@ -31,12 +36,12 @@ export function ErrorNotice({
   onRetry?: () => void;
   children?: ReactNode;
 }) {
-  const requestId = error instanceof ApiError ? error.requestId : null;
+  const { message, retry, requestId } = describeError(error);
   return (
     <div className="notice notice--error" role="alert">
-      <p>{children ?? errorText(error)}</p>
-      {requestId ? <p className="readout">Request {requestId}</p> : null}
-      {onRetry ? (
+      <p>{children ?? message}</p>
+      {requestId ? <p className="readout">Request ID {requestId}</p> : null}
+      {onRetry && retry ? (
         <button type="button" className="btn btn--secondary" onClick={onRetry}>
           Try again
         </button>

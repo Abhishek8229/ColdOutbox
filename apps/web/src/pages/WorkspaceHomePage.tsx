@@ -3,6 +3,7 @@ import { Link } from 'react-router';
 import { getActivity } from '../api.ts';
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from '@coldoutbox/core';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
+import { RenameWorkspace } from '../components/RenameWorkspace.tsx';
 import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 
 export function WorkspaceHomePage() {
@@ -16,7 +17,12 @@ export function WorkspaceHomePage() {
     <div className="stack">
       <header className="page-head">
         <p className="eyebrow">Workspace</p>
-        <h1>{workspace.name}</h1>
+        <div className="page-head__title">
+          <h1>{workspace.name}</h1>
+          {workspace.permissions.includes('workspace.rename') ? (
+            <RenameWorkspace workspaceId={workspace.id} name={workspace.name} />
+          ) : null}
+        </div>
         <p className="lead">
           You are {workspace.role === 'owner' || workspace.role === 'operator' ? 'an' : 'a'}{' '}
           <strong>{ROLE_LABELS[workspace.role]}</strong> here. {ROLE_DESCRIPTIONS[workspace.role]}

@@ -74,7 +74,7 @@ export async function preparePage(page: Page, baseURL: string, problems: string[
     const url = message.location().url;
     const text = message.text();
     if (
-      (text.includes('net::ERR_FAILED') || text.includes('the server responded with a status of 4')) &&
+      (text.includes('net::ERR_FAILED') || /the server responded with a status of [45]/.test(text)) &&
       isExpected(url)
     )
       return;
@@ -86,7 +86,9 @@ export async function preparePage(page: Page, baseURL: string, problems: string[
       problems.push(`request failed: ${request.url()} ${request.failure()?.errorText ?? ''}`);
   });
   page.on('response', (response) => {
-    if (response.status() >= 500) problems.push(`server error ${String(response.status())}: ${response.url()}`);
+    // A simulated failure the test lists on purpose is not a server error.
+    if (response.status() >= 500 && !isExpected(response.url()))
+      problems.push(`server error ${String(response.status())}: ${response.url()}`);
   });
 
   const keys = keysFromEnv();

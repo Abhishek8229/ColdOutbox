@@ -1,19 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '@coldoutbox/contracts';
-import { ApiError, completeGoogleSignIn, startLoginAttempt } from '../api.ts';
+import { completeGoogleSignIn, startLoginAttempt } from '../api.ts';
+import { describeError } from '../errors.ts';
 import { loadGoogleIdentity, type CredentialResponse } from '../google.ts';
 
 type Phase = 'preparing' | 'ready' | 'checking' | 'library-blocked' | 'server-unavailable';
 
-/** What to tell the person when the server refuses a sign-in. Server messages are already plain language. */
+/** What to tell the person when a sign-in does not finish. Never a status code. */
 export function signInFailureMessage(error: unknown): string {
-  if (error instanceof ApiError) {
-    if (error.code === 'rate_limited')
-      return 'Too many sign-in attempts from this network. Wait a minute and try again.';
-    if (error.code === 'network_error') return 'ColdOutbox did not answer. Check your connection and try again.';
-    return error.message;
-  }
-  return 'Sign-in did not finish. Try again.';
+  const { message, retry } = describeError(error);
+  return retry ? `Sign-in did not finish. ${message}` : message;
 }
 
 interface Props {
