@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development. Not usable for email yet.** Stages S00 (engineering foundation) and S01 (Continue with Google, private workspaces, teams with roles, data isolation and an activity history) are complete. Stage S02 is in progress: spreadsheet import with column matching and a preview, field checks, duplicate handling, a do-not-contact list and the lead tracker. There is still no mailbox connection, campaign or sending, and importing never schedules email. Signing in never gives ColdOutbox access to your email.
+**Early development. Not usable for email yet.** Stages S00 (engineering foundation), S01 (Continue with Google, private workspaces, teams with roles, data isolation and an activity history) and S02 (spreadsheet import with column matching and a preview, field and domain checks, duplicate handling, a do-not-contact list and the lead tracker with stages, lists, saved views, bulk changes and export) are complete. There is still no mailbox connection, campaign or sending, and importing never schedules email. Signing in never gives ColdOutbox access to your email.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
