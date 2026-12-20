@@ -360,6 +360,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   const [tags, setTags] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [sourceTouched, setSourceTouched] = useState(false);
   const sourceId = useId();
   const tagsId = useId();
   const versionRef = useRef(detail.mappingVersion);
@@ -428,7 +429,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   const notImported = counts ? counts.invalid_email + counts.missing_email + counts.unreadable : 0;
   const sourceOk = isFilled(sourceName);
   const ready = !dirty && counts !== null && sourceOk && !preview.isFetching;
-  const nothingChanges = counts !== null && counts.created === 0 && counts.updated === 0;
+  const nothingChanges = counts !== null && counts.leads > 0 && counts.created === 0 && counts.updated === 0;
 
   return (
     <>
@@ -642,6 +643,9 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
               onChange={(e) => {
                 setSourceName(e.target.value);
               }}
+              onBlur={() => {
+                setSourceTouched(true);
+              }}
               placeholder="For example GetLeads"
             />
             <datalist id={`${sourceId}-list`}>
@@ -649,7 +653,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                 <option key={s} value={s} />
               ))}
             </datalist>
-            <FieldError id={`${sourceId}-error`} message={sourceOk ? null : SOURCE_REQUIRED} />
+            <FieldError id={`${sourceId}-error`} message={sourceOk ? null : SOURCE_REQUIRED} announce={sourceTouched} />
             <p id={`${sourceId}-hint`} className="field__hint">
               Where these leads came from, for example GetLeads, Instantly, LinkedIn or Manual Research. Rows with their
               own Source column keep that value; this name is used for the rest. Sources are separate from tags.
@@ -804,16 +808,16 @@ function PreviewBody({
         <p className="notice notice--ok">No row needs attention.</p>
       )}
 
-      {preview.newStages.length > 0 || preview.newLists.length > 0 ? (
+      {preview.newStageCount > 0 || preview.newListCount > 0 ? (
         <div className="notice" role="note">
           <p>
             <strong>Importing creates</strong>{' '}
             {[
-              preview.newStages.length > 0
-                ? `${plural(preview.newStages.length, 'new stage')}: ${preview.newStages.join(', ')}`
+              preview.newStageCount > 0
+                ? `${plural(preview.newStageCount, 'new stage')}: ${preview.newStages.join(', ')}${preview.newStageCount > preview.newStages.length ? ', …' : ''}`
                 : '',
-              preview.newLists.length > 0
-                ? `${plural(preview.newLists.length, 'new list')}: ${preview.newLists.join(', ')}`
+              preview.newListCount > 0
+                ? `${plural(preview.newListCount, 'new list')}: ${preview.newLists.join(', ')}${preview.newListCount > preview.newLists.length ? ', …' : ''}`
                 : '',
             ]
               .filter(Boolean)
@@ -1018,7 +1022,7 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
   if (!s) return null;
   const notImported = s.invalid_email + s.missing_email + s.unreadable;
   const flags = (Object.entries(s.flags) as [RowFlag, number][]).filter(([, v]) => v > 0);
-  const nothingChanged = s.created === 0 && s.updated === 0;
+  const nothingChanged = s.leads > 0 && s.created === 0 && s.updated === 0;
   return (
     <section className="card" aria-labelledby="summary-title">
       <div className="card__head">

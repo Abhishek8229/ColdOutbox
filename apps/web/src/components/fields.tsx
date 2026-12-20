@@ -21,11 +21,23 @@ export function RequiredLabel({ htmlFor, children }: { htmlFor: string; children
   );
 }
 
-/** The error box under a field. Renders nothing when there is no message. */
-export function FieldError({ id, message }: { id: string; message: string | null }) {
+/**
+ * The error box under a field. Renders nothing when there is no message.
+ * announce: read out by screen readers when it appears (after the person has been in the field);
+ * otherwise it is shown and linked to the field, without interrupting on page load.
+ */
+export function FieldError({
+  id,
+  message,
+  announce = true,
+}: {
+  id: string;
+  message: string | null;
+  announce?: boolean;
+}) {
   if (!message) return null;
   return (
-    <p id={id} className="field-error-box" role="alert">
+    <p id={id} className="field-error-box" role={announce ? 'alert' : undefined}>
       {message}
     </p>
   );

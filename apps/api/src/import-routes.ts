@@ -24,6 +24,7 @@ import {
   splitTags,
   MAPPING_TARGETS_VERSION,
   suggestMapping,
+  tooManyNewNames,
   validateMapping,
   type ColumnMapping,
   type ConflictPolicy,
@@ -444,6 +445,11 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
           const problems = validateMapping(row.mapping as ColumnMapping[], row.headers.length);
           if (problems.length > 0 && row.status === 'uploaded') {
             throw new AppError('mapping_invalid', MAPPING_PROBLEM_TEXT[problems[0]?.code ?? 'no_email'], 422);
+          }
+          if (row.status === 'uploaded') {
+            // The same cap the preview shows, checked again here so a stale preview cannot get past it.
+            const tooMany = tooManyNewNames((await planFromStaged(tx, row, policy)).plan);
+            if (tooMany) throw new AppError('too_many_new_names', tooMany, 422);
           }
           const confirmed = await confirmImport(tx, boss, {
             workspaceId: access.workspaceId,

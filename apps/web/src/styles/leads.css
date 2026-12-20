@@ -1054,11 +1054,14 @@ button.link {
   }
 }
 /* Desktop: the filter column can be hidden to give the table the full width. */
-.leads__layout--wide {
-  grid-template-columns: minmax(0, 1fr);
-}
-.leads__layout--wide > .leads__side {
-  display: none;
+/* Desktop only: on narrow screens the filters are a fold above the table and always reachable. */
+@media (min-width: 60.01rem) {
+  .leads__layout--wide {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .leads__layout--wide > .leads__side {
+    display: none;
+  }
 }
 .side-switch {
   display: inline-flex;

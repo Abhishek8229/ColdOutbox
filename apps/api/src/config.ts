@@ -53,6 +53,8 @@ export const apiEnvShape = {
   IMPORT_MAX_ROWS: positiveInt(25_000, 100_000),
   /** A queued or running import without progress for this long can be retried. */
   IMPORT_STALLED_MINUTES: positiveInt(15, 1_440),
+  /** An export whose download stops being read for this long is given up and rolled back. */
+  EXPORT_STALL_SECONDS: positiveInt(60, 600),
   /** Same setting as the worker's: whether domain checks run (dns or fixture) or are off. */
   DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
 };

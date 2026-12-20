@@ -53,7 +53,6 @@ import {
   deleteStage,
   exportCustomLabels,
   exportRows,
-  limitIdleInTransaction,
   getLeadDetail,
   listLists,
   linkLeadsToActivity,
@@ -253,10 +252,13 @@ const EXPORT_HEADERS = [
 
 export interface TrackerRouteDeps {
   tools: SessionTools;
+  /** How long an export may wait for a reader that stopped reading (EXPORT_STALL_SECONDS). */
+  exportStallSeconds?: number;
 }
 
 export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void {
   const { tools } = deps;
+  const stallMs = (deps.exportStallSeconds ?? 60) * 1000;
   const actorName = (request: FastifyRequest) => request.auth?.session.displayName ?? 'Member';
   const record = (
     tx: Transaction,
@@ -794,7 +796,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             reason:
               action.type === 'do_not_contact'
                 ? activityReason.doNotContact(result.willChange)
-                : activityReason.bulkChanged(result.matched, what),
+                : activityReason.bulkChanged(result.matched, result.willChange, what),
             subjectType: 'leads',
             subjectId: access.workspaceId,
             subjectLabel: counted(result.matched, 'lead'),
@@ -836,15 +838,42 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
       const ready = new Promise<void>((resolve) => {
         started = resolve;
       });
+      // Wait for the reader, but not forever: a download that stops being read for this long is
+      // given up, the transaction rolls back normally and the connection goes back to the pool.
       const write = async (chunk: string) => {
         if (body.destroyed) throw new Error('export download closed');
-        if (!body.write(chunk)) {
-          await new Promise<void>((resolve, reject) => {
-            body.once('drain', resolve);
-            body.once('close', () => {
-              reject(new Error('export download closed'));
-            });
-          });
+        if (body.write(chunk)) return;
+        await new Promise<void>((resolve, reject) => {
+          const done = (error?: Error) => {
+            clearTimeout(timer);
+            body.off('drain', onDrain);
+            body.off('close', onClose);
+            if (error) reject(error);
+            else resolve();
+          };
+          const onDrain = () => {
+            done();
+          };
+          const onClose = () => {
+            done(new Error('export download closed'));
+          };
+          const timer = setTimeout(() => {
+            done(new Error('export download stalled'));
+          }, stallMs);
+          body.on('drain', onDrain);
+          body.on('close', onClose);
+        });
+      };
+      // Each export holds a database connection while it downloads, so only a few run at once.
+      if (activeExports >= MAX_CONCURRENT_EXPORTS) {
+        throw new AppError('export_busy', 'Other exports are running. Try again in a moment.', 429);
+      }
+      activeExports += 1;
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          activeExports -= 1;
         }
       };
       const work = tools.inWorkspace(
@@ -852,8 +881,6 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
         request.params.workspaceId,
         'leads.export',
         async (tx, access) => {
-          // A slow reader cannot hold a connection open in a transaction indefinitely.
-          await limitIdleInTransaction(tx, 60);
           const selection = toSelection(input.selection);
           const total = await countSelection(tx, access.workspaceId, selection);
           if (total > MAX_EXPORT)
@@ -881,6 +908,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
         },
         { snapshot: true },
       );
+      work.finally(release).catch(() => undefined);
       // Until the header is ready, a failure is an ordinary error response.
       await Promise.race([ready, work]);
       work.then(
@@ -900,6 +928,9 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
 }
 
 const MAX_EXPORT = 100_000;
+/** Exports streaming at the same time in this API process; each holds one database connection. */
+const MAX_CONCURRENT_EXPORTS = 2;
+let activeExports = 0;
 const EXPORT_PAGE = 1_000;
 const yes = (v: boolean) => (v ? 'Yes' : 'No');
 

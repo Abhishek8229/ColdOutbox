@@ -181,7 +181,7 @@ export function BulkBar(props: BulkBarProps) {
       case 'add_to_list':
         return listId && listId !== NEW_LIST ? { type: 'add_to_list', listId } : null;
       case 'remove_from_list':
-        return listId ? { type: 'remove_from_list', listId } : null;
+        return listId && listId !== NEW_LIST ? { type: 'remove_from_list', listId } : null;
       case 'archive':
       case 'restore':
       case 'do_not_contact':
@@ -229,6 +229,10 @@ export function BulkBar(props: BulkBarProps) {
           value={kind}
           onChange={(e) => {
             setKind(e.target.value as ActionKind | '');
+            // A choice made for one action ("New list…", a stage) never carries into another.
+            setListId('');
+            setStageId('');
+            setTagId('');
           }}
         >
           <option value="">Choose an action…</option>
@@ -976,8 +980,10 @@ export function LeadLists({
                 type="checkbox"
                 // While a change is saving, the box shows what was asked for; an error puts it back.
                 checked={asked?.listId === l.id ? asked.member : on.has(l.id)}
-                disabled={busy}
+                // Not disabled while saving, so keyboard focus stays on the box; a second change waits.
+                aria-disabled={busy || undefined}
                 onChange={() => {
+                  if (busy) return;
                   setAsked({ listId: l.id, member: !on.has(l.id) });
                   toggle.mutate({ listId: l.id, name: l.name, member: !on.has(l.id) });
                 }}

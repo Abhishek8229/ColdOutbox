@@ -395,3 +395,16 @@ export function lookupKeys(candidates: readonly (LeadCandidate | null)[]): { key
   }
   return { keys: [...keys], linkedin: [...linkedin] };
 }
+
+/** One file may add at most this many stages and lists; more is almost always a mismatched column. */
+export const MAX_NEW_STAGES = 20;
+export const MAX_NEW_LISTS = 100;
+
+/** A plain reason when a plan would create more stages or lists than allowed, else null. */
+export function tooManyNewNames(plan: ImportPlan): string | null {
+  if (plan.newStages.length > MAX_NEW_STAGES)
+    return `This file names ${String(plan.newStages.length)} stages you do not have. One import can add at most ${String(MAX_NEW_STAGES)}. Check the Stage column, or set it to Leave out.`;
+  if (plan.newLists.length > MAX_NEW_LISTS)
+    return `This file names ${String(plan.newLists.length)} lists you do not have. One import can add at most ${String(MAX_NEW_LISTS)}. Check the Lists column, or set it to Leave out.`;
+  return null;
+}

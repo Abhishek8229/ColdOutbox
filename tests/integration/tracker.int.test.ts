@@ -20,7 +20,15 @@ import type { RunningWorker } from '../../apps/worker/src/worker.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
-import { importFile, launchWorker, preview, queryLeads, uploadOk } from '../support/leads-harness.ts';
+import {
+  confirm,
+  importFile,
+  launchWorker,
+  preview,
+  queryLeads,
+  uploadOk,
+  waitForImport,
+} from '../support/leads-harness.ts';
 
 const cluster = inject('testCluster');
 
@@ -464,7 +472,7 @@ describe('bulk changes (1.33)', () => {
     await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [first] }, { type: 'set_stage', stageId: offer });
     const res = await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, { type: 'set_stage', stageId: offer });
     expect(bulkResult.parse(res.json())).toMatchObject({ matched: 4, willChange: 3, unchanged: 1 });
-    const reason = 'Stage set to "Offer": a bulk change of 4 leads, after a preview of the same leads.';
+    const reason = 'Stage set to "Offer" for 3 of 4 selected leads, after a preview of the same leads.';
     const historyOf = async (b: TestBrowser, ws: string, id: string) =>
       leadDetail
         .parse((await b.request('GET', `/api/v1/workspaces/${ws}/leads/${id}`)).json())
@@ -507,6 +515,17 @@ describe('bulk changes (1.33)', () => {
       );
       await client.query('rollback to savepoint s');
       await expect(client.query('delete from coldoutbox.lead_activity')).rejects.toThrow(/permission denied/);
+      // From another workspace's context the links are invisible, and none can be added for these leads.
+      await client.query('rollback to savepoint s');
+      await client.query(`select set_config('coldoutbox.workspace_id', $1, true)`, [other.ws]);
+      expect((await client.query('select count(*)::int as n from coldoutbox.lead_activity')).rows[0]).toEqual({ n: 0 });
+      await client.query('savepoint t');
+      await expect(
+        client.query(
+          'insert into coldoutbox.lead_activity (workspace_id, lead_id, event_id) values ($1, $2, gen_random_uuid())',
+          [owner.ws, first],
+        ),
+      ).rejects.toThrow(/row-level security/);
     } finally {
       await client.query('rollback');
       client.release();
@@ -689,6 +708,17 @@ describe('export (1.36)', () => {
     // Imports only add lists: an older file puts back a membership removed since, and the preview says so.
     await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [ben?.id] }, { type: 'remove_from_list', listId: warm });
     expect((await preview(owner.browser, owner.ws, again.id)).counts).toMatchObject({ updated: 1 });
+    // Importing it puts Ben back on the list and raises his version, so an editor opened before is refused.
+    const benBefore = leadDetail.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${ben?.id ?? ''}`)).json(),
+    );
+    await confirm(owner.browser, owner.ws, again);
+    await waitForImport(owner.browser, owner.ws, again.id);
+    const benAfter = leadDetail.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${ben?.id ?? ''}`)).json(),
+    );
+    expect(benAfter.lists.map((l) => l.name)).toContain('Warm intros');
+    expect(benAfter.version).toBeGreaterThan(benBefore.version);
   });
 
   it('carries refusals, earlier outreach and archiving to another workspace (review finding)', async () => {

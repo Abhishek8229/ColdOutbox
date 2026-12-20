@@ -167,6 +167,9 @@ export const importPreview = z.object({
   /** Stage and list names in the file that the workspace does not have yet; importing creates them. */
   newStages: z.array(z.string()),
   newLists: z.array(z.string()),
+  /** How many there are in all; the arrays above hold the first 50. */
+  newStageCount: z.number().int(),
+  newListCount: z.number().int(),
   mappingProblems: z.array(z.object({ code: z.string(), message: z.string() })),
   counts: planCounts.nullable(),
   conflicts: z.array(

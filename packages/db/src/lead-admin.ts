@@ -664,13 +664,6 @@ export interface ExportRow {
   createdAt: string;
 }
 
-/** End this transaction's session if it sits idle longer than this (a stalled download, for example). */
-export async function limitIdleInTransaction(tx: Transaction, seconds: number): Promise<void> {
-  await tx.execute(
-    sql.raw(`set local idle_in_transaction_session_timeout = '${String(Math.max(1, Math.floor(seconds)))}s'`),
-  );
-}
-
 /** Custom field labels used by the leads in a selection, for the export's header. */
 export async function exportCustomLabels(
   tx: Transaction,

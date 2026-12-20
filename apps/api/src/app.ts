@@ -427,7 +427,7 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerTeamRoutes(app, { config, db, tools, workspaceCreated });
   registerImportRoutes(app, { config, boss, tools });
   registerLeadRoutes(app, { tools, config, boss });
-  registerTrackerRoutes(app, { tools });
+  registerTrackerRoutes(app, { tools, exportStallSeconds: config.EXPORT_STALL_SECONDS });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

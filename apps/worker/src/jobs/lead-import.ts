@@ -2,6 +2,7 @@ import {
   activityReason,
   lookupKeys,
   planImport,
+  tooManyNewNames,
   readStagedRows,
   type ColumnMapping,
   type ConflictPolicy,
@@ -132,6 +133,8 @@ export function createLeadImportHandler(db: Database, logger: Logger, deps: { bo
         const keys = lookupKeys(candidates);
         const lookup = await lookupForImport(tx, workspaceId, keys.keys, keys.linkedin, { lock: true });
         const plan = planImport(staged, candidates, lookup, planOptions);
+        // Checked at confirmation too; stages or lists added since then could only make it smaller.
+        if (tooManyNewNames(plan)) throw new Error('import would create too many stages or lists');
         const written = await writeImport(tx, {
           workspaceId,
           importId,

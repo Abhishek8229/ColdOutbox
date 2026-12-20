@@ -494,7 +494,25 @@ test.describe('lists from the lead table', () => {
       await expect(sidebar).toBeHidden();
       await page.getByRole('button', { name: 'Show filters' }).click();
       await expect(sidebar).toBeVisible();
+      // Review finding: hidden on desktop must never mean unreachable on a narrow screen.
+      await page.getByRole('button', { name: 'Hide filters' }).click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.getByText('Views and filters', { exact: true })).toBeVisible();
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.getByRole('button', { name: 'Show filters' }).click();
     }
+
+    // Review finding: "New list…" chosen for Add never carries into Remove.
+    await (
+      phone
+        ? page.getByLabel('Select the leads on this page')
+        : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+    ).check();
+    await bar.getByLabel('Action for the selected leads').selectOption('add_to_list');
+    await bar.getByLabel('List for the selected leads').selectOption({ label: 'New list…' });
+    await bar.getByLabel('Action for the selected leads').selectOption('remove_from_list');
+    await expect(bar.getByLabel('List for the selected leads')).toHaveValue('');
+    await expect(bar.getByRole('button', { name: 'Review change' })).toBeDisabled();
     await expectNoHorizontalScroll(page);
   });
 });

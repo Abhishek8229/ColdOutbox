@@ -9,7 +9,7 @@
 import { request as httpRequest } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { bulkResult, leadFacets, leadSettings, type LeadQueryInput } from '@coldoutbox/contracts';
+import { bulkResult, errorBody, leadFacets, leadSettings, type LeadQueryInput } from '@coldoutbox/contracts';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
@@ -50,7 +50,11 @@ async function facets(browser: TestBrowser, ws: string) {
 
 beforeAll(async () => {
   database = await createTestDatabase(cluster);
-  h = await apiHarness(database.url, { logger: createLogger({ service: 'test', level: 'error', version: 'test' }) });
+  h = await apiHarness(database.url, {
+    logger: createLogger({ service: 'test', level: 'error', version: 'test' }),
+    // A reader that stops reading an export is given up after 2 s here (60 s by default).
+    env: { EXPORT_STALL_SECONDS: '2' },
+  });
   worker = await launchWorker(database.url);
 });
 
@@ -296,6 +300,27 @@ describe('12,000 synthetic rows', () => {
     await abortedExport(new URL(`/api/v1/workspaces/${a.ws}/leads/export`, address), a.browser, { selection });
     await expect.poll(async () => (await facets(a.browser, a.ws)).active, { timeout: 10_000 }).toBe(file.distinct);
     expect(await exportedEntries()).toBe(before);
+
+    // Review finding: a reader that stops reading must not hold a connection or crash the API.
+    // Two stalled downloads use both export slots; a third waits its turn (429); after the stall
+    // limit both are given up, rolled back, and exports work again.
+    const url = new URL(`/api/v1/workspaces/${a.ws}/leads/export`, address);
+    const stalled = [
+      await stalledExport(url, a.browser, { selection }),
+      await stalledExport(url, a.browser, { selection }),
+    ];
+    const third = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
+      payload: { selection },
+    });
+    expect([third.statusCode, errorBody.parse(third.json()).error.code]).toEqual([429, 'export_busy']);
+    await new Promise((r) => setTimeout(r, 3_500));
+    for (const s of stalled) s.destroy();
+    expect((await facets(a.browser, a.ws)).active).toBe(file.distinct);
+    expect(await exportedEntries()).toBe(before);
+    const after = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
+      payload: { selection },
+    });
+    expect(after.statusCode).toBe(200);
     clearInterval(sampler);
 
     const result = {
@@ -418,6 +443,44 @@ async function abortedExport(url: URL, browser: TestBrowser, body: object): Prom
     req.on('close', () => {
       resolve();
     });
+    req.end(payload);
+    setTimeout(() => {
+      reject(new Error('export did not start'));
+    }, 30_000);
+  });
+}
+
+/** Start an export over HTTP, take the first chunk, then stop reading without hanging up. */
+async function stalledExport(url: URL, browser: TestBrowser, body: object): Promise<{ destroy: () => void }> {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          host: browser.host,
+          origin: browser.origin,
+          'sec-fetch-site': 'same-origin',
+          cookie: browser.cookieHeader(),
+          'x-csrf-token': browser.csrfToken ?? '',
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(payload)),
+        },
+      },
+      (res) => {
+        res.once('data', () => {
+          res.pause();
+          resolve({
+            destroy: () => {
+              req.destroy();
+            },
+          });
+        });
+        res.on('error', () => undefined);
+      },
+    );
+    req.on('error', () => undefined);
     req.end(payload);
     setTimeout(() => {
       reject(new Error('export did not start'));

@@ -123,8 +123,8 @@ export const activityReason = {
   importRetried: () => 'Started again. Nothing from the earlier attempt had been kept.',
   leadCreated: () => 'Added by hand.',
   leadUpdated: (fields: readonly string[]) => `Changed: ${fields.join(', ')}.`,
-  bulkChanged: (n: number, what: string) =>
-    `${what}: a bulk change of ${counted(n, 'lead')}, after a preview of the same leads.`,
+  bulkChanged: (selected: number, changed: number, what: string) =>
+    `${what} for ${count(changed)} of ${counted(selected, 'selected lead')}, after a preview of the same leads.`,
   exported: (n: number) => `${counted(n, 'lead')} exported to CSV with spreadsheet-safe values.`,
   doNotContact: (n: number) => `${counted(n, 'address', 'addresses')} added to the do-not-contact list.`,
   doNotContactWithdrawn: () => 'A manual do-not-contact entry was withdrawn by an owner, with a reason.',

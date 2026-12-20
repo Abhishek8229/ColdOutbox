@@ -168,6 +168,20 @@ describe('uploading and reviewing', () => {
     expect((await queryLeads(owner.browser, owner.ws)).total).toBe(0);
   });
 
+  it('refuses a file that would create more stages than one import may add (review finding)', async () => {
+    const owner = await signIn('manystages');
+    const rows = [
+      'Email,Stage',
+      ...Array.from({ length: 25 }, (_, i) => `s${String(i)}@many.example,Stage ${String(i)}`),
+    ];
+    const detail = await uploadOk(owner.browser, owner.ws, rows.join('\n'), 'stages.csv');
+    const p = await preview(owner.browser, owner.ws, detail.id);
+    expect(p.mappingProblems[0]?.code).toBe('too_many_new_names');
+    expect([p.newStageCount, p.newStages.length]).toEqual([25, 25]);
+    const refused = await confirm(owner.browser, owner.ws, detail);
+    expect([refused.statusCode, error(refused).code]).toEqual([422, 'too_many_new_names']);
+    expect((await getImportDetail(owner.browser, owner.ws, detail.id)).status).toBe('uploaded');
+  });
   it('keeps the source written on each row and uses the required source for the rest', async () => {
     const owner = await signIn('srcrows');
     await importFile(owner.browser, owner.ws, 'Email,Source\nown@a.example,Conference 2026\nnone@a.example,\n', {
