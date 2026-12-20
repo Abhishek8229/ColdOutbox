@@ -116,7 +116,7 @@ describe('stages, lists and saved views', () => {
     expect(refused.statusCode).toBe(403);
 
     await importFile(owner.browser, owner.ws, FILE);
-    const ana = (await queryLeads(owner.browser, owner.ws, { search: 'ana@' })).rows[0];
+    const ana = (await queryLeads(owner.browser, owner.ws, { search: 'ana@acme.test' })).rows[0];
     const detail = leadDetail.parse(
       (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${ana?.id ?? ''}`)).json(),
     );
@@ -258,7 +258,7 @@ describe('editing and adding leads', () => {
     const reviewer = await join(owner, 'reviewer', 'linarev');
     const other = await signIn('marco');
     await importFile(owner.browser, owner.ws, FILE);
-    const lead = (await queryLeads(owner.browser, owner.ws, { search: 'ana@' })).rows[0];
+    const lead = (await queryLeads(owner.browser, owner.ws, { search: 'ana@acme.test' })).rows[0];
     const listId = createdId.parse(
       (
         await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/lists`, {
@@ -608,7 +608,8 @@ describe('export (1.36)', () => {
       ['Sales, EMEA', 1],
       ['Warm intros', 2],
     ]);
-    const anaThere = (await queryLeads(other.browser, other.ws, { search: 'ana@' })).rows[0];
+    // The full address: a partial search such as "ana@" also matches dana@, in no fixed order.
+    const anaThere = (await queryLeads(other.browser, other.ws, { search: 'ana@acme.test' })).rows[0];
     expect(anaThere).toMatchObject({ stage: { name: 'Interview' }, lists: ['Sales, EMEA', 'Warm intros'] });
     // The owner's IDs never travel: the other workspace's stage and lists are its own.
     expect(theirs.stages.find((x) => x.name === 'Interview')?.id).not.toBe(interview);
