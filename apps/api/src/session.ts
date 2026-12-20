@@ -44,7 +44,7 @@ export interface SessionTools {
     workspaceId: string,
     permission: Permission,
     fn: (tx: Transaction, access: WorkspaceAccess) => Promise<T>,
-    options?: { lock?: boolean },
+    options?: { lock?: boolean; snapshot?: boolean },
   ) => Promise<T>;
 }
 
@@ -94,23 +94,28 @@ export function sessionTools(deps: { config: ApiConfig; db: Database }): Session
       const auth = request.auth;
       if (!auth) throw signedOut();
       const userId = auth.session.userId;
-      return withDbContext(db, { userId }, async (tx) => {
-        // Membership is checked with the user's own context first. The workspace
-        // context, which opens that workspace's rows, is set only for members.
-        const before = await findMembership(tx, workspaceId, userId);
-        if (!before) throw workspaceNotFound();
-        await setDbContext(tx, { workspaceId });
-        let role = before.role;
-        if (options.lock) {
-          if (!(await lockWorkspace(tx, workspaceId))) throw workspaceNotFound();
-          // Re-read under the lock: a concurrent change may have removed or downgraded the caller.
-          const after = await findMembership(tx, workspaceId, userId);
-          if (!after) throw workspaceNotFound();
-          role = after.role;
-        }
-        if (!can(role, permission)) throw permissionDenied();
-        return fn(tx, { userId, workspaceId, role });
-      });
+      return withDbContext(
+        db,
+        { userId },
+        async (tx) => {
+          // Membership is checked with the user's own context first. The workspace
+          // context, which opens that workspace's rows, is set only for members.
+          const before = await findMembership(tx, workspaceId, userId);
+          if (!before) throw workspaceNotFound();
+          await setDbContext(tx, { workspaceId });
+          let role = before.role;
+          if (options.lock) {
+            if (!(await lockWorkspace(tx, workspaceId))) throw workspaceNotFound();
+            // Re-read under the lock: a concurrent change may have removed or downgraded the caller.
+            const after = await findMembership(tx, workspaceId, userId);
+            if (!after) throw workspaceNotFound();
+            role = after.role;
+          }
+          if (!can(role, permission)) throw permissionDenied();
+          return fn(tx, { userId, workspaceId, role });
+        },
+        { snapshot: options.snapshot ?? false },
+      );
     },
   };
 }

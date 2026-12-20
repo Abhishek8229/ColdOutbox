@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import {
   API_PREFIX,
@@ -50,7 +51,9 @@ import {
   createStage,
   deleteNamed,
   deleteStage,
+  exportCustomLabels,
   exportRows,
+  limitIdleInTransaction,
   getLeadDetail,
   listLists,
   linkLeadsToActivity,
@@ -65,6 +68,8 @@ import {
   saveView,
   updateLead,
   type BulkAction,
+  type ExportCursor,
+  type ExportRow,
   type LeadFilter,
   type Selection,
   type Transaction,
@@ -822,56 +827,107 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     },
     async (request, reply) => {
       const input = exportRequest.parse(request.body);
-      const csv = await tools.inWorkspace(request, request.params.workspaceId, 'leads.export', async (tx, access) => {
-        const selection = toSelection(input.selection);
-        const total = await countSelection(tx, access.workspaceId, selection);
-        if (total > 100_000)
-          throw new AppError('too_many', 'Export at most 100,000 leads at once. Narrow the filter.', 422);
-        const rows = await exportRows(tx, access.workspaceId, selection);
-        const customLabels = [...new Set(rows.flatMap((r) => Object.keys(r.custom)))].sort();
-        let out = CSV_BOM + csvLine([...EXPORT_HEADERS, ...customLabels]);
-        const yes = (v: boolean) => (v ? 'Yes' : 'No');
-        for (const r of rows) {
-          out += csvLine([
-            r.email,
-            ...LEAD_TEXT_FIELDS.map((f) => r.values[f]),
-            r.priority > 0 ? PRIORITY_LABELS[r.priority as Priority] : '',
-            r.tags.join('; '),
-            r.sources.join('; '),
-            r.lists.join('; '),
-            r.stage,
-            r.supplier,
-            r.supplierCheckedOn,
-            yes(r.suppressed),
-            PRIOR_EXPORT_TEXT[r.priorState] ?? '',
-            r.priorInitialOn,
-            r.priorFollowUp1On,
-            r.priorFollowUp2On,
-            r.priorEmailsSent !== null && r.priorEmailsSent > 0 ? String(r.priorEmailsSent - 1) : '',
-            yes(r.shared),
-            yes(r.disposable),
-            r.companyMatch,
-            r.domainState ? `${r.domainState}/${r.mailRoute ?? ''}` : 'not checked',
-            isoText(r.domainCheckedAt),
-            yes(r.archived),
-            isoText(r.createdAt),
-            ...customLabels.map((l) => r.custom[l] ?? ''),
-          ]);
-        }
-        await record(tx, request, access, {
-          action: 'leads.exported',
-          reason: activityReason.exported(rows.length),
-          subjectType: 'leads',
-          subjectId: access.workspaceId,
-          subjectLabel: counted(rows.length, 'lead'),
-        });
-        return out;
+      // The file is written page by page while it downloads, so memory stays bounded whatever its size.
+      // Everything is read from one snapshot, so the header, the rows and the count agree even while
+      // others edit. Errors before the first byte (permission, size) are normal error responses;
+      // a failure later aborts the download instead of ending it early as if it were complete.
+      const body = new PassThrough();
+      let started: () => void = () => undefined;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
       });
+      const write = async (chunk: string) => {
+        if (body.destroyed) throw new Error('export download closed');
+        if (!body.write(chunk)) {
+          await new Promise<void>((resolve, reject) => {
+            body.once('drain', resolve);
+            body.once('close', () => {
+              reject(new Error('export download closed'));
+            });
+          });
+        }
+      };
+      const work = tools.inWorkspace(
+        request,
+        request.params.workspaceId,
+        'leads.export',
+        async (tx, access) => {
+          // A slow reader cannot hold a connection open in a transaction indefinitely.
+          await limitIdleInTransaction(tx, 60);
+          const selection = toSelection(input.selection);
+          const total = await countSelection(tx, access.workspaceId, selection);
+          if (total > MAX_EXPORT)
+            throw new AppError('too_many', 'Export at most 100,000 leads at once. Narrow the filter.', 422);
+          const customLabels = await exportCustomLabels(tx, access.workspaceId, selection);
+          started();
+          await write(CSV_BOM + csvLine([...EXPORT_HEADERS, ...customLabels]));
+          let written = 0;
+          let after: ExportCursor | null = null;
+          for (;;) {
+            const rows = await exportRows(tx, access.workspaceId, selection, { after, limit: EXPORT_PAGE });
+            if (rows.length === 0) break;
+            await write(rows.map((r) => exportLine(r, customLabels)).join(''));
+            written += rows.length;
+            after = rows.at(-1)?.cursor ?? null;
+            if (rows.length < EXPORT_PAGE) break;
+          }
+          await record(tx, request, access, {
+            action: 'leads.exported',
+            reason: activityReason.exported(written),
+            subjectType: 'leads',
+            subjectId: access.workspaceId,
+            subjectLabel: counted(written, 'lead'),
+          });
+        },
+        { snapshot: true },
+      );
+      // Until the header is ready, a failure is an ordinary error response.
+      await Promise.race([ready, work]);
+      work.then(
+        () => body.end(),
+        (error: unknown) => {
+          request.log.warn({ err: error }, 'export stopped before the end');
+          body.destroy(error instanceof Error ? error : new Error('export failed'));
+        },
+      );
       const day = new Date().toISOString().slice(0, 10);
       return reply
         .header('content-type', 'text/csv; charset=utf-8')
         .header('content-disposition', `attachment; filename="coldoutbox-leads-${day}.csv"`)
-        .send(csv);
+        .send(body);
     },
   );
+}
+
+const MAX_EXPORT = 100_000;
+const EXPORT_PAGE = 1_000;
+const yes = (v: boolean) => (v ? 'Yes' : 'No');
+
+/** One lead as one spreadsheet-safe CSV line, in EXPORT_HEADERS order then the custom labels. */
+function exportLine(r: ExportRow, customLabels: readonly string[]): string {
+  return csvLine([
+    r.email,
+    ...LEAD_TEXT_FIELDS.map((f) => r.values[f]),
+    r.priority > 0 ? PRIORITY_LABELS[r.priority as Priority] : '',
+    r.tags.join('; '),
+    r.sources.join('; '),
+    r.lists.join('; '),
+    r.stage,
+    r.supplier,
+    r.supplierCheckedOn,
+    yes(r.suppressed),
+    PRIOR_EXPORT_TEXT[r.priorState] ?? '',
+    r.priorInitialOn,
+    r.priorFollowUp1On,
+    r.priorFollowUp2On,
+    r.priorEmailsSent !== null && r.priorEmailsSent > 0 ? String(r.priorEmailsSent - 1) : '',
+    yes(r.shared),
+    yes(r.disposable),
+    r.companyMatch,
+    r.domainState ? `${r.domainState}/${r.mailRoute ?? ''}` : 'not checked',
+    isoText(r.domainCheckedAt),
+    yes(r.archived),
+    isoText(r.createdAt),
+    ...customLabels.map((l) => r.custom[l] ?? ''),
+  ]);
 }

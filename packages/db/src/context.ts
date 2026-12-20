@@ -54,11 +54,21 @@ export async function setDbContext(tx: Transaction, ctx: DbContext): Promise<voi
 }
 
 /** Run `fn` in a transaction that carries exactly this context. */
-export function withDbContext<T>(db: Database, ctx: DbContext, fn: (tx: Transaction) => Promise<T>): Promise<T> {
-  return db.transaction(async (tx) => {
-    const full: DbContext = {};
-    for (const key of Object.keys(SETTINGS) as (keyof DbContext)[]) full[key] = ctx[key] ?? null;
-    await setDbContext(tx, full);
-    return fn(tx);
-  });
+export function withDbContext<T>(
+  db: Database,
+  ctx: DbContext,
+  fn: (tx: Transaction) => Promise<T>,
+  options: { snapshot?: boolean } = {},
+): Promise<T> {
+  // snapshot: every statement sees the database as it was at the first one (repeatable read),
+  // for work that reads in several steps, such as a streamed export.
+  return db.transaction(
+    async (tx) => {
+      const full: DbContext = {};
+      for (const key of Object.keys(SETTINGS) as (keyof DbContext)[]) full[key] = ctx[key] ?? null;
+      await setDbContext(tx, full);
+      return fn(tx);
+    },
+    options.snapshot ? { isolationLevel: 'repeatable read' } : undefined,
+  );
 }

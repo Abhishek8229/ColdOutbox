@@ -664,8 +664,45 @@ export interface ExportRow {
   createdAt: string;
 }
 
-/** Every lead in the selection, in creation order, with the facts an export carries. */
-export async function exportRows(tx: Transaction, workspaceId: string, selection: Selection): Promise<ExportRow[]> {
+/** End this transaction's session if it sits idle longer than this (a stalled download, for example). */
+export async function limitIdleInTransaction(tx: Transaction, seconds: number): Promise<void> {
+  await tx.execute(
+    sql.raw(`set local idle_in_transaction_session_timeout = '${String(Math.max(1, Math.floor(seconds)))}s'`),
+  );
+}
+
+/** Custom field labels used by the leads in a selection, for the export's header. */
+export async function exportCustomLabels(
+  tx: Transaction,
+  workspaceId: string,
+  selection: Selection,
+): Promise<string[]> {
+  const rows = await tx.execute<{ label: string }>(sql`
+    select distinct jsonb_object_keys(l.custom_fields) as label from coldoutbox.leads l
+     where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})
+     order by 1`);
+  return rows.rows.map((r) => r.label);
+}
+
+/** Where the next export page starts: after this lead, in (created_at, id) order. */
+export interface ExportCursor {
+  createdAt: string;
+  id: string;
+}
+
+/**
+ * One page of the selection, in creation order, with the facts an export carries.
+ * Pages are read by key (created_at, id), not by offset, so each costs the same.
+ */
+export async function exportRows(
+  tx: Transaction,
+  workspaceId: string,
+  selection: Selection,
+  page: { after: ExportCursor | null; limit: number } = { after: null, limit: 1_000_000 },
+): Promise<(ExportRow & { cursor: ExportCursor })[]> {
+  const after = page.after
+    ? sql`and (l.created_at, l.id) > (${page.after.createdAt}::timestamptz, ${page.after.id}::uuid)`
+    : sql``;
   const cols = sql.raw(LEAD_TEXT_FIELDS.map((f) => `l.${COLUMN[f]} as "${f}"`).join(', '));
   const rows = await tx.execute(sql`
     select l.email, ${cols}, l.priority, l.custom_fields, st.name as stage,
@@ -691,12 +728,14 @@ export async function exportRows(tx: Transaction, workspaceId: string, selection
            to_char(l.prior_follow_up_1_on, 'YYYY-MM-DD') as prior_follow_up_1_on,
            to_char(l.prior_follow_up_2_on, 'YYYY-MM-DD') as prior_follow_up_2_on,
            l.company_match, l.is_shared, l.is_disposable, d.domain_state, d.mail_route,
-           d.checked_at::text as domain_checked_at, l.archived_at is not null as archived, l.created_at::text as created_at
+           d.checked_at::text as domain_checked_at, l.archived_at is not null as archived, l.created_at::text as created_at,
+           l.id as lead_id
       from coldoutbox.leads l
       left join coldoutbox.lead_stages st on st.workspace_id = l.workspace_id and st.id = l.stage_id
       left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
-     where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})
-     order by l.created_at, l.id`);
+     where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)}) ${after}
+     order by l.created_at, l.id
+     limit ${page.limit}`);
   return rows.rows.map((r) => ({
     email: r.email as string,
     values: Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, (r[f] as string | null) ?? null])) as Record<
@@ -725,6 +764,7 @@ export async function exportRows(tx: Transaction, workspaceId: string, selection
     domainCheckedAt: r.domain_checked_at as string | null,
     archived: r.archived as boolean,
     createdAt: r.created_at as string,
+    cursor: { createdAt: r.created_at as string, id: r.lead_id as string },
   }));
 }
 
