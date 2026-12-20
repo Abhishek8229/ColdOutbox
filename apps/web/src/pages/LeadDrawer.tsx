@@ -14,11 +14,13 @@ import { getLead, markDoNotContact, withdrawDoNotContact } from '../api.ts';
 import { workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
 import {
   Badge,
   CheckBadges,
   domainText,
   formatDay,
+  plural,
   priorSteps,
   priorityLabel,
   supplierTone,
@@ -225,7 +227,7 @@ export function LeadDrawer({
                 [
                   'Colleagues here',
                   d.colleagues > 0
-                    ? `${String(d.colleagues)} other leads at ${d.checks.companyKey ?? 'this company'}`
+                    ? `${plural(d.colleagues, 'other lead')} at ${d.checks.companyKey ?? 'this company'}`
                     : null,
                 ],
               ]}
@@ -365,7 +367,9 @@ function SuppressionActions({
   const client = useQueryClient();
   const [open, setOpen] = useState<'mark' | 'withdraw' | null>(null);
   const [note, setNote] = useState('');
+  const [noteTouched, setNoteTouched] = useState(false);
   const noteId = useId();
+  const noteMissing = noteTouched && !isFilled(note);
   const action = useMutation({
     mutationFn: () =>
       open === 'withdraw'
@@ -414,12 +418,14 @@ function SuppressionActions({
         confirmLabel={open === 'withdraw' ? 'Withdraw entry' : 'Do not contact'}
         tone={open === 'withdraw' ? 'primary' : 'danger'}
         busy={action.isPending}
+        confirmDisabled={open === 'withdraw' && !isFilled(note)}
         error={action.isError ? errorText(action.error) : null}
         onConfirm={() => {
           action.mutate();
         }}
         onClose={() => {
           setOpen(null);
+          setNoteTouched(false);
           action.reset();
         }}
       >
@@ -428,18 +434,41 @@ function SuppressionActions({
             ? 'Only for an entry made by mistake. The history keeps both the entry and its withdrawal.'
             : 'The address goes on the workspace do-not-contact list. It stays there through archiving, re-imports and later campaigns.'}
         </p>
-        <div className="field">
-          <label htmlFor={noteId}>{open === 'withdraw' ? 'Why was it a mistake? (required)' : 'Note (optional)'}</label>
-          <input
-            id={noteId}
-            className="input"
-            value={note}
-            maxLength={300}
-            onChange={(e) => {
-              setNote(e.target.value);
-            }}
-          />
-        </div>
+        {open === 'withdraw' ? (
+          <div className="field">
+            <RequiredLabel htmlFor={noteId}>Why was it a mistake?</RequiredLabel>
+            <input
+              id={noteId}
+              className="input"
+              value={note}
+              maxLength={300}
+              onChange={(e) => {
+                setNote(e.target.value);
+              }}
+              onBlur={() => {
+                setNoteTouched(true);
+              }}
+              {...requiredInputProps({ invalid: noteMissing, errorId: `${noteId}-error` })}
+            />
+            <FieldError
+              id={`${noteId}-error`}
+              message={noteMissing ? 'Enter the reason for withdrawing this entry.' : null}
+            />
+          </div>
+        ) : (
+          <div className="field">
+            <label htmlFor={noteId}>Note (optional)</label>
+            <input
+              id={noteId}
+              className="input"
+              value={note}
+              maxLength={300}
+              onChange={(e) => {
+                setNote(e.target.value);
+              }}
+            />
+          </div>
+        )}
       </ConfirmDialog>
     </div>
   );

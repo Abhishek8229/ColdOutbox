@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { LEAD_TEXT_FIELDS, NO_PRIOR_OUTREACH, nameKey, type LeadTextField, type Priority } from '@coldoutbox/core';
+import {
+  LEAD_TEXT_FIELDS,
+  NO_PRIOR_OUTREACH,
+  counted,
+  nameKey,
+  type LeadTextField,
+  type Priority,
+} from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { leadWhere, type LeadFilter } from './lead-queries.ts';
 import { COLUMN, addManualSuppressions, emailHash, leadColumns, recordFromRow, upsertNames } from './leads.ts';
@@ -486,7 +493,7 @@ export async function applyBulk(
       'selection_changed',
       ids.length === input.expectedMatched
         ? 'Different leads match the selection now. Review it again.'
-        : `The selection now has ${ids.length.toLocaleString('en')} leads, not ${input.expectedMatched.toLocaleString('en')}. Review it again.`,
+        : `The selection now has ${counted(ids.length, 'lead')}, not ${input.expectedMatched.toLocaleString('en')}. Review it again.`,
     );
   if (ids.length !== input.expectedMatched || ids.length > MAX_BULK) throw changed();
   const preview = await previewBulk(tx, workspaceId, { kind: 'ids', ids }, action);

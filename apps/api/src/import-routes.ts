@@ -406,9 +406,17 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
     },
     async (request, reply) => {
       const input = confirmImportRequest.parse(request.body);
-      const sourceName = cleanLine(input.sourceName).slice(0, 80);
+      // Spaces and invisible characters alone are not a source; the web app applies the same rule.
+      const sourceName = cleanLine(input.sourceName);
       if (sourceName === '') {
-        throw new AppError('source_required', 'Say where this list came from, for example the supplier or event.', 422);
+        throw new AppError(
+          'source_required',
+          'Source name is required. Please enter where these leads came from before proceeding with the import.',
+          422,
+        );
+      }
+      if (sourceName.length > 80) {
+        throw new AppError('source_too_long', 'Use 80 characters or fewer for the lead source.', 422);
       }
       const tags = [...new Set(input.tags.flatMap((t) => splitTags(t).tags))].slice(0, 20);
       const policy = cleanPolicy(input.policy);

@@ -29,6 +29,7 @@ import {
   PRIORITY_LABELS,
   TARGETS,
   activityReason,
+  counted,
   cleanLine,
   cleanText,
   csvLine,
@@ -705,7 +706,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
                 : activityReason.bulkChanged(result.matched, what),
             subjectType: 'leads',
             subjectId: access.workspaceId,
-            subjectLabel: `${result.matched.toLocaleString('en')} leads`,
+            subjectLabel: counted(result.matched, 'lead'),
             details: { action: action.type, matched: String(result.matched), changed: String(result.willChange) },
           });
           return result;
@@ -769,7 +770,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
           reason: activityReason.exported(rows.length),
           subjectType: 'leads',
           subjectId: access.workspaceId,
-          subjectLabel: `${rows.length.toLocaleString('en')} leads`,
+          subjectLabel: counted(rows.length, 'lead'),
         });
         return out;
       });

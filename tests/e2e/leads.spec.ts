@@ -19,16 +19,19 @@ const FILE = [
 ].join('\n');
 
 async function uploadFile(page: Page, name: string, body: string) {
-  await page.getByRole('link', { name: 'Imports', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: 'Workspace sections' })
+    .getByRole('link', { name: 'Imports', exact: true })
+    .click();
   await page.getByRole('link', { name: 'Import a file' }).first().click();
   await expect(page.getByRole('heading', { level: 1, name: 'Import a file' })).toBeVisible();
   await page.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(body) });
-  await expect(page.getByRole('heading', { name: 'Step 2 of 3: match columns' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Step 2 of 4: match columns' })).toBeVisible();
 }
 
 async function finishImport(page: Page, source = 'Synthetic supplier') {
   await expect(page.locator('.tally')).toBeVisible();
-  await page.getByLabel('Where did this list come from?').fill(source);
+  await page.getByLabel('Lead source (Required)').fill(source);
   await page.getByRole('button', { name: /^Import \d/ }).click();
   await expect(page.getByRole('heading', { name: 'Imported' })).toBeVisible({ timeout: 30_000 });
 }
@@ -47,8 +50,11 @@ test.describe('importing leads', () => {
     await page.getByLabel('Hiring Signal').selectOption('custom');
     await page.getByLabel('Custom field name for Hiring Signal').fill('Hiring signal');
     await expect(page.getByRole('button', { name: /^Import \d/ })).toBeDisabled();
-    await page.getByRole('button', { name: 'Apply column choices' }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Column choices saved' })).toBeAttached();
+    await page.getByRole('button', { name: 'Save column choices and update the preview' }).click();
+    await expect(page.getByRole('status').filter({ hasText: 'Column choices saved' })).toBeVisible();
+    await expect(page.getByRole('status').filter({ hasText: 'Column choices saved' })).toContainText(
+      'Nothing has been imported yet',
+    );
 
     const tally = page.locator('.tally');
     await expect(tally).toContainText('New lead');
@@ -67,6 +73,23 @@ test.describe('importing leads', () => {
     const csv = Buffer.concat(text as Buffer[]).toString('utf8');
     expect(csv).toContain("'=1+2");
     expect(csv).not.toMatch(/,=1\+2/);
+
+    // The lead source is required: the Import button waits, and the error box explains why until it is filled.
+    const sourceField = page.getByLabel('Lead source (Required)');
+    const required = page.getByText(
+      'Source name is required. Please enter where these leads came from before proceeding with the import.',
+    );
+    await expect(required).toBeVisible();
+    await expect(sourceField).toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByRole('button', { name: /^Import \d/ })).toBeDisabled();
+    await sourceField.fill('   ');
+    await expect(required).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Import \d/ })).toBeDisabled();
+    await expectAccessible(page);
+    await sourceField.fill('Manual Research');
+    await expect(required).toBeHidden();
+    await expect(sourceField).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(page.getByRole('button', { name: /^Import \d/ })).toBeEnabled();
 
     await finishImport(page);
     await expect(page.locator('.tally__item').filter({ hasText: 'New lead' })).toContainText('3');
@@ -375,5 +398,32 @@ test.describe('a bulk review that cannot count', () => {
     await bar.getByRole('button', { name: 'Review change' }).click();
     await review.getByRole('button', { name: 'Cancel' }).click();
     await expect(review).toBeHidden();
+  });
+});
+
+test.describe('importing the same file again', () => {
+  test('says plainly that nothing changes, and tells repeated file names apart by time', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('quinn'));
+    const body = 'Email,First Name\nrepeat@one.example,Rae\n';
+    await uploadFile(page, 'repeat.csv', body);
+    await finishImport(page);
+    await uploadFile(page, 'repeat.csv', body);
+    await expect(page.getByRole('note').filter({ hasText: 'Importing this file changes no lead' })).toBeVisible();
+    await finishImport(page);
+    await expect(page.getByRole('heading', { name: 'Imported: no leads changed' })).toBeVisible();
+    await expect(page.getByText(/so no lead changed/)).toBeVisible();
+    await expectAccessible(page);
+
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    if (test.info().project.name === 'phone') await page.getByText('Views and filters', { exact: true }).click();
+    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    // Two imports of repeat.csv, each with its own time.
+    await expect(sidebar.getByRole('button', { name: /^repeat\.csv/ })).toHaveCount(2);
+    await expect(
+      sidebar
+        .getByRole('button', { name: /^repeat\.csv/ })
+        .first()
+        .locator('time'),
+    ).toBeVisible();
   });
 });

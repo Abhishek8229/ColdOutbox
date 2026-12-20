@@ -30,8 +30,9 @@ import {
 } from '../api.ts';
 import { workspaceKey } from './AppShell.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { FieldError, RequiredLabel, isFilled, requiredInputProps } from './fields.tsx';
 import { ErrorNotice, errorText } from './common.tsx';
-import { n, plural } from './leads.tsx';
+import { agree, n, plural } from './leads.tsx';
 
 export const settingsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'lead-settings'] as const;
 
@@ -367,7 +368,11 @@ function BulkReview({
     mutationFn: () =>
       applyBulk(workspaceId, selection, action, preview.data?.matched ?? 0, preview.data?.selectionKey ?? ''),
     onSuccess: (result) => {
-      onDone(`Done: ${plural(result.willChange, 'lead')} changed, ${n(result.unchanged)} already matched.`);
+      onDone(
+        result.willChange === 0
+          ? `Nothing changed: ${result.matched === 1 ? 'the lead already matches' : `all ${n(result.matched)} leads already match`}.`
+          : `Done: ${plural(result.willChange, 'lead')} changed${result.unchanged > 0 ? `, ${n(result.unchanged)} already matched` : ''}.`,
+      );
     },
     onError: (error) => {
       if (error instanceof ApiError && error.code === 'selection_changed') void preview.refetch();
@@ -395,7 +400,9 @@ function BulkReview({
       ) : p ? (
         <p role="status">
           This will {describeAction(action, settings, facets)} for <strong>{plural(p.matched, 'lead')}</strong>.{' '}
-          {p.unchanged > 0 ? `${plural(p.unchanged, 'lead')} already match, so ${n(p.willChange)} change.` : ''}
+          {p.unchanged > 0
+            ? `${plural(p.unchanged, 'lead')} already ${agree(p.unchanged, 'matches', 'match')}, so ${plural(p.willChange, 'lead')} ${agree(p.willChange, 'changes', 'change')}.`
+            : ''}
           {p.matched === 0 ? 'Nothing is selected any more.' : ''}
         </p>
       ) : null}
@@ -541,7 +548,9 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
   const [last, setLast] = useState('');
   const [company, setCompany] = useState('');
   const [title, setTitle] = useState('');
+  const [touched, setTouched] = useState(false);
   const ids = { email: useId(), first: useId(), last: useId(), company: useId(), title: useId(), form: useId() };
+  const emailMissing = touched && !isFilled(email);
   const add = useMutation({
     mutationFn: () =>
       createLead(workspaceId, {
@@ -555,6 +564,7 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
       setLast('');
       setCompany('');
       setTitle('');
+      setTouched(false);
       onAdded(lead.id);
     },
   });
@@ -576,34 +586,46 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
         tone="primary"
         formId={ids.form}
         busy={add.isPending}
+        confirmDisabled={!isFilled(email)}
         error={add.isError ? errorText(add.error) : null}
         onConfirm={() => {
           add.mutate();
         }}
         onClose={() => {
           setOpen(false);
+          setTouched(false);
           add.reset();
         }}
       >
         <form
           id={ids.form}
           className="form-grid"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            add.mutate();
+            setTouched(true);
+            if (isFilled(email)) add.mutate();
           }}
         >
           <div className="field field--wide">
-            <label htmlFor={ids.email}>Email address</label>
+            <RequiredLabel htmlFor={ids.email}>Email address</RequiredLabel>
             <input
               id={ids.email}
               className="input"
               type="email"
+              autoComplete="off"
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value);
               }}
-              required
+              onBlur={() => {
+                setTouched(true);
+              }}
+              {...requiredInputProps({ invalid: emailMissing, errorId: `${ids.email}-error` })}
+            />
+            <FieldError
+              id={`${ids.email}-error`}
+              message={emailMissing ? 'Enter the email address of the lead.' : null}
             />
           </div>
           <div className="field">
@@ -668,13 +690,16 @@ export function SaveViewButton({
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
+  const [touched, setTouched] = useState(false);
   const id = useId();
   const formId = useId();
+  const missing = touched && !isFilled(name);
   const save = useMutation({
     mutationFn: () => saveView(workspaceId, name, query),
     onSuccess: () => {
       setOpen(false);
       setName('');
+      setTouched(false);
       onSaved();
     },
   });
@@ -696,24 +721,28 @@ export function SaveViewButton({
         tone="primary"
         formId={formId}
         busy={save.isPending}
+        confirmDisabled={!isFilled(name)}
         error={save.isError ? errorText(save.error) : null}
         onConfirm={() => {
           save.mutate();
         }}
         onClose={() => {
           setOpen(false);
+          setTouched(false);
           save.reset();
         }}
       >
         <form
           id={formId}
           className="field"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            save.mutate();
+            setTouched(true);
+            if (isFilled(name)) save.mutate();
           }}
         >
-          <label htmlFor={id}>View name</label>
+          <RequiredLabel htmlFor={id}>View name</RequiredLabel>
           <input
             id={id}
             className="input"
@@ -722,10 +751,15 @@ export function SaveViewButton({
             onChange={(e) => {
               setName(e.target.value);
             }}
+            onBlur={() => {
+              setTouched(true);
+            }}
+            {...requiredInputProps({ invalid: missing, errorId: `${id}-error`, hintId: `${id}-hint` })}
           />
-          <p className="field__hint">
-            Everyone in the workspace sees saved views. Saving with an existing name replaces it.
+          <p id={`${id}-hint`} className="field__hint">
+            A saved view stores these filters for everyone in the workspace. Saving with an existing name replaces it.
           </p>
+          <FieldError id={`${id}-error`} message={missing ? 'Enter a name for the view.' : null} />
         </form>
       </ConfirmDialog>
     </>

@@ -24,7 +24,7 @@ import { leadKey } from './LeadDrawer.tsx';
 import { PRIOR_STATE_LABELS, SUPPLIER_CLASS_LABELS, type PriorState, type SupplierClass } from '@coldoutbox/core';
 import { getLeadFacets, queryLeads, requestDomainChecks } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
-import { ErrorNotice, SkeletonRows, formatDate, useDocumentTitle } from '../components/common.tsx';
+import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import {
   ATTENTION_HELP,
   ATTENTION_LABELS,
@@ -511,8 +511,13 @@ function Sidebar({
                 onClick={() => {
                   toggle('import', i.id);
                 }}
+                title={`Imported ${formatDateTime(i.createdAt)}`}
               >
                 {i.fileName}
+                {/* The same file name can appear several times; the time tells the imports apart. */}
+                <span className="side__sub">
+                  <time dateTime={i.createdAt}>{formatDateTime(i.createdAt)}</time>
+                </span>
               </SideLink>
             ))}
           </ul>
@@ -1246,14 +1251,16 @@ function ActiveFilters({
         toggle('tag', id);
       },
     });
-  for (const id of query.importIds ?? [])
+  for (const id of query.importIds ?? []) {
+    const imp = facets?.imports.find((i) => i.id === id);
     chips.push({
       key: `i-${id}`,
-      label: `Import: ${facets?.imports.find((i) => i.id === id)?.fileName ?? 'file'}`,
+      label: imp ? `Import: ${imp.fileName}, ${formatDateTime(imp.createdAt)}` : 'Import: file',
       remove: () => {
         toggle('import', id);
       },
     });
+  }
   for (const s of query.supplier ?? [])
     chips.push({
       key: `sup-${s}`,

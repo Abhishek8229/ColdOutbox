@@ -151,6 +151,36 @@ describe('uploading and reviewing', () => {
   });
 
   it.each([
+    ['empty', ''],
+    ['spaces only', '   '],
+    ['invisible characters only', '\u200B\u2060 \t'],
+  ])('refuses a lead source that is %s, and keeps the import waiting', async (_label, sourceName) => {
+    const owner = await signIn(`src${String(sourceName.length)}${_label.length}`);
+    const detail = await uploadOk(owner.browser, owner.ws, SMALL);
+    const res = await confirm(owner.browser, owner.ws, detail, { sourceName });
+    expect([res.statusCode, error(res).code, error(res).message]).toEqual([
+      422,
+      'source_required',
+      'Source name is required. Please enter where these leads came from before proceeding with the import.',
+    ]);
+    const after = await getImportDetail(owner.browser, owner.ws, detail.id);
+    expect(after.status).toBe('uploaded');
+    expect((await queryLeads(owner.browser, owner.ws)).total).toBe(0);
+  });
+
+  it('keeps the source written on each row and uses the required source for the rest', async () => {
+    const owner = await signIn('srcrows');
+    await importFile(owner.browser, owner.ws, 'Email,Source\nown@a.example,Conference 2026\nnone@a.example,\n', {
+      sourceName: '  Manual Research  ',
+    });
+    const rows = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    expect(rows.map((r) => [r.email, r.sources])).toEqual([
+      ['none@a.example', ['Manual Research']],
+      ['own@a.example', ['Conference 2026']],
+    ]);
+  });
+
+  it.each([
     ['a binary file', Buffer.from([0, 1, 2, 3, 0, 5]), 'x.csv', 'binary_file'],
     ['an old Excel file', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 1, 2]), 'x.xls', 'unsupported_workbook'],
     ['an unclosed quote', 'Email\n"a@b.example\n', 'x.csv', 'unclosed_quote'],
