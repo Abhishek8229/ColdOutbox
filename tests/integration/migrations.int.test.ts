@@ -69,6 +69,7 @@ describe('migrations on a fresh database', () => {
       'import_rows',
       'imports',
       'invitations',
+      'lead_activity',
       'lead_lists',
       'lead_source_rows',
       'lead_stages',

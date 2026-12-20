@@ -563,18 +563,18 @@ export async function refreshLeadStatistics(db: { execute: Transaction['execute'
   await db.execute(sql`select coldoutbox.refresh_lead_statistics()`);
 }
 
-/** Put addresses on the do-not-contact list by hand. Returns how many were not already there. */
+/** Put addresses on the do-not-contact list by hand. Returns the hashes that were not already there. */
 export async function addManualSuppressions(
   tx: Transaction,
   input: { workspaceId: string; emailHashes: readonly string[]; note: string | null; createdBy: string },
-): Promise<number> {
-  if (input.emailHashes.length === 0) return 0;
-  const res = await tx.execute(sql`
+): Promise<string[]> {
+  if (input.emailHashes.length === 0) return [];
+  const res = await tx.execute<{ email_hash: string }>(sql`
     insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, created_by)
     select ${input.workspaceId}, h, 'manual', ${input.note}, ${input.createdBy}
       from unnest(${textArray(input.emailHashes)}) as h
-    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
-  return res.rowCount ?? 0;
+    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing returning email_hash`);
+  return res.rows.map((r) => r.email_hash);
 }
 
 export type WithdrawResult = 'withdrawn' | 'not_suppressed' | 'imported_refusal';

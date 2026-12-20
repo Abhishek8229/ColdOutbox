@@ -290,6 +290,8 @@ export const activityEvents = appSchema.table(
     index('activity_events_workspace_seq_idx').on(table.workspaceId, table.seq.desc()),
     // One lead's changes in its panel, newest first, without walking the workspace's whole history.
     index('activity_events_subject_seq_idx').on(table.workspaceId, table.subjectId, table.seq.desc()),
+    // Lets lead_activity refer to an event of the same workspace only (composite key).
+    unique('activity_events_workspace_id_unique').on(table.workspaceId, table.id),
     check(
       'activity_events_subject_type_check',
       sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view')`,
@@ -788,5 +790,33 @@ export const savedViews = appSchema.table(
     foreignKey({ name: 'saved_views_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
     check('saved_views_name_check', sql`char_length(${table.name}) between 1 and 60`),
     check('saved_views_query_check', sql`jsonb_typeof(${table.query}) = 'object'`),
+  ],
+);
+
+/**
+ * One workspace activity event that changed many leads (a bulk change, a stage
+ * removal), linked to each lead it actually changed, so every lead's own history
+ * shows it. The event's text is stored once; these rows hold only IDs. Append-only
+ * like the activity history itself (S02 cleanup).
+ */
+export const leadActivity = appSchema.table(
+  'lead_activity',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    eventId: uuid('event_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'lead_activity_pkey', columns: [table.workspaceId, table.leadId, table.eventId] }),
+    foreignKey({
+      name: 'lead_activity_lead_fk',
+      columns: [table.workspaceId, table.leadId],
+      foreignColumns: [leads.workspaceId, leads.id],
+    }),
+    foreignKey({
+      name: 'lead_activity_event_fk',
+      columns: [table.workspaceId, table.eventId],
+      foreignColumns: [activityEvents.workspaceId, activityEvents.id],
+    }),
   ],
 );

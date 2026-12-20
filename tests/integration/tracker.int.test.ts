@@ -17,7 +17,7 @@ import {
   leadSettings,
 } from '@coldoutbox/contracts';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
-import { TestBrowser, apiHarness, type ApiHarness } from '../support/api-harness.ts';
+import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 import { importFile, launchWorker, preview, queryLeads, uploadOk } from '../support/leads-harness.ts';
@@ -449,6 +449,68 @@ describe('bulk changes (1.33)', () => {
     });
     expect([stale.statusCode, error(stale).code]).toEqual([409, 'lead_changed']);
     expect((await queryLeads(owner.browser, owner.ws, { search: 'ben@' })).rows[0]?.tags).toEqual(['urgent']);
+  });
+
+  it('shows a bulk change in the history of each lead it changed, and only those (cleanup)', async () => {
+    const owner = await signIn('hist');
+    const other = await signIn('hist2');
+    await importFile(owner.browser, owner.ws, FILE);
+    const s = await settings(owner.browser, owner.ws);
+    const offer = s.stages.find((x) => x.name === 'Offer')?.id ?? '';
+    const rows = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    const ids = rows.map((r) => r.id);
+    const first = ids[0] ?? '';
+    // One lead already has the stage, so the bulk change does not change it.
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [first] }, { type: 'set_stage', stageId: offer });
+    const res = await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, { type: 'set_stage', stageId: offer });
+    expect(bulkResult.parse(res.json())).toMatchObject({ matched: 4, willChange: 3, unchanged: 1 });
+    const reason = 'Stage set to "Offer": a bulk change of 4 leads, after a preview of the same leads.';
+    const historyOf = async (b: TestBrowser, ws: string, id: string) =>
+      leadDetail
+        .parse((await b.request('GET', `/api/v1/workspaces/${ws}/leads/${id}`)).json())
+        .history.map((h) => h.reason);
+    for (const id of ids.slice(1)) expect(await historyOf(owner.browser, owner.ws, id)).toContain(reason);
+    expect(await historyOf(owner.browser, owner.ws, first)).not.toContain(reason);
+    // The text is written once, in the workspace history; each lead holds only a link to it.
+    const links = await adminQuery<{ n: number }>(
+      cluster.adminUrl,
+      database.name,
+      `select count(*)::int as n from coldoutbox.lead_activity la
+         join coldoutbox.activity_events e on e.workspace_id = la.workspace_id and e.id = la.event_id
+        where la.workspace_id = $1 and e.reason = $2`,
+      [owner.ws, reason],
+    );
+    expect(links.rows[0]?.n).toBe(3);
+    const events = activityPage
+      .parse((await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/activity`)).json())
+      .entries.filter((e) => e.reason === reason);
+    expect(events).toHaveLength(1);
+
+    // Do not contact and a stage removal are linked to the leads they reached, too.
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [first] }, { type: 'do_not_contact' });
+    expect(await historyOf(owner.browser, owner.ws, first)).toContain('1 address added to the do-not-contact list.');
+    await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/stages/${offer}/delete`, {
+      payload: { moveTo: null },
+    });
+    for (const id of ids)
+      expect(await historyOf(owner.browser, owner.ws, id)).toContain('"Offer" removed. 4 leads moved to "no stage".');
+
+    // Another workspace sees none of it, and the runtime role cannot rewrite or remove the links.
+    expect((await other.browser.request('GET', `/api/v1/workspaces/${other.ws}/leads/${first}`)).statusCode).toBe(404);
+    const client = await h.pool.connect();
+    try {
+      await client.query('begin');
+      await client.query(`select set_config('coldoutbox.workspace_id', $1, true)`, [owner.ws]);
+      await client.query('savepoint s');
+      await expect(client.query('update coldoutbox.lead_activity set lead_id = lead_id')).rejects.toThrow(
+        /permission denied/,
+      );
+      await client.query('rollback to savepoint s');
+      await expect(client.query('delete from coldoutbox.lead_activity')).rejects.toThrow(/permission denied/);
+    } finally {
+      await client.query('rollback');
+      client.release();
+    }
   });
 
   it('archives and restores without lifting a do-not-contact entry', async () => {

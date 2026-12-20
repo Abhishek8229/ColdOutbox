@@ -97,7 +97,7 @@ export async function renameNamed(
 export async function deleteStage(
   tx: Transaction,
   input: { workspaceId: string; id: string; moveTo: string | null },
-): Promise<{ name: string; moved: number } | null> {
+): Promise<{ name: string; moved: number; movedIds: string[] } | null> {
   // Like edits and bulk changes: wait a few seconds for a running import, then say so instead of hanging.
   await tx.execute(sql`set local lock_timeout = '5s'`);
   const current = await tx.execute<{ name: string }>(sql`
@@ -111,13 +111,13 @@ export async function deleteStage(
     );
     if (target.rows.length === 0) throw new Conflict('stage_not_found', 'The stage to move leads to no longer exists.');
   }
-  const moved = await tx.execute(sql`
+  const moved = await tx.execute<{ id: string }>(sql`
     update coldoutbox.leads set stage_id = ${input.moveTo}, updated_at = now(), version = version + 1
-     where workspace_id = ${input.workspaceId} and stage_id = ${input.id}`);
+     where workspace_id = ${input.workspaceId} and stage_id = ${input.id} returning id`);
   await tx.execute(
     sql`delete from coldoutbox.lead_stages where workspace_id = ${input.workspaceId} and id = ${input.id}`,
   );
-  return { name, moved: moved.rowCount ?? 0 };
+  return { name, moved: moved.rows.length, movedIds: moved.rows.map((r) => r.id) };
 }
 
 export async function reorderStages(tx: Transaction, workspaceId: string, ids: readonly string[]): Promise<boolean> {
@@ -449,6 +449,34 @@ function changesSql(workspaceId: string, action: BulkAction) {
   }
 }
 
+/** Names of stages, lists or tags in this workspace, by ID. */
+export async function namesById(
+  tx: Transaction,
+  workspaceId: string,
+  table: 'lead_stages' | 'lead_lists' | 'tags',
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  if (ids.length === 0) return new Map();
+  const rows = await tx.execute<{ id: string; name: string }>(sql`
+    select id, name from ${sql.raw(`coldoutbox.${table}`)}
+     where workspace_id = ${workspaceId} and id = any(${uuidArray(ids)})`);
+  return new Map(rows.rows.map((r) => [r.id, r.name]));
+}
+
+/** Link one workspace activity event to each lead it changed, so every lead's own history shows it. */
+export async function linkLeadsToActivity(
+  tx: Transaction,
+  workspaceId: string,
+  eventId: string,
+  leadIds: readonly string[],
+): Promise<void> {
+  if (leadIds.length === 0) return;
+  await tx.execute(sql`
+    insert into coldoutbox.lead_activity (workspace_id, lead_id, event_id)
+    select ${workspaceId}, id, ${eventId} from unnest(${uuidArray([...new Set(leadIds)])}) as id
+    on conflict do nothing`);
+}
+
 export interface BulkPreview {
   matched: number;
   willChange: number;
@@ -507,7 +535,7 @@ export async function applyBulk(
     selectionKey: string;
     actorUserId: string;
   },
-): Promise<BulkPreview> {
+): Promise<BulkPreview & { changedIds: string[] }> {
   const { workspaceId, action } = input;
   await tx.execute(sql`set local lock_timeout = '5s'`);
   // Count before locking, so an oversized selection is refused without locking every row in it.
@@ -528,66 +556,81 @@ export async function applyBulk(
   if (preview.selectionKey !== input.selectionKey) throw changed();
   const set = uuidArray(ids);
   const touch = sql`updated_at = now(), version = version + 1`;
+  // Each statement returns the leads it really changed; those, and only those, get the change in their history.
+  let changedRows: { id: string }[] = [];
+  const run = async (query: ReturnType<typeof sql>) => {
+    changedRows = (await tx.execute<{ id: string }>(query)).rows;
+  };
   switch (action.type) {
     case 'set_stage':
-      await tx.execute(sql`update coldoutbox.leads set stage_id = ${action.stageId}::uuid, ${touch}
-        where workspace_id = ${workspaceId} and id = any(${set}) and stage_id is distinct from ${action.stageId}::uuid`);
+      await run(sql`update coldoutbox.leads set stage_id = ${action.stageId}::uuid, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and stage_id is distinct from ${action.stageId}::uuid
+        returning id`);
       break;
     case 'set_priority':
-      await tx.execute(sql`update coldoutbox.leads set priority = ${action.priority}, ${touch}
-        where workspace_id = ${workspaceId} and id = any(${set}) and priority <> ${action.priority}`);
+      await run(sql`update coldoutbox.leads set priority = ${action.priority}, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and priority <> ${action.priority} returning id`);
       break;
     case 'add_tag': {
       const tagIds = await upsertNames(tx, 'tags', workspaceId, [action.tag]);
       const tagId = tagIds.get(nameKey(action.tag));
       // Tags are part of what the editor saves, so a tag change raises the version: an editor
       // open from before is refused as stale instead of silently undoing this change.
-      await tx.execute(sql`with added as (
+      await run(sql`with added as (
           insert into coldoutbox.lead_tags (workspace_id, lead_id, tag_id)
           select ${workspaceId}, id, ${tagId} from unnest(${set}) as id on conflict do nothing returning lead_id)
         update coldoutbox.leads set ${touch}
-         where workspace_id = ${workspaceId} and id in (select lead_id from added)`);
+         where workspace_id = ${workspaceId} and id in (select lead_id from added) returning id`);
       break;
     }
     case 'remove_tag':
-      await tx.execute(sql`with removed as (
+      await run(sql`with removed as (
           delete from coldoutbox.lead_tags
            where workspace_id = ${workspaceId} and tag_id = ${action.tagId} and lead_id = any(${set}) returning lead_id)
         update coldoutbox.leads set ${touch}
-         where workspace_id = ${workspaceId} and id in (select lead_id from removed)`);
+         where workspace_id = ${workspaceId} and id in (select lead_id from removed) returning id`);
       break;
     case 'add_to_list':
-      await tx.execute(sql`insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)
-        select ${workspaceId}, ${action.listId}, id, ${input.actorUserId} from unnest(${set}) as id on conflict do nothing`);
+      await run(sql`insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)
+        select ${workspaceId}, ${action.listId}, id, ${input.actorUserId} from unnest(${set}) as id
+        on conflict do nothing returning lead_id as id`);
       break;
     case 'remove_from_list':
-      await tx.execute(
-        sql`delete from coldoutbox.list_members where workspace_id = ${workspaceId} and list_id = ${action.listId} and lead_id = any(${set})`,
+      await run(
+        sql`delete from coldoutbox.list_members where workspace_id = ${workspaceId} and list_id = ${action.listId} and lead_id = any(${set}) returning lead_id as id`,
       );
       break;
     case 'archive':
-      await tx.execute(sql`update coldoutbox.leads set archived_at = now(), archived_by = ${input.actorUserId}, ${touch}
-        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is null`);
+      await run(sql`update coldoutbox.leads set archived_at = now(), archived_by = ${input.actorUserId}, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is null returning id`);
       break;
     case 'restore':
       // Restoring never lifts a do-not-contact entry: that list is separate from leads.
-      await tx.execute(sql`update coldoutbox.leads set archived_at = null, archived_by = null, ${touch}
-        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is not null`);
+      await run(sql`update coldoutbox.leads set archived_at = null, archived_by = null, ${touch}
+        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is not null returning id`);
       break;
     case 'do_not_contact': {
       const hashes = await tx.execute<{ email_hash: string }>(
         sql`select email_hash from coldoutbox.leads where workspace_id = ${workspaceId} and id = any(${set})`,
       );
-      await addManualSuppressions(tx, {
+      const added = await addManualSuppressions(tx, {
         workspaceId,
         emailHashes: hashes.rows.map((r) => r.email_hash),
         note: null,
         createdBy: input.actorUserId,
       });
+      const fresh = new Set(added);
+      changedRows = (
+        await tx.execute<{ id: string; email_hash: string }>(
+          sql`select id, email_hash from coldoutbox.leads where workspace_id = ${workspaceId} and id = any(${set})`,
+        )
+      ).rows.filter((r) => fresh.has(r.email_hash));
       break;
     }
   }
-  return preview;
+  const changedIds = [...new Set(changedRows.map((r) => r.id))];
+  // The count reported is what really changed, which can only be the previewed count or fewer.
+  return { ...preview, willChange: changedIds.length, unchanged: preview.matched - changedIds.length, changedIds };
 }
 
 // ---------------------------------------------------------------------------

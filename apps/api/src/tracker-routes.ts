@@ -53,7 +53,9 @@ import {
   exportRows,
   getLeadDetail,
   listLists,
+  linkLeadsToActivity,
   listStages,
+  namesById,
   setListMembership,
   listViews,
   previewBulk,
@@ -146,6 +148,31 @@ const ACTION_TEXT: Record<BulkAction['type'], string> = {
   restore: 'Restored',
   do_not_contact: 'Marked do not contact',
 };
+
+/**
+ * What a bulk change did, in words, with the stage, tag or list it names (workspace labels,
+ * never an address). The same text is shown in the workspace history and in each changed lead's.
+ */
+async function describeBulkAction(tx: Transaction, workspaceId: string, action: BulkAction): Promise<string> {
+  const name = async (table: 'lead_stages' | 'lead_lists' | 'tags', id: string) =>
+    (await namesById(tx, workspaceId, table, [id])).get(id) ?? 'a removed name';
+  switch (action.type) {
+    case 'set_stage':
+      return action.stageId ? `Stage set to "${await name('lead_stages', action.stageId)}"` : 'Stage cleared';
+    case 'set_priority':
+      return `Priority set to ${PRIORITY_LABELS[action.priority]}`;
+    case 'add_tag':
+      return `Tag "${action.tag}" added`;
+    case 'remove_tag':
+      return `Tag "${await name('tags', action.tagId)}" removed`;
+    case 'add_to_list':
+      return `Added to the list "${await name('lead_lists', action.listId)}"`;
+    case 'remove_from_list':
+      return `Removed from the list "${await name('lead_lists', action.listId)}"`;
+    default:
+      return ACTION_TEXT[action.type];
+  }
+}
 
 /** Which permission a bulk change needs. Stopping contact is its own permission. */
 const ACTION_PERMISSION = (action: BulkAction) => (action.type === 'do_not_contact' ? 'leads.suppress' : 'leads.edit');
@@ -366,13 +393,14 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             moveTo: input.moveTo,
           });
           if (!result) throw notFound('stage');
-          await record(tx, request, access, {
+          const eventId = await record(tx, request, access, {
             action: 'stage.deleted',
             reason: activityReason.stageDeleted(result.name, result.moved, target ?? 'no stage'),
             subjectType: 'stage',
             subjectId: request.params.id,
             subjectLabel: result.name,
           });
+          await linkLeadsToActivity(tx, access.workspaceId, eventId, result.movedIds);
         }),
       );
       return reply.status(204).send();
@@ -755,9 +783,8 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             selectionKey: input.selectionKey,
             actorUserId: access.userId,
           });
-          const what =
-            action.type === 'add_tag' ? `${ACTION_TEXT[action.type]} ("${action.tag}")` : ACTION_TEXT[action.type];
-          await record(tx, request, access, {
+          const what = await describeBulkAction(tx, access.workspaceId, action);
+          const eventId = await record(tx, request, access, {
             action: action.type === 'do_not_contact' ? 'leads.do_not_contact' : 'leads.bulk_changed',
             reason:
               action.type === 'do_not_contact'
@@ -768,7 +795,14 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             subjectLabel: counted(result.matched, 'lead'),
             details: { action: action.type, matched: String(result.matched), changed: String(result.willChange) },
           });
-          return result;
+          // The same event appears in the history of every lead it changed, in the same transaction.
+          await linkLeadsToActivity(tx, access.workspaceId, eventId, result.changedIds);
+          return {
+            matched: result.matched,
+            willChange: result.willChange,
+            unchanged: result.unchanged,
+            selectionKey: result.selectionKey,
+          };
         }),
       );
     },
