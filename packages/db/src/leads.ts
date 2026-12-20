@@ -106,6 +106,25 @@ export async function lookupForImport(
     set.add(t.name_key);
     tagsByLead.set(t.lead_id, set);
   }
+  // The workspace's stages and lists by name key, and the matched leads' lists.
+  const stageRows = await tx.execute<{ id: string; name: string; name_key: string }>(sql`
+    select id, name, name_key from coldoutbox.lead_stages where workspace_id = ${workspaceId}`);
+  const listRows = await tx.execute<{ name: string; name_key: string }>(sql`
+    select name, name_key from coldoutbox.lead_lists where workspace_id = ${workspaceId}`);
+  const stageById = new Map(stageRows.rows.map((s) => [s.id, { key: s.name_key, name: s.name }]));
+  const memberRows =
+    rows.length === 0
+      ? { rows: [] as { lead_id: string; name_key: string }[] }
+      : await tx.execute<{ lead_id: string; name_key: string }>(sql`
+          select m.lead_id, g.name_key from coldoutbox.list_members m
+            join coldoutbox.lead_lists g on g.workspace_id = m.workspace_id and g.id = m.list_id
+           where m.workspace_id = ${workspaceId} and m.lead_id = any(${uuidArray(rows.map((r) => r.id))})`);
+  const listsByLead = new Map<string, Set<string>>();
+  for (const m of memberRows.rows) {
+    const set = listsByLead.get(m.lead_id) ?? new Set<string>();
+    set.add(m.name_key);
+    listsByLead.set(m.lead_id, set);
+  }
   for (const row of rows) {
     existing.set(row.emailKey, {
       id: row.id,
@@ -113,6 +132,8 @@ export async function lookupForImport(
       record: recordFromRow(row),
       archived: row.archivedAt !== null,
       tagKeys: tagsByLead.get(row.id) ?? new Set(),
+      stage: row.stageId ? (stageById.get(row.stageId) ?? null) : null,
+      listKeys: listsByLead.get(row.id) ?? new Set(),
     });
   }
 
@@ -130,7 +151,13 @@ export async function lookupForImport(
        order by created_at`);
     for (const r of li.rows) if (!linkedin.has(r.linkedin_key)) linkedin.set(r.linkedin_key, r.email_key);
   }
-  return { existing, suppressed, linkedin };
+  return {
+    existing,
+    suppressed,
+    linkedin,
+    stages: new Map(stageRows.rows.map((s) => [s.name_key, s.name])),
+    lists: new Map(listRows.rows.map((l) => [l.name_key, l.name])),
+  };
 }
 
 /** Column values for a lead computed from its record: fields, priority, custom fields, checks and history. */
@@ -206,6 +233,49 @@ export async function updateLeadsBulk(
 }
 
 /** Find or create named rows (sources or tags) by name key. Returns name key → ID. */
+/** Stage IDs by name key, creating the stages that do not exist yet at the end of the order. */
+async function ensureStages(
+  tx: Transaction,
+  workspaceId: string,
+  names: ReadonlyMap<string, string>,
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (names.size === 0) return result;
+  const payload = JSON.stringify([...names].map(([key, name], i) => ({ key, name, n: i + 1 })));
+  await tx.execute(sql`
+    insert into coldoutbox.lead_stages (workspace_id, name, name_key, kind, position)
+    select ${workspaceId}, v.name, v.key, 'open',
+           coalesce((select max(position) from coldoutbox.lead_stages where workspace_id = ${workspaceId}), 0) + v.n
+      from jsonb_to_recordset(${payload}::jsonb) as v(key text, name text, n int)
+    on conflict (workspace_id, name_key) do nothing`);
+  const rows = await tx.execute<{ id: string; name_key: string }>(sql`
+    select id, name_key from coldoutbox.lead_stages
+     where workspace_id = ${workspaceId} and name_key = any(${textArray([...names.keys()])})`);
+  for (const r of rows.rows) result.set(r.name_key, r.id);
+  return result;
+}
+
+/** List IDs by name key, creating the lists that do not exist yet. */
+async function ensureLists(
+  tx: Transaction,
+  workspaceId: string,
+  names: ReadonlyMap<string, string>,
+  createdBy: string | null,
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  if (names.size === 0) return result;
+  const payload = JSON.stringify([...names].map(([key, name]) => ({ key, name })));
+  await tx.execute(sql`
+    insert into coldoutbox.lead_lists (workspace_id, name, name_key, created_by)
+    select ${workspaceId}, v.name, v.key, ${createdBy} from jsonb_to_recordset(${payload}::jsonb) as v(key text, name text)
+    on conflict (workspace_id, name_key) do nothing`);
+  const rows = await tx.execute<{ id: string; name_key: string }>(sql`
+    select id, name_key from coldoutbox.lead_lists
+     where workspace_id = ${workspaceId} and name_key = any(${textArray([...names.keys()])})`);
+  for (const r of rows.rows) result.set(r.name_key, r.id);
+  return result;
+}
+
 export async function upsertNames(
   tx: Transaction,
   table: 'sources' | 'tags',
@@ -378,6 +448,54 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
       where workspace_id = ${workspaceId} and id = any(${sql.param([...retagged])}::uuid[])`);
   }
 
+  // Stages and lists named in the file. Names are matched by name key, so "shortlisted" is the
+  // existing "Shortlisted"; a name the workspace does not have is created once. Only names reach
+  // this point, never IDs, so nothing can point into another workspace.
+  const stageNames = new Map<string, string>();
+  const listNames = new Map<string, string>();
+  for (const lead of plan.leads.values()) {
+    if (lead.stage) stageNames.set(nameKey(lead.stage), lead.stage);
+    for (const [k, name] of lead.lists) listNames.set(k, name);
+  }
+  const stageIds = await ensureStages(tx, workspaceId, stageNames);
+  const listIds = await ensureLists(tx, workspaceId, listNames, input.actorUserId);
+  const stageSets = [...plan.leads.values()].flatMap((lead) => {
+    const leadId = idByKey.get(lead.key);
+    const stageId = lead.stage ? stageIds.get(nameKey(lead.stage)) : undefined;
+    return leadId && stageId ? [{ lead_id: leadId, stage_id: stageId }] : [];
+  });
+  const touched = new Set<string>();
+  for (let i = 0; i < stageSets.length; i += 2_000) {
+    const res = await tx.execute<{ id: string }>(sql`
+      update coldoutbox.leads l set stage_id = v.stage_id
+        from jsonb_to_recordset(${JSON.stringify(stageSets.slice(i, i + 2_000))}::jsonb) as v(lead_id uuid, stage_id uuid)
+       where l.workspace_id = ${workspaceId} and l.id = v.lead_id and l.stage_id is distinct from v.stage_id
+      returning l.id`);
+    for (const r of res.rows) touched.add(r.id);
+  }
+  const memberships = [...plan.leads.values()].flatMap((lead) => {
+    const leadId = idByKey.get(lead.key);
+    if (!leadId) return [];
+    return [...lead.lists.keys()].flatMap((k) => {
+      const listId = listIds.get(k);
+      return listId ? [{ lead_id: leadId, list_id: listId }] : [];
+    });
+  });
+  for (let i = 0; i < memberships.length; i += 2_000) {
+    const res = await tx.execute<{ lead_id: string }>(sql`
+      insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)
+      select ${workspaceId}, v.list_id, v.lead_id, ${input.actorUserId}
+        from jsonb_to_recordset(${JSON.stringify(memberships.slice(i, i + 2_000))}::jsonb) as v(lead_id uuid, list_id uuid)
+      on conflict do nothing returning lead_id`);
+    for (const r of res.rows) touched.add(r.lead_id);
+  }
+  // Like a tag, a stage or list change on an existing lead refuses an editor opened before it.
+  const retouched = [...touched].filter((id) => existingIds.has(id) && !retagged.has(id));
+  if (retouched.length > 0) {
+    await tx.execute(sql`update coldoutbox.leads set version = version + 1
+      where workspace_id = ${workspaceId} and id = any(${sql.param(retouched)}::uuid[])`);
+  }
+
   // A refusal recorded in the file goes on the do-not-contact list and stays there.
   const refusals = [...plan.leads.values()].filter((l) => l.refusal).map((l) => emailHash(workspaceId, l.key));
   let suppressionsAdded = 0;
@@ -445,18 +563,18 @@ export async function refreshLeadStatistics(db: { execute: Transaction['execute'
   await db.execute(sql`select coldoutbox.refresh_lead_statistics()`);
 }
 
-/** Put addresses on the do-not-contact list by hand. Returns how many were not already there. */
+/** Put addresses on the do-not-contact list by hand. Returns the hashes that were not already there. */
 export async function addManualSuppressions(
   tx: Transaction,
   input: { workspaceId: string; emailHashes: readonly string[]; note: string | null; createdBy: string },
-): Promise<number> {
-  if (input.emailHashes.length === 0) return 0;
-  const res = await tx.execute(sql`
+): Promise<string[]> {
+  if (input.emailHashes.length === 0) return [];
+  const res = await tx.execute<{ email_hash: string }>(sql`
     insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, created_by)
     select ${input.workspaceId}, h, 'manual', ${input.note}, ${input.createdBy}
       from unnest(${textArray(input.emailHashes)}) as h
-    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
-  return res.rowCount ?? 0;
+    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing returning email_hash`);
+  return res.rows.map((r) => r.email_hash);
 }
 
 export type WithdrawResult = 'withdrawn' | 'not_suppressed' | 'imported_refusal';

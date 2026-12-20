@@ -17,10 +17,18 @@ import {
   leadSettings,
 } from '@coldoutbox/contracts';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
-import { TestBrowser, apiHarness, type ApiHarness } from '../support/api-harness.ts';
+import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
-import { importFile, launchWorker, preview, queryLeads, uploadOk } from '../support/leads-harness.ts';
+import {
+  confirm,
+  importFile,
+  launchWorker,
+  preview,
+  queryLeads,
+  uploadOk,
+  waitForImport,
+} from '../support/leads-harness.ts';
 
 const cluster = inject('testCluster');
 
@@ -116,7 +124,7 @@ describe('stages, lists and saved views', () => {
     expect(refused.statusCode).toBe(403);
 
     await importFile(owner.browser, owner.ws, FILE);
-    const ana = (await queryLeads(owner.browser, owner.ws, { search: 'ana@' })).rows[0];
+    const ana = (await queryLeads(owner.browser, owner.ws, { search: 'ana@acme.test' })).rows[0];
     const detail = leadDetail.parse(
       (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${ana?.id ?? ''}`)).json(),
     );
@@ -253,6 +261,48 @@ describe('stages, lists and saved views', () => {
 });
 
 describe('editing and adding leads', () => {
+  it('puts one lead on a list and takes it off, with history, only within its workspace', async () => {
+    const owner = await signIn('lina');
+    const reviewer = await join(owner, 'reviewer', 'linarev');
+    const other = await signIn('marco');
+    await importFile(owner.browser, owner.ws, FILE);
+    const lead = (await queryLeads(owner.browser, owner.ws, { search: 'ana@acme.test' })).rows[0];
+    const listId = createdId.parse(
+      (
+        await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/lists`, {
+          payload: { name: 'Warm intros' },
+        })
+      ).json(),
+    ).id;
+    const path = `/api/v1/workspaces/${owner.ws}/leads/${lead?.id ?? ''}/lists/${listId}`;
+    const added = await owner.browser.request('PUT', path);
+    expect(added.statusCode, added.body).toBe(200);
+    expect(leadDetail.parse(added.json()).lists.map((l) => l.name)).toEqual(['Warm intros']);
+    // Adding again changes nothing and writes no second history entry.
+    expect((await owner.browser.request('PUT', path)).statusCode).toBe(200);
+    expect((await queryLeads(owner.browser, owner.ws, { listIds: [listId] })).total).toBe(1);
+
+    expect((await reviewer.browser.request('PUT', path)).statusCode).toBe(403);
+    expect((await other.browser.request('PUT', path)).statusCode).toBe(404);
+    // Another workspace's list cannot be used with this lead, even from the right workspace path.
+    const foreignList = createdId.parse(
+      (
+        await other.browser.request('POST', `/api/v1/workspaces/${other.ws}/lists`, { payload: { name: 'Theirs' } })
+      ).json(),
+    ).id;
+    const crossed = await owner.browser.request(
+      'PUT',
+      `/api/v1/workspaces/${owner.ws}/leads/${lead?.id ?? ''}/lists/${foreignList}`,
+    );
+    expect(crossed.statusCode).toBe(404);
+
+    const removed = await owner.browser.request('DELETE', path);
+    expect(leadDetail.parse(removed.json()).lists).toEqual([]);
+    const history = leadDetail.parse(removed.json()).history.map((h) => h.reason);
+    expect(history.filter((r) => r === 'Added to the list "Warm intros".')).toHaveLength(1);
+    expect(history).toContain('Removed from the list "Warm intros".');
+  });
+
   it('edits from the version a person saw, rechecks the company domain and records what changed', async () => {
     const owner = await signIn('dax');
     await importFile(owner.browser, owner.ws, FILE);
@@ -409,6 +459,79 @@ describe('bulk changes (1.33)', () => {
     expect((await queryLeads(owner.browser, owner.ws, { search: 'ben@' })).rows[0]?.tags).toEqual(['urgent']);
   });
 
+  it('shows a bulk change in the history of each lead it changed, and only those (cleanup)', async () => {
+    const owner = await signIn('hist');
+    const other = await signIn('hist2');
+    await importFile(owner.browser, owner.ws, FILE);
+    const s = await settings(owner.browser, owner.ws);
+    const offer = s.stages.find((x) => x.name === 'Offer')?.id ?? '';
+    const rows = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    const ids = rows.map((r) => r.id);
+    const first = ids[0] ?? '';
+    // One lead already has the stage, so the bulk change does not change it.
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [first] }, { type: 'set_stage', stageId: offer });
+    const res = await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, { type: 'set_stage', stageId: offer });
+    expect(bulkResult.parse(res.json())).toMatchObject({ matched: 4, willChange: 3, unchanged: 1 });
+    const reason = 'Stage set to "Offer" for 3 of 4 selected leads, after a preview of the same leads.';
+    const historyOf = async (b: TestBrowser, ws: string, id: string) =>
+      leadDetail
+        .parse((await b.request('GET', `/api/v1/workspaces/${ws}/leads/${id}`)).json())
+        .history.map((h) => h.reason);
+    for (const id of ids.slice(1)) expect(await historyOf(owner.browser, owner.ws, id)).toContain(reason);
+    expect(await historyOf(owner.browser, owner.ws, first)).not.toContain(reason);
+    // The text is written once, in the workspace history; each lead holds only a link to it.
+    const links = await adminQuery<{ n: number }>(
+      cluster.adminUrl,
+      database.name,
+      `select count(*)::int as n from coldoutbox.lead_activity la
+         join coldoutbox.activity_events e on e.workspace_id = la.workspace_id and e.id = la.event_id
+        where la.workspace_id = $1 and e.reason = $2`,
+      [owner.ws, reason],
+    );
+    expect(links.rows[0]?.n).toBe(3);
+    const events = activityPage
+      .parse((await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/activity`)).json())
+      .entries.filter((e) => e.reason === reason);
+    expect(events).toHaveLength(1);
+
+    // Do not contact and a stage removal are linked to the leads they reached, too.
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [first] }, { type: 'do_not_contact' });
+    expect(await historyOf(owner.browser, owner.ws, first)).toContain('1 address added to the do-not-contact list.');
+    await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/stages/${offer}/delete`, {
+      payload: { moveTo: null },
+    });
+    for (const id of ids)
+      expect(await historyOf(owner.browser, owner.ws, id)).toContain('"Offer" removed. 4 leads moved to "no stage".');
+
+    // Another workspace sees none of it, and the runtime role cannot rewrite or remove the links.
+    expect((await other.browser.request('GET', `/api/v1/workspaces/${other.ws}/leads/${first}`)).statusCode).toBe(404);
+    const client = await h.pool.connect();
+    try {
+      await client.query('begin');
+      await client.query(`select set_config('coldoutbox.workspace_id', $1, true)`, [owner.ws]);
+      await client.query('savepoint s');
+      await expect(client.query('update coldoutbox.lead_activity set lead_id = lead_id')).rejects.toThrow(
+        /permission denied/,
+      );
+      await client.query('rollback to savepoint s');
+      await expect(client.query('delete from coldoutbox.lead_activity')).rejects.toThrow(/permission denied/);
+      // From another workspace's context the links are invisible, and none can be added for these leads.
+      await client.query('rollback to savepoint s');
+      await client.query(`select set_config('coldoutbox.workspace_id', $1, true)`, [other.ws]);
+      expect((await client.query('select count(*)::int as n from coldoutbox.lead_activity')).rows[0]).toEqual({ n: 0 });
+      await client.query('savepoint t');
+      await expect(
+        client.query(
+          'insert into coldoutbox.lead_activity (workspace_id, lead_id, event_id) values ($1, $2, gen_random_uuid())',
+          [owner.ws, first],
+        ),
+      ).rejects.toThrow(/row-level security/);
+    } finally {
+      await client.query('rollback');
+      client.release();
+    }
+  });
+
   it('archives and restores without lifting a do-not-contact entry', async () => {
     const owner = await signIn('ivo');
     await importFile(owner.browser, owner.ws, FILE);
@@ -514,6 +637,88 @@ describe('export (1.36)', () => {
       '2 leads exported to CSV with spreadsheet-safe values.',
       '4 leads exported to CSV with spreadsheet-safe values.',
     ]);
+  });
+
+  it('carries stages and every list membership through an export, without duplicates or overwrites', async () => {
+    const owner = await signIn('stagelist');
+    const other = await signIn('stagelist2');
+    await importFile(owner.browser, owner.ws, FILE);
+    const s = await settings(owner.browser, owner.ws);
+    const interview = s.stages.find((x) => x.name === 'Interview')?.id ?? '';
+    const make = async (b: TestBrowser, ws: string, name: string) =>
+      createdId.parse((await b.request('POST', `/api/v1/workspaces/${ws}/lists`, { payload: { name } })).json()).id;
+    const warm = await make(owner.browser, owner.ws, 'Warm intros');
+    const emea = await make(owner.browser, owner.ws, 'Sales, EMEA');
+    const rows = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    const [ana, ben] = rows;
+    // A comma may be part of a list name; the export separators cannot.
+    const bad = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/lists`, {
+      payload: { name: 'A; B' },
+    });
+    expect([bad.statusCode, error(bad).code]).toEqual([422, 'list_separator']);
+    for (const [ids, action] of [
+      [[ana?.id, ben?.id], { type: 'set_stage', stageId: interview }],
+      [[ana?.id, ben?.id], { type: 'add_to_list', listId: warm }],
+      [[ana?.id], { type: 'add_to_list', listId: emea }],
+    ] as const) {
+      expect((await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, action)).statusCode).toBe(200);
+    }
+    const exportAll = async () =>
+      (
+        await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/export`, {
+          payload: { selection: { kind: 'filter', filter: {} } },
+        })
+      ).body;
+    const csv = await exportAll();
+    expect(csv).toContain('Interview,');
+    expect(csv).toContain('"Sales, EMEA; Warm intros"');
+
+    // Back into the same workspace: nothing changes, nothing is created twice.
+    const same = await uploadOk(owner.browser, owner.ws, csv, 'same.csv');
+    expect(same.mapping.map((m) => m.target)).toEqual(expect.arrayContaining(['stage', 'lists']));
+    const p = await preview(owner.browser, owner.ws, same.id);
+    expect(p.counts).toMatchObject({ created: 0, updated: 0, unchanged: 4 });
+    expect([p.newStages, p.newLists, p.conflicts]).toEqual([[], [], []]);
+
+    // Into another workspace: the same stages and lists, matched by name, created once there.
+    await importFile(other.browser, other.ws, csv, { name: 'from-owner.csv' });
+    await importFile(other.browser, other.ws, csv, { name: 'again.csv' });
+    const theirs = await settings(other.browser, other.ws);
+    expect(theirs.stages.filter((x) => x.name === 'Interview')).toHaveLength(1);
+    expect(theirs.lists.map((l) => [l.name, l.count])).toEqual([
+      ['Sales, EMEA', 1],
+      ['Warm intros', 2],
+    ]);
+    // The full address: a partial search such as "ana@" also matches dana@, in no fixed order.
+    const anaThere = (await queryLeads(other.browser, other.ws, { search: 'ana@acme.test' })).rows[0];
+    expect(anaThere).toMatchObject({ stage: { name: 'Interview' }, lists: ['Sales, EMEA', 'Warm intros'] });
+    // The owner's IDs never travel: the other workspace's stage and lists are its own.
+    expect(theirs.stages.find((x) => x.name === 'Interview')?.id).not.toBe(interview);
+    expect(theirs.lists.map((l) => l.id)).not.toContain(warm);
+
+    // A different stage in the file is a conflict: kept unless a person chooses the file's.
+    const shortlisted = s.stages.find((x) => x.name === 'Shortlisted')?.id ?? '';
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [ana?.id] }, { type: 'set_stage', stageId: shortlisted });
+    const again = await uploadOk(owner.browser, owner.ws, csv, 'stage-conflict.csv');
+    const conflict = await preview(owner.browser, owner.ws, again.id);
+    expect(conflict.conflicts.find((c) => c.field === 'stage')).toMatchObject({ count: 1, label: 'Stage' });
+    expect(conflict.counts).toMatchObject({ updated: 0 });
+    const replace = await preview(owner.browser, owner.ws, again.id, { stage: 'replace' });
+    expect(replace.counts).toMatchObject({ updated: 1 });
+    // Imports only add lists: an older file puts back a membership removed since, and the preview says so.
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [ben?.id] }, { type: 'remove_from_list', listId: warm });
+    expect((await preview(owner.browser, owner.ws, again.id)).counts).toMatchObject({ updated: 1 });
+    // Importing it puts Ben back on the list and raises his version, so an editor opened before is refused.
+    const benBefore = leadDetail.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${ben?.id ?? ''}`)).json(),
+    );
+    await confirm(owner.browser, owner.ws, again);
+    await waitForImport(owner.browser, owner.ws, again.id);
+    const benAfter = leadDetail.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/leads/${ben?.id ?? ''}`)).json(),
+    );
+    expect(benAfter.lists.map((l) => l.name)).toContain('Warm intros');
+    expect(benAfter.version).toBeGreaterThan(benBefore.version);
   });
 
   it('carries refusals, earlier outreach and archiving to another workspace (review finding)', async () => {

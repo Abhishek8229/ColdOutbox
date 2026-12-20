@@ -107,6 +107,36 @@ export function suggestMapping(headers: readonly string[]): ColumnSuggestion[] {
   });
 }
 
+/**
+ * Which set of import targets a confirmed import was mapped with. 2 added stage and lists.
+ * Stored with each import's options so a later upload knows how to read its mapping.
+ */
+export const MAPPING_TARGETS_VERSION = 2;
+
+/** Targets added after mappings were first remembered (S02 cleanup). */
+const LATER_TARGETS: ReadonlySet<string> = new Set(['stage', 'lists']);
+
+/**
+ * A remembered mapping, brought up to date: a column it left out that is now an
+ * exact match for a target added since (stage, lists) takes that target, unless
+ * the mapping already uses it. Every other remembered choice is kept as it was.
+ */
+export function refreshRememberedMapping(
+  remembered: readonly ColumnMapping[],
+  headers: readonly string[],
+): ColumnMapping[] {
+  const suggestions = suggestMapping(headers);
+  const used = new Set(remembered.map((m) => m.target));
+  return remembered.map((m, i) => {
+    const s = suggestions[i];
+    if (m.target === 'ignore' && s && s.confidence === 'exact' && LATER_TARGETS.has(s.target) && !used.has(s.target)) {
+      used.add(s.target);
+      return { target: s.target };
+    }
+    return m;
+  });
+}
+
 export type MappingProblem =
   | { code: 'wrong_length' }
   | { code: 'no_email' }

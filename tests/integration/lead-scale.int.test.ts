@@ -6,9 +6,10 @@
  * Timings are printed for PROGRESS.md; the assertions are generous ceilings
  * that still catch a real regression.
  */
+import { request as httpRequest } from 'node:http';
 import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { bulkResult, leadFacets, leadSettings, type LeadQueryInput } from '@coldoutbox/contracts';
+import { bulkResult, errorBody, leadFacets, leadSettings, type LeadQueryInput } from '@coldoutbox/contracts';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
@@ -49,7 +50,11 @@ async function facets(browser: TestBrowser, ws: string) {
 
 beforeAll(async () => {
   database = await createTestDatabase(cluster);
-  h = await apiHarness(database.url, { logger: createLogger({ service: 'test', level: 'error', version: 'test' }) });
+  h = await apiHarness(database.url, {
+    logger: createLogger({ service: 'test', level: 'error', version: 'test' }),
+    // A reader that stops reading an export is given up after 2 s here (60 s by default).
+    env: { EXPORT_STALL_SECONDS: '2' },
+  });
   worker = await launchWorker(database.url);
 });
 
@@ -261,6 +266,61 @@ describe('12,000 synthetic rows', () => {
     const exportMs = performance.now() - t;
     expect(exported.statusCode).toBe(200);
     expect(exported.body.split('\r\n').filter(Boolean)).toHaveLength(file.distinct + 1);
+    // Every lead once, in the order of the pages (created, then ID): no page repeats or skips a lead.
+    const emails = exported.body
+      .split('\r\n')
+      .slice(1)
+      .filter(Boolean)
+      .map((line) => line.split(',')[0]);
+    expect(new Set(emails).size).toBe(file.distinct);
+
+    // The same export over a real HTTP connection, read as it arrives and not kept, to see how much
+    // memory the server itself needs while writing it (S02 cleanup: exports are streamed).
+    const address = await h.app.listen({ port: 0, host: '127.0.0.1' });
+    const exportHeap = await streamedExportHeap(
+      new URL(`/api/v1/workspaces/${a.ws}/leads/export`, address),
+      a.browser,
+      {
+        selection,
+      },
+    );
+    expect(exportHeap.lines).toBe(file.distinct + 1);
+
+    // A download that stops part-way rolls back: no "exported" entry, and the connection is released.
+    const exportedEntries = async () =>
+      (
+        await adminQuery<{ n: number }>(
+          cluster.adminUrl,
+          database.name,
+          `select count(*)::int as n from coldoutbox.activity_events where workspace_id = $1 and action = 'leads.exported'`,
+          [a.ws],
+        )
+      ).rows[0]?.n ?? 0;
+    const before = await exportedEntries();
+    await abortedExport(new URL(`/api/v1/workspaces/${a.ws}/leads/export`, address), a.browser, { selection });
+    await expect.poll(async () => (await facets(a.browser, a.ws)).active, { timeout: 10_000 }).toBe(file.distinct);
+    expect(await exportedEntries()).toBe(before);
+
+    // Review finding: a reader that stops reading must not hold a connection or crash the API.
+    // Two stalled downloads use both export slots; a third waits its turn (429); after the stall
+    // limit both are given up, rolled back, and exports work again.
+    const url = new URL(`/api/v1/workspaces/${a.ws}/leads/export`, address);
+    const stalled = [
+      await stalledExport(url, a.browser, { selection }),
+      await stalledExport(url, a.browser, { selection }),
+    ];
+    const third = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
+      payload: { selection },
+    });
+    expect([third.statusCode, errorBody.parse(third.json()).error.code]).toEqual([429, 'export_busy']);
+    await new Promise((r) => setTimeout(r, 3_500));
+    for (const s of stalled) s.destroy();
+    expect((await facets(a.browser, a.ws)).active).toBe(file.distinct);
+    expect(await exportedEntries()).toBe(before);
+    const after = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
+      payload: { selection },
+    });
+    expect(after.statusCode).toBe(200);
     clearInterval(sampler);
 
     const result = {
@@ -275,6 +335,9 @@ describe('12,000 synthetic rows', () => {
       facetsMs: Math.round(facetsMs),
       bulkSetStageMs: Math.round(bulkMs),
       exportMs: Math.round(exportMs),
+      exportStreamMs: exportHeap.ms,
+      exportHeapGrowthMb: exportHeap.heapGrowthMb,
+      exportBytesMb: exportHeap.mb,
       overlappingReads: overlapping,
       peakRssMb: Math.round(Math.max(...memory) / 1_048_576),
     };
@@ -291,3 +354,136 @@ describe('12,000 synthetic rows', () => {
     expect(exportMs).toBeLessThan(15_000);
   });
 });
+
+/**
+ * POST an export over HTTP and read it chunk by chunk, counting lines without keeping them,
+ * while sampling this process's heap (the API runs in the same process). Reports how far the
+ * heap grew above where it started.
+ */
+async function streamedExportHeap(url: URL, browser: TestBrowser, body: object) {
+  const payload = JSON.stringify(body);
+  const start = process.memoryUsage().heapUsed;
+  let peak = start;
+  const sampler = setInterval(() => {
+    peak = Math.max(peak, process.memoryUsage().heapUsed);
+  }, 5);
+  const began = performance.now();
+  try {
+    return await new Promise<{ lines: number; mb: number; heapGrowthMb: number; ms: number }>((resolve, reject) => {
+      const req = httpRequest(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            host: browser.host,
+            origin: browser.origin,
+            'sec-fetch-site': 'same-origin',
+            cookie: browser.cookieHeader(),
+            'x-csrf-token': browser.csrfToken ?? '',
+            'content-type': 'application/json',
+            'content-length': String(Buffer.byteLength(payload)),
+          },
+        },
+        (res) => {
+          let lines = 0;
+          let bytes = 0;
+          res.on('data', (chunk: Buffer) => {
+            bytes += chunk.length;
+            for (const b of chunk) if (b === 0x0a) lines += 1;
+            peak = Math.max(peak, process.memoryUsage().heapUsed);
+          });
+          res.on('end', () => {
+            if (res.statusCode !== 200) reject(new Error(`export answered ${String(res.statusCode)}`));
+            else
+              resolve({
+                lines,
+                mb: Math.round((bytes / 1_048_576) * 10) / 10,
+                heapGrowthMb: Math.round(((peak - start) / 1_048_576) * 10) / 10,
+                ms: Math.round(performance.now() - began),
+              });
+          });
+          res.on('error', reject);
+        },
+      );
+      req.on('error', reject);
+      req.end(payload);
+    });
+  } finally {
+    clearInterval(sampler);
+  }
+}
+
+/** Start an export over HTTP and hang up after the first chunk arrives. */
+async function abortedExport(url: URL, browser: TestBrowser, body: object): Promise<void> {
+  const payload = JSON.stringify(body);
+  await new Promise<void>((resolve, reject) => {
+    const req = httpRequest(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          host: browser.host,
+          origin: browser.origin,
+          'sec-fetch-site': 'same-origin',
+          cookie: browser.cookieHeader(),
+          'x-csrf-token': browser.csrfToken ?? '',
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(payload)),
+        },
+      },
+      (res) => {
+        res.once('data', () => {
+          req.destroy();
+          resolve();
+        });
+        res.on('error', () => undefined);
+      },
+    );
+    req.on('error', () => undefined);
+    req.on('close', () => {
+      resolve();
+    });
+    req.end(payload);
+    setTimeout(() => {
+      reject(new Error('export did not start'));
+    }, 30_000);
+  });
+}
+
+/** Start an export over HTTP, take the first chunk, then stop reading without hanging up. */
+async function stalledExport(url: URL, browser: TestBrowser, body: object): Promise<{ destroy: () => void }> {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          host: browser.host,
+          origin: browser.origin,
+          'sec-fetch-site': 'same-origin',
+          cookie: browser.cookieHeader(),
+          'x-csrf-token': browser.csrfToken ?? '',
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(payload)),
+        },
+      },
+      (res) => {
+        res.once('data', () => {
+          res.pause();
+          resolve({
+            destroy: () => {
+              req.destroy();
+            },
+          });
+        });
+        res.on('error', () => undefined);
+      },
+    );
+    req.on('error', () => undefined);
+    req.end(payload);
+    setTimeout(() => {
+      reject(new Error('export did not start'));
+    }, 30_000);
+  });
+}

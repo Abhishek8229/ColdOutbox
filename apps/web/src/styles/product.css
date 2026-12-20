@@ -675,4 +675,21 @@ code {
 }
 .input[aria-invalid='true'] {
   border-color: var(--color-error);
+  box-shadow: 0 0 0 1px var(--color-error);
+}
+/* Required fields: the box under a field that is empty or invalid. */
+.field-error-box {
+  margin: var(--space-2xs) 0 0;
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--rule-hair) solid color-mix(in oklab, var(--color-error) 55%, transparent);
+  border-left: 3px solid var(--color-error);
+  border-radius: var(--radius-card);
+  background: color-mix(in oklab, var(--color-error) 10%, var(--color-paper));
+  color: var(--color-ink);
+  font-size: var(--text-sm);
+}
+.field__required {
+  color: var(--color-muted);
+  font-weight: 400;
+  font-size: var(--text-xs);
 }

@@ -31,6 +31,7 @@ import {
   recordFromCandidate,
   registrableDomain,
   safeCell,
+  splitLists,
   splitTags,
   stepsFor,
   suggestMapping,
@@ -405,6 +406,8 @@ describe('import plan', () => {
     record: recordFromCandidate(existingOld ?? candidates[0]!),
     archived: true,
     tagKeys: new Set(),
+    stage: null,
+    listKeys: new Set(),
   };
   const plan = planImport(
     all,
@@ -413,6 +416,8 @@ describe('import plan', () => {
       existing: new Map([[existing.key, existing]]),
       suppressed: new Set(['dnc@acme.example']),
       linkedin: new Map(),
+      stages: new Map(),
+      lists: new Map(),
     },
     options,
   );
@@ -445,6 +450,87 @@ describe('import plan', () => {
   it('lists the keys to look up', () => {
     expect(lookupKeys(candidates).keys).toContain('new@acme.example');
     expect(lookupKeys(candidates).linkedin).toEqual(['linkedin.com/in/new']);
+  });
+});
+
+describe('stages and lists in a file', () => {
+  const headers = ['Email', 'Stage', 'Lists'];
+  const options: PlanOptions = {
+    headers,
+    mapping: suggestMapping(headers).map((s) => ({ target: s.target })),
+    retainUnmapped: false,
+    policy: {},
+  };
+  const staged = (rows: string[][]) => rows.map((values, i) => ({ rowNumber: i + 1, values }));
+  const lead = (key: string, stage: { key: string; name: string } | null, listKeys: string[]): ExistingLead => ({
+    id: `00000000-0000-4000-8000-00000000000${String(key.length % 10)}`,
+    key,
+    record: recordFromCandidate(readStagedRows(staged([[key, '', '']]), options)[0]!),
+    archived: false,
+    tagKeys: new Set(),
+    stage,
+    listKeys: new Set(listKeys),
+  });
+  const plan = (rows: string[][], existing: ExistingLead[], policy: PlanOptions['policy'] = {}) => {
+    const s = staged(rows);
+    return planImport(
+      s,
+      readStagedRows(s, { ...options, policy }),
+      {
+        existing: new Map(existing.map((e) => [e.key, e])),
+        suppressed: new Set(),
+        linkedin: new Map(),
+        stages: new Map([['shortlisted', 'Shortlisted']]),
+        lists: new Map([['warm intros', 'Warm intros']]),
+      },
+      { ...options, policy },
+    );
+  };
+
+  it('suggests the export headings and splits lists on semicolons only', () => {
+    expect(options.mapping.map((m) => m.target)).toEqual(['email', 'stage', 'lists']);
+    expect(splitLists('Warm intros; Sales, EMEA | warm INTROS').lists).toEqual(['Warm intros', 'Sales, EMEA']);
+  });
+
+  it('sets stages and lists on new leads and names what it would create', () => {
+    const p = plan([['a@x.example', 'shortlisted', 'Warm intros; Batch A']], []);
+    const a = p.leads.get('a@x.example');
+    expect(a?.stage).toBe('shortlisted');
+    expect([...(a?.lists.values() ?? [])]).toEqual(['Warm intros', 'Batch A']);
+    // Matched by name whatever the case, so no duplicate stage or list is made.
+    expect(p.newStages).toEqual([]);
+    expect(p.newLists).toEqual(['Batch A']);
+  });
+
+  it('fills an empty stage, keeps a different one unless replaced, and only adds lists', () => {
+    const existing = [
+      lead('none@x.example', null, []),
+      lead('same@x.example', { key: 'shortlisted', name: 'Shortlisted' }, ['warm intros']),
+      lead('diff@x.example', { key: 'interview', name: 'Interview' }, []),
+    ];
+    const rows = [
+      ['none@x.example', 'Shortlisted', ''],
+      ['same@x.example', 'SHORTLISTED', 'warm intros'],
+      ['diff@x.example', 'Shortlisted', 'Warm intros'],
+    ];
+    const keep = plan(rows, existing);
+    expect(keep.rows.map((r) => r.outcome)).toEqual(['updated', 'unchanged', 'updated']);
+    expect(keep.leads.get('none@x.example')?.stage).toBe('Shortlisted');
+    expect(keep.leads.get('diff@x.example')?.stage).toBeNull();
+    expect(keep.conflicts).toEqual([
+      {
+        field: 'stage',
+        count: 1,
+        samples: [{ rowNumber: 3, email: 'diff@x.example', existing: 'Interview', incoming: 'Shortlisted' }],
+      },
+    ]);
+    expect(plan(rows, existing, { stage: 'replace' }).leads.get('diff@x.example')?.stage).toBe('Shortlisted');
+  });
+
+  it('leaves out an overlong stage name and says so', () => {
+    const p = plan([['long@x.example', 'x'.repeat(41), '']], []);
+    expect(p.leads.get('long@x.example')?.stage).toBeNull();
+    expect(p.rows[0]?.flags).toContain('name_too_long');
   });
 });
 

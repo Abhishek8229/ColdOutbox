@@ -18,6 +18,8 @@ import {
 const numberFormat = new Intl.NumberFormat('en');
 export const n = (value: number): string => numberFormat.format(value);
 export const plural = (count: number, one: string, many = `${one}s`) => `${n(count)} ${count === 1 ? one : many}`;
+/** The verb that agrees with a count: "1 lead has", "2 leads have". */
+export const agree = (count: number, one: string, many: string) => (count === 1 ? one : many);
 
 export const ATTENTION_LABELS: Record<string, string> = {
   do_not_contact: 'Do not contact',

@@ -137,6 +137,8 @@ test.describe('sessions across tabs and people', () => {
     try {
       await signInAs(other.page, other.google, syntheticIdentity('ben'));
       await expect(other.page.getByRole('heading', { level: 1, name: "Ben's workspace" })).toBeVisible();
+      // Let Ben's home finish loading first: leaving mid-request would cancel it, which is not what this tests.
+      await other.page.waitForLoadState('networkidle');
       // Ben opens Ann's workspace URL directly.
       await other.page.goto(annHome);
       await expect(

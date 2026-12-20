@@ -57,6 +57,7 @@ export const ROW_FLAGS = [
   'short_row',
   'long_row',
   'too_many_tags',
+  'name_too_long',
 ] as const;
 export type RowFlag = (typeof ROW_FLAGS)[number];
 
@@ -79,6 +80,7 @@ export const ROW_FLAG_TEXT: Record<RowFlag, string> = {
   short_row: 'The row has fewer values than the header.',
   long_row: 'The row has more values than the header. Extra values were left out.',
   too_many_tags: 'More than 50 tags. The rest were left out.',
+  name_too_long: 'A stage name over 40 characters or a list name over 80 was left out.',
 };
 
 export interface StagedRow {
@@ -95,6 +97,10 @@ export interface ExistingLead {
   archived: boolean;
   /** Name keys of the tags the lead already has. */
   tagKeys: ReadonlySet<string>;
+  /** The lead's stage now, or null. */
+  stage: { key: string; name: string } | null;
+  /** Name keys of the lists the lead is on. */
+  listKeys: ReadonlySet<string>;
 }
 
 export interface PlanLookup {
@@ -104,6 +110,9 @@ export interface PlanLookup {
   suppressed: ReadonlySet<string>;
   /** LinkedIn key → comparison key of an existing lead with that profile. */
   linkedin: ReadonlyMap<string, string>;
+  /** The workspace's stages and lists, name key → name, to tell which names an import would create. */
+  stages: ReadonlyMap<string, string>;
+  lists: ReadonlyMap<string, string>;
 }
 
 export interface PlannedRow {
@@ -129,6 +138,10 @@ export interface PlannedLead {
   tags: Set<string>;
   linkedinKey: string | null;
   refusal: boolean;
+  /** Stage name to set on the lead, or null to leave its stage as it is. */
+  stage: string | null;
+  /** Lists to add the lead to, name key → name. Only lists it is not on yet. */
+  lists: Map<string, string>;
 }
 
 export interface ConflictSummary {
@@ -156,6 +169,9 @@ export interface ImportPlan {
   leads: Map<string, PlannedLead>;
   counts: PlanCounts;
   conflicts: ConflictSummary[];
+  /** Stage and list names in the file that the workspace does not have; the import creates them. */
+  newStages: string[];
+  newLists: string[];
 }
 
 export interface PlanOptions {
@@ -261,6 +277,13 @@ export function planImport(
       seen.changed ||= merge.changed;
       for (const t of candidate.tags) seen.tags.add(t);
       seen.refusal ||= priorIsRefusal(candidate.prior.state);
+      // A repeat keeps the earlier row's stage; lists only grow.
+      const existingLead = lookup.existing.get(key);
+      if (candidate.stageName && seen.stage === null && !existingLead?.stage) seen.stage = candidate.stageName;
+      for (const name of candidate.listNames) {
+        const k = nameKey(name);
+        if (!existingLead?.listKeys.has(k) && !seen.lists.has(k)) seen.lists.set(k, name);
+      }
       outcome = 'repeat';
     } else {
       const existing = lookup.existing.get(key);
@@ -275,6 +298,32 @@ export function planImport(
           conflicts.set(c.field, summary);
         }
         if (existing.archived) flags.add('archived_lead');
+        // Stage: one per lead. An empty stage is filled; a different one is a conflict like any field.
+        let stage: string | null = null;
+        if (candidate.stageName) {
+          const incomingKey = nameKey(candidate.stageName);
+          if (!existing.stage) stage = candidate.stageName;
+          else if (existing.stage.key !== incomingKey) {
+            const resolution = options.policy.stage ?? 'keep';
+            flags.add('conflict');
+            const summary = conflicts.get('stage') ?? { field: 'stage', count: 0, samples: [] };
+            summary.count += 1;
+            if (summary.samples.length < SAMPLES)
+              summary.samples.push({
+                rowNumber: row.rowNumber,
+                email,
+                existing: existing.stage.name,
+                incoming: candidate.stageName,
+              });
+            conflicts.set('stage', summary);
+            if (resolution === 'replace') stage = candidate.stageName;
+          }
+        }
+        const lists = new Map<string, string>();
+        for (const name of candidate.listNames) {
+          const k = nameKey(name);
+          if (!existing.listKeys.has(k)) lists.set(k, name);
+        }
         leads.set(key, {
           key,
           existingId: existing.id,
@@ -288,9 +337,11 @@ export function planImport(
           tags: new Set(candidate.tags),
           linkedinKey: candidate.linkedinKey,
           refusal: priorIsRefusal(candidate.prior.state),
+          stage,
+          lists,
         });
         const newTags = candidate.tags.some((t) => !existing.tagKeys.has(nameKey(t)));
-        outcome = merge.changed || newTags ? 'updated' : 'unchanged';
+        outcome = merge.changed || newTags || stage !== null || lists.size > 0 ? 'updated' : 'unchanged';
       } else {
         if (candidate.prior.archived) flags.add('archived_in_source');
         leads.set(key, {
@@ -306,6 +357,8 @@ export function planImport(
           tags: new Set(candidate.tags),
           linkedinKey: candidate.linkedinKey,
           refusal: priorIsRefusal(candidate.prior.state),
+          stage: candidate.stageName,
+          lists: new Map(candidate.listNames.map((name) => [nameKey(name), name])),
         });
         outcome = 'created';
       }
@@ -316,10 +369,18 @@ export function planImport(
   });
 
   counts.leads = leads.size;
+  const newStages = new Map<string, string>();
+  const newLists = new Map<string, string>();
+  for (const lead of leads.values()) {
+    if (lead.stage && !lookup.stages.has(nameKey(lead.stage))) newStages.set(nameKey(lead.stage), lead.stage);
+    for (const [k, name] of lead.lists) if (!lookup.lists.has(k)) newLists.set(k, name);
+  }
   return {
     rows: planned,
     leads,
     counts,
+    newStages: [...newStages.values()].sort((a, b) => a.localeCompare(b)),
+    newLists: [...newLists.values()].sort((a, b) => a.localeCompare(b)),
     conflicts: [...conflicts.values()].sort((a, b) => b.count - a.count || a.field.localeCompare(b.field)),
   };
 }
@@ -333,4 +394,17 @@ export function lookupKeys(candidates: readonly (LeadCandidate | null)[]): { key
     if (c?.linkedinKey) linkedin.add(c.linkedinKey);
   }
   return { keys: [...keys], linkedin: [...linkedin] };
+}
+
+/** One file may add at most this many stages and lists; more is almost always a mismatched column. */
+export const MAX_NEW_STAGES = 20;
+export const MAX_NEW_LISTS = 100;
+
+/** A plain reason when a plan would create more stages or lists than allowed, else null. */
+export function tooManyNewNames(plan: ImportPlan): string | null {
+  if (plan.newStages.length > MAX_NEW_STAGES)
+    return `This file names ${String(plan.newStages.length)} stages you do not have. One import can add at most ${String(MAX_NEW_STAGES)}. Check the Stage column, or set it to Leave out.`;
+  if (plan.newLists.length > MAX_NEW_LISTS)
+    return `This file names ${String(plan.newLists.length)} lists you do not have. One import can add at most ${String(MAX_NEW_LISTS)}. Check the Lists column, or set it to Leave out.`;
+  return null;
 }

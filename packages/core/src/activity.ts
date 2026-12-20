@@ -114,29 +114,38 @@ export const activityReason = {
   left: (role: Role) => `Left the workspace. Previous role: ${ROLE_LABELS[role]}.`,
   transferred: (newRoleForPrevious: Role) =>
     `Ownership handed over. The previous owner is now ${ROLE_LABELS[newRoleForPrevious]}.`,
-  importUploaded: (rows: number) => `${count(rows)} rows staged for review. Nothing was imported yet.`,
-  importConfirmed: (rows: number) => `A person reviewed the preview of ${count(rows)} rows and started the import.`,
+  importUploaded: (rows: number) => `${counted(rows, 'row')} staged for review. Nothing was imported yet.`,
+  importConfirmed: (rows: number) => `A person reviewed the preview of ${counted(rows, 'row')} and started the import.`,
   importCompleted: (c: { created: number; updated: number; unchanged: number; notImported: number }) =>
-    `${count(c.created)} new, ${count(c.updated)} updated, ${count(c.unchanged)} already present, ${count(c.notImported)} rows not imported.`,
+    `${count(c.created)} new, ${count(c.updated)} updated, ${count(c.unchanged)} already present, ${counted(c.notImported, 'row')} not imported.`,
   importFailed: () => 'The import stopped with an error. No leads were changed.',
   importCancelled: () => 'Cancelled before importing. The staged rows were removed.',
   importRetried: () => 'Started again. Nothing from the earlier attempt had been kept.',
   leadCreated: () => 'Added by hand.',
   leadUpdated: (fields: readonly string[]) => `Changed: ${fields.join(', ')}.`,
-  bulkChanged: (n: number, what: string) => `${what} for ${count(n)} leads, after a preview of the same count.`,
-  exported: (n: number) => `${count(n)} leads exported to CSV with spreadsheet-safe values.`,
-  doNotContact: (n: number) => `${count(n)} addresses added to the do-not-contact list.`,
+  bulkChanged: (selected: number, changed: number, what: string) =>
+    `${what} for ${count(changed)} of ${counted(selected, 'selected lead')}, after a preview of the same leads.`,
+  exported: (n: number) => `${counted(n, 'lead')} exported to CSV with spreadsheet-safe values.`,
+  doNotContact: (n: number) => `${counted(n, 'address', 'addresses')} added to the do-not-contact list.`,
   doNotContactWithdrawn: () => 'A manual do-not-contact entry was withdrawn by an owner, with a reason.',
-  domainChecksRequested: (n: number) => `Domain checks queued for ${count(n)} domains.`,
+  domainChecksRequested: (n: number) => `Domain checks queued for ${counted(n, 'domain')}.`,
   nameChanged: (from: string, to: string) => `Renamed from "${from}" to "${to}".`,
   created: (name: string) => `"${name}" created.`,
-  deleted: (name: string, n: number) => `"${name}" removed from ${count(n)} leads and deleted.`,
-  stageDeleted: (name: string, n: number, into: string) => `"${name}" removed. ${count(n)} leads moved to "${into}".`,
+  deleted: (name: string, n: number) => `"${name}" removed from ${counted(n, 'lead')} and deleted.`,
+  stageDeleted: (name: string, n: number, into: string) =>
+    `"${name}" removed. ${counted(n, 'lead')} moved to "${into}".`,
   reordered: () => 'The order of stages changed.',
   stageKindChanged: (name: string, kind: string) => `"${name}" now counts as "${kind}".`,
   viewSaved: (name: string) => `Saved the view "${name}".`,
+  listAdded: (name: string) => `Added to the list "${name}".`,
+  listRemoved: (name: string) => `Removed from the list "${name}".`,
 };
 
 function count(n: number): string {
   return n.toLocaleString('en');
+}
+
+/** A count with its noun in the right number: 1 lead, 2 leads, 1 address, 3 addresses. */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${count(n)} ${n === 1 ? one : many}`;
 }

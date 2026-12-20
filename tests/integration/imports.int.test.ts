@@ -151,6 +151,50 @@ describe('uploading and reviewing', () => {
   });
 
   it.each([
+    ['empty', ''],
+    ['spaces only', '   '],
+    ['invisible characters only', '\u200B\u2060 \t'],
+  ])('refuses a lead source that is %s, and keeps the import waiting', async (_label, sourceName) => {
+    const owner = await signIn(`src${String(sourceName.length)}${_label.length}`);
+    const detail = await uploadOk(owner.browser, owner.ws, SMALL);
+    const res = await confirm(owner.browser, owner.ws, detail, { sourceName });
+    expect([res.statusCode, error(res).code, error(res).message]).toEqual([
+      422,
+      'source_required',
+      'Source name is required. Please enter where these leads came from before proceeding with the import.',
+    ]);
+    const after = await getImportDetail(owner.browser, owner.ws, detail.id);
+    expect(after.status).toBe('uploaded');
+    expect((await queryLeads(owner.browser, owner.ws)).total).toBe(0);
+  });
+
+  it('refuses a file that would create more stages than one import may add (review finding)', async () => {
+    const owner = await signIn('manystages');
+    const rows = [
+      'Email,Stage',
+      ...Array.from({ length: 25 }, (_, i) => `s${String(i)}@many.example,Stage ${String(i)}`),
+    ];
+    const detail = await uploadOk(owner.browser, owner.ws, rows.join('\n'), 'stages.csv');
+    const p = await preview(owner.browser, owner.ws, detail.id);
+    expect(p.mappingProblems[0]?.code).toBe('too_many_new_names');
+    expect([p.newStageCount, p.newStages.length]).toEqual([25, 25]);
+    const refused = await confirm(owner.browser, owner.ws, detail);
+    expect([refused.statusCode, error(refused).code]).toEqual([422, 'too_many_new_names']);
+    expect((await getImportDetail(owner.browser, owner.ws, detail.id)).status).toBe('uploaded');
+  });
+  it('keeps the source written on each row and uses the required source for the rest', async () => {
+    const owner = await signIn('srcrows');
+    await importFile(owner.browser, owner.ws, 'Email,Source\nown@a.example,Conference 2026\nnone@a.example,\n', {
+      sourceName: '  Manual Research  ',
+    });
+    const rows = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    expect(rows.map((r) => [r.email, r.sources])).toEqual([
+      ['none@a.example', ['Manual Research']],
+      ['own@a.example', ['Conference 2026']],
+    ]);
+  });
+
+  it.each([
     ['a binary file', Buffer.from([0, 1, 2, 3, 0, 5]), 'x.csv', 'binary_file'],
     ['an old Excel file', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 1, 2]), 'x.xls', 'unsupported_workbook'],
     ['an unclosed quote', 'Email\n"a@b.example\n', 'x.csv', 'unclosed_quote'],
@@ -348,6 +392,37 @@ describe('running an import', () => {
 });
 
 describe('permissions and isolation', () => {
+  it('brings an older remembered mapping up to date for stages and lists, but keeps a newer "Leave out"', async () => {
+    const owner = await signIn('remember');
+    const body = 'Email,Stage,Lists\nr1@remember.example,Shortlisted,Warm\n';
+    // An import confirmed before stages and lists existed: those columns were left out, and it
+    // has no mapping version in its options.
+    const old = await importFile(owner.browser, owner.ws, body, {
+      name: 'old.csv',
+      mapping: (m) => m.map((x, i) => (i === 0 ? x : { target: 'ignore' })),
+    });
+    await adminQuery(
+      cluster.adminUrl,
+      database.name,
+      `update coldoutbox.imports set options = options - 'mappingTargets' where id = $1`,
+      [old.id],
+    );
+    const next = await uploadOk(owner.browser, owner.ws, body.replace('r1@', 'r2@'), 'next.csv');
+    expect(next.mapping.map((m) => m.target)).toEqual(['email', 'stage', 'lists']);
+    await confirm(owner.browser, owner.ws, next);
+    await waitForImport(owner.browser, owner.ws, next.id);
+
+    // A person now leaves Stage out on purpose; that choice is remembered as it is.
+    const chosen = await uploadOk(owner.browser, owner.ws, body.replace('r1@', 'r3@'), 'chosen.csv');
+    const left = await setMapping(owner.browser, owner.ws, chosen, (m) =>
+      mapColumn(chosen.headers, m, 'Stage', { target: 'ignore' }),
+    );
+    await confirm(owner.browser, owner.ws, left);
+    await waitForImport(owner.browser, owner.ws, left.id);
+    const after = await uploadOk(owner.browser, owner.ws, body.replace('r1@', 'r4@'), 'after.csv');
+    expect(after.mapping.map((m) => m.target)).toEqual(['email', 'ignore', 'lists']);
+  });
+
   it('lets owners and operators import, reviewers only look, and viewers neither', async () => {
     const owner = await signIn('rafe');
     const operator = await join(owner, 'operator', 'rafeop');

@@ -91,8 +91,10 @@ function SystemSection() {
           <button
             type="button"
             className="btn btn--secondary"
+            // Never disabled: the timed refresh would otherwise pull it out of the tab order for a moment.
+            // A click while a check is running restarts that check.
             onClick={() => void query.refetch()}
-            disabled={query.isFetching}
+            aria-busy={query.isFetching}
           >
             {query.isFetching ? 'checking' : 'check now'}
           </button>

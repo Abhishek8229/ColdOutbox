@@ -1,3 +1,4 @@
+import { PassThrough } from 'node:stream';
 import { z } from 'zod';
 import {
   API_PREFIX,
@@ -29,6 +30,7 @@ import {
   PRIORITY_LABELS,
   TARGETS,
   activityReason,
+  counted,
   cleanLine,
   cleanText,
   csvLine,
@@ -49,10 +51,14 @@ import {
   createStage,
   deleteNamed,
   deleteStage,
+  exportCustomLabels,
   exportRows,
   getLeadDetail,
   listLists,
+  linkLeadsToActivity,
   listStages,
+  namesById,
+  setListMembership,
   listViews,
   previewBulk,
   recordActivity,
@@ -61,6 +67,8 @@ import {
   saveView,
   updateLead,
   type BulkAction,
+  type ExportCursor,
+  type ExportRow,
   type LeadFilter,
   type Selection,
   type Transaction,
@@ -95,6 +103,13 @@ function cleanName(raw: string, max: number, what: string): string {
   if (name === '') throw new AppError('name_required', `Enter a name for the ${what}.`, 422);
   if (name.length > max) throw new AppError('name_too_long', `Use ${String(max)} characters or fewer.`, 422);
   return name;
+}
+
+/** Lists are written as one cell separated by "; " on export, so a list name cannot hold ; or |. */
+function assertListName(name: string): void {
+  if (/[;|]/.test(name)) {
+    throw new AppError('list_separator', 'A list name cannot contain a semicolon or vertical bar.', 422);
+  }
 }
 
 function conflictToHttp<T>(fn: () => Promise<T>): Promise<T> {
@@ -137,6 +152,31 @@ const ACTION_TEXT: Record<BulkAction['type'], string> = {
   restore: 'Restored',
   do_not_contact: 'Marked do not contact',
 };
+
+/**
+ * What a bulk change did, in words, with the stage, tag or list it names (workspace labels,
+ * never an address). The same text is shown in the workspace history and in each changed lead's.
+ */
+async function describeBulkAction(tx: Transaction, workspaceId: string, action: BulkAction): Promise<string> {
+  const name = async (table: 'lead_stages' | 'lead_lists' | 'tags', id: string) =>
+    (await namesById(tx, workspaceId, table, [id])).get(id) ?? 'a removed name';
+  switch (action.type) {
+    case 'set_stage':
+      return action.stageId ? `Stage set to "${await name('lead_stages', action.stageId)}"` : 'Stage cleared';
+    case 'set_priority':
+      return `Priority set to ${PRIORITY_LABELS[action.priority]}`;
+    case 'add_tag':
+      return `Tag "${action.tag}" added`;
+    case 'remove_tag':
+      return `Tag "${await name('tags', action.tagId)}" removed`;
+    case 'add_to_list':
+      return `Added to the list "${await name('lead_lists', action.listId)}"`;
+    case 'remove_from_list':
+      return `Removed from the list "${await name('lead_lists', action.listId)}"`;
+    default:
+      return ACTION_TEXT[action.type];
+  }
+}
 
 /** Which permission a bulk change needs. Stopping contact is its own permission. */
 const ACTION_PERMISSION = (action: BulkAction) => (action.type === 'do_not_contact' ? 'leads.suppress' : 'leads.edit');
@@ -212,10 +252,13 @@ const EXPORT_HEADERS = [
 
 export interface TrackerRouteDeps {
   tools: SessionTools;
+  /** How long an export may wait for a reader that stopped reading (EXPORT_STALL_SECONDS). */
+  exportStallSeconds?: number;
 }
 
 export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void {
   const { tools } = deps;
+  const stallMs = (deps.exportStallSeconds ?? 60) * 1000;
   const actorName = (request: FastifyRequest) => request.auth?.session.displayName ?? 'Member';
   const record = (
     tx: Transaction,
@@ -357,13 +400,14 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             moveTo: input.moveTo,
           });
           if (!result) throw notFound('stage');
-          await record(tx, request, access, {
+          const eventId = await record(tx, request, access, {
             action: 'stage.deleted',
             reason: activityReason.stageDeleted(result.name, result.moved, target ?? 'no stage'),
             subjectType: 'stage',
             subjectId: request.params.id,
             subjectLabel: result.name,
           });
+          await linkLeadsToActivity(tx, access.workspaceId, eventId, result.movedIds);
         }),
       );
       return reply.status(204).send();
@@ -411,6 +455,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     async (request, reply) => {
       const input = listRequest.parse(request.body);
       const name = cleanName(input.name, 80, 'list');
+      assertListName(name);
       const description = input.description ? cleanLine(input.description).slice(0, 300) || null : null;
       const id = await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', (tx, access) =>
         conflictToHttp(async () => {
@@ -453,6 +498,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
         const input = listRequest.parse(request.body);
         const name = cleanName(input.name, max, label);
         // Tags are written as one cell separated by "; " on export and split on , ; | when read back.
+        if (table === 'lead_lists') assertListName(name);
         if (table === 'tags' && /[,;|]/.test(name)) {
           throw new AppError('tag_separator', 'A tag cannot contain a comma, semicolon or vertical bar.', 422);
         }
@@ -605,6 +651,55 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     },
   );
 
+  // One lead on or off one list, from the lead panel. Bulk changes use /leads/bulk.
+  for (const [method, member] of [
+    ['PUT', true],
+    ['DELETE', false],
+  ] as const) {
+    app.route<{ Params: { workspaceId: string; leadId: string; listId: string } }>({
+      method,
+      url: `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId/lists/:listId`,
+      preHandler: tools.requireSession,
+      schema: {
+        params: {
+          type: 'object',
+          properties: {
+            workspaceId: { type: 'string', format: 'uuid' },
+            leadId: { type: 'string', format: 'uuid' },
+            listId: { type: 'string', format: 'uuid' },
+          },
+          required: ['workspaceId', 'leadId', 'listId'],
+        },
+        response: { 200: json(leadDetail), ...errors },
+      },
+      handler: async (request) =>
+        tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', async (tx, access) => {
+          const result = await setListMembership(tx, {
+            workspaceId: access.workspaceId,
+            leadId: request.params.leadId,
+            listId: request.params.listId,
+            member,
+            actorUserId: access.userId,
+          });
+          if (result.kind === 'not_found') {
+            throw new AppError('not_found', 'This lead or list does not exist in this workspace.', 404);
+          }
+          if (result.kind === 'changed') {
+            await record(tx, request, access, {
+              action: member ? 'lead.list_added' : 'lead.list_removed',
+              reason: member ? activityReason.listAdded(result.listName) : activityReason.listRemoved(result.listName),
+              subjectType: 'lead',
+              subjectId: request.params.leadId,
+              subjectLabel: 'Lead',
+            });
+          }
+          const data = await getLeadDetail(tx, access.workspaceId, request.params.leadId);
+          if (!data) throw leadNotFound();
+          return detailView(data);
+        }),
+    });
+  }
+
   app.post<{ Params: { workspaceId: string } }>(
     `${API_PREFIX}/workspaces/:workspaceId/leads`,
     {
@@ -695,20 +790,26 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             selectionKey: input.selectionKey,
             actorUserId: access.userId,
           });
-          const what =
-            action.type === 'add_tag' ? `${ACTION_TEXT[action.type]} ("${action.tag}")` : ACTION_TEXT[action.type];
-          await record(tx, request, access, {
+          const what = await describeBulkAction(tx, access.workspaceId, action);
+          const eventId = await record(tx, request, access, {
             action: action.type === 'do_not_contact' ? 'leads.do_not_contact' : 'leads.bulk_changed',
             reason:
               action.type === 'do_not_contact'
                 ? activityReason.doNotContact(result.willChange)
-                : activityReason.bulkChanged(result.matched, what),
+                : activityReason.bulkChanged(result.matched, result.willChange, what),
             subjectType: 'leads',
             subjectId: access.workspaceId,
-            subjectLabel: `${result.matched.toLocaleString('en')} leads`,
+            subjectLabel: counted(result.matched, 'lead'),
             details: { action: action.type, matched: String(result.matched), changed: String(result.willChange) },
           });
-          return result;
+          // The same event appears in the history of every lead it changed, in the same transaction.
+          await linkLeadsToActivity(tx, access.workspaceId, eventId, result.changedIds);
+          return {
+            matched: result.matched,
+            willChange: result.willChange,
+            unchanged: result.unchanged,
+            selectionKey: result.selectionKey,
+          };
         }),
       );
     },
@@ -728,56 +829,136 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     },
     async (request, reply) => {
       const input = exportRequest.parse(request.body);
-      const csv = await tools.inWorkspace(request, request.params.workspaceId, 'leads.export', async (tx, access) => {
-        const selection = toSelection(input.selection);
-        const total = await countSelection(tx, access.workspaceId, selection);
-        if (total > 100_000)
-          throw new AppError('too_many', 'Export at most 100,000 leads at once. Narrow the filter.', 422);
-        const rows = await exportRows(tx, access.workspaceId, selection);
-        const customLabels = [...new Set(rows.flatMap((r) => Object.keys(r.custom)))].sort();
-        let out = CSV_BOM + csvLine([...EXPORT_HEADERS, ...customLabels]);
-        const yes = (v: boolean) => (v ? 'Yes' : 'No');
-        for (const r of rows) {
-          out += csvLine([
-            r.email,
-            ...LEAD_TEXT_FIELDS.map((f) => r.values[f]),
-            r.priority > 0 ? PRIORITY_LABELS[r.priority as Priority] : '',
-            r.tags.join('; '),
-            r.sources.join('; '),
-            r.lists.join('; '),
-            r.stage,
-            r.supplier,
-            r.supplierCheckedOn,
-            yes(r.suppressed),
-            PRIOR_EXPORT_TEXT[r.priorState] ?? '',
-            r.priorInitialOn,
-            r.priorFollowUp1On,
-            r.priorFollowUp2On,
-            r.priorEmailsSent !== null && r.priorEmailsSent > 0 ? String(r.priorEmailsSent - 1) : '',
-            yes(r.shared),
-            yes(r.disposable),
-            r.companyMatch,
-            r.domainState ? `${r.domainState}/${r.mailRoute ?? ''}` : 'not checked',
-            isoText(r.domainCheckedAt),
-            yes(r.archived),
-            isoText(r.createdAt),
-            ...customLabels.map((l) => r.custom[l] ?? ''),
-          ]);
-        }
-        await record(tx, request, access, {
-          action: 'leads.exported',
-          reason: activityReason.exported(rows.length),
-          subjectType: 'leads',
-          subjectId: access.workspaceId,
-          subjectLabel: `${rows.length.toLocaleString('en')} leads`,
-        });
-        return out;
+      // The file is written page by page while it downloads, so memory stays bounded whatever its size.
+      // Everything is read from one snapshot, so the header, the rows and the count agree even while
+      // others edit. Errors before the first byte (permission, size) are normal error responses;
+      // a failure later aborts the download instead of ending it early as if it were complete.
+      const body = new PassThrough();
+      let started: () => void = () => undefined;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
       });
+      // Wait for the reader, but not forever: a download that stops being read for this long is
+      // given up, the transaction rolls back normally and the connection goes back to the pool.
+      const write = async (chunk: string) => {
+        if (body.destroyed) throw new Error('export download closed');
+        if (body.write(chunk)) return;
+        await new Promise<void>((resolve, reject) => {
+          const done = (error?: Error) => {
+            clearTimeout(timer);
+            body.off('drain', onDrain);
+            body.off('close', onClose);
+            if (error) reject(error);
+            else resolve();
+          };
+          const onDrain = () => {
+            done();
+          };
+          const onClose = () => {
+            done(new Error('export download closed'));
+          };
+          const timer = setTimeout(() => {
+            done(new Error('export download stalled'));
+          }, stallMs);
+          body.on('drain', onDrain);
+          body.on('close', onClose);
+        });
+      };
+      // Each export holds a database connection while it downloads, so only a few run at once.
+      if (activeExports >= MAX_CONCURRENT_EXPORTS) {
+        throw new AppError('export_busy', 'Other exports are running. Try again in a moment.', 429);
+      }
+      activeExports += 1;
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          activeExports -= 1;
+        }
+      };
+      const work = tools.inWorkspace(
+        request,
+        request.params.workspaceId,
+        'leads.export',
+        async (tx, access) => {
+          const selection = toSelection(input.selection);
+          const total = await countSelection(tx, access.workspaceId, selection);
+          if (total > MAX_EXPORT)
+            throw new AppError('too_many', 'Export at most 100,000 leads at once. Narrow the filter.', 422);
+          const customLabels = await exportCustomLabels(tx, access.workspaceId, selection);
+          started();
+          await write(CSV_BOM + csvLine([...EXPORT_HEADERS, ...customLabels]));
+          let written = 0;
+          let after: ExportCursor | null = null;
+          for (;;) {
+            const rows = await exportRows(tx, access.workspaceId, selection, { after, limit: EXPORT_PAGE });
+            if (rows.length === 0) break;
+            await write(rows.map((r) => exportLine(r, customLabels)).join(''));
+            written += rows.length;
+            after = rows.at(-1)?.cursor ?? null;
+            if (rows.length < EXPORT_PAGE) break;
+          }
+          await record(tx, request, access, {
+            action: 'leads.exported',
+            reason: activityReason.exported(written),
+            subjectType: 'leads',
+            subjectId: access.workspaceId,
+            subjectLabel: counted(written, 'lead'),
+          });
+        },
+        { snapshot: true },
+      );
+      work.finally(release).catch(() => undefined);
+      // Until the header is ready, a failure is an ordinary error response.
+      await Promise.race([ready, work]);
+      work.then(
+        () => body.end(),
+        (error: unknown) => {
+          request.log.warn({ err: error }, 'export stopped before the end');
+          body.destroy(error instanceof Error ? error : new Error('export failed'));
+        },
+      );
       const day = new Date().toISOString().slice(0, 10);
       return reply
         .header('content-type', 'text/csv; charset=utf-8')
         .header('content-disposition', `attachment; filename="coldoutbox-leads-${day}.csv"`)
-        .send(csv);
+        .send(body);
     },
   );
+}
+
+const MAX_EXPORT = 100_000;
+/** Exports streaming at the same time in this API process; each holds one database connection. */
+const MAX_CONCURRENT_EXPORTS = 2;
+let activeExports = 0;
+const EXPORT_PAGE = 1_000;
+const yes = (v: boolean) => (v ? 'Yes' : 'No');
+
+/** One lead as one spreadsheet-safe CSV line, in EXPORT_HEADERS order then the custom labels. */
+function exportLine(r: ExportRow, customLabels: readonly string[]): string {
+  return csvLine([
+    r.email,
+    ...LEAD_TEXT_FIELDS.map((f) => r.values[f]),
+    r.priority > 0 ? PRIORITY_LABELS[r.priority as Priority] : '',
+    r.tags.join('; '),
+    r.sources.join('; '),
+    r.lists.join('; '),
+    r.stage,
+    r.supplier,
+    r.supplierCheckedOn,
+    yes(r.suppressed),
+    PRIOR_EXPORT_TEXT[r.priorState] ?? '',
+    r.priorInitialOn,
+    r.priorFollowUp1On,
+    r.priorFollowUp2On,
+    r.priorEmailsSent !== null && r.priorEmailsSent > 0 ? String(r.priorEmailsSent - 1) : '',
+    yes(r.shared),
+    yes(r.disposable),
+    r.companyMatch,
+    r.domainState ? `${r.domainState}/${r.mailRoute ?? ''}` : 'not checked',
+    isoText(r.domainCheckedAt),
+    yes(r.archived),
+    isoText(r.createdAt),
+    ...customLabels.map((l) => r.custom[l] ?? ''),
+  ]);
 }

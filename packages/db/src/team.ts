@@ -27,8 +27,14 @@ export interface ActivityEntry {
   correlationId: string;
 }
 
-export async function recordActivity(tx: Transaction, entry: ActivityEntry): Promise<void> {
-  await tx.insert(activityEvents).values({ ...entry, details: entry.details ?? {} });
+/** Write one activity entry and return its ID (bulk changes link it to each lead they changed). */
+export async function recordActivity(tx: Transaction, entry: ActivityEntry): Promise<string> {
+  const [row] = await tx
+    .insert(activityEvents)
+    .values({ ...entry, details: entry.details ?? {} })
+    .returning({ id: activityEvents.id });
+  if (!row) throw new Error('activity entry was not written');
+  return row.id;
 }
 
 // ---------------------------------------------------------------------------

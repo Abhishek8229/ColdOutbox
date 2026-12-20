@@ -119,10 +119,19 @@ export async function getLeadDetail(
     action: string;
     reason: string;
   }>(sql`
-    select id, occurred_at::text as "occurredAt", actor_name as actor, action, reason
-      from coldoutbox.activity_events
-     where workspace_id = ${workspaceId} and subject_id = ${leadId}
-     order by seq desc limit 50`);
+    select id, "occurredAt", actor, action, reason from (
+      (select seq, id, occurred_at::text as "occurredAt", actor_name as actor, action, reason
+         from coldoutbox.activity_events
+        where workspace_id = ${workspaceId} and subject_id = ${leadId}
+        order by seq desc limit 50)
+      union all
+      -- Bulk changes and stage removals: one workspace event, linked to each lead it changed.
+      (select e.seq, e.id, e.occurred_at::text, e.actor_name, e.action, e.reason
+         from coldoutbox.lead_activity la
+         join coldoutbox.activity_events e on e.workspace_id = la.workspace_id and e.id = la.event_id
+        where la.workspace_id = ${workspaceId} and la.lead_id = ${leadId}
+        order by e.seq desc limit 50)
+    ) h order by seq desc limit 50`);
   const domain = await tx.execute<DomainCheckView & Record<string, unknown>>(sql`
     select domain_state as "domainState", mail_route as "mailRoute", mx_hosts as "mxHosts", failure, method,
            checked_at::text as "checkedAt", expires_at::text as "expiresAt"

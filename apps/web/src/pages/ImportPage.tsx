@@ -24,7 +24,8 @@ import {
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
-import { Badge, n, plural } from '../components/leads.tsx';
+import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
+import { Badge, agree, n, plural } from '../components/leads.tsx';
 import { IMPORT_STATUS, importsKey } from './ImportsPage.tsx';
 
 const MAX_MB = 25;
@@ -37,6 +38,10 @@ const GROUP_LABELS: Record<FieldGroup, string> = {
   evidence: 'Source and supplier evidence',
   history: 'Earlier outreach history',
 };
+
+/** Shown under an empty lead source field; the server refuses an empty source with the same words. */
+export const SOURCE_REQUIRED =
+  'Source name is required. Please enter where these leads came from before proceeding with the import.';
 
 const importKey = (workspaceId: string, importId: string) => [...importsKey(workspaceId), importId] as const;
 
@@ -113,8 +118,8 @@ export function NewImportPage() {
           </p>
           <h1 className="tool-head__title">Import a file</h1>
           <p className="tool-head__lead">
-            Step 1 of 3: upload. Next you match columns and review exactly what would change. Nothing is saved to your
-            leads until you confirm, and importing never schedules email.
+            Step 1 of 4: upload. Next you match columns, review exactly what would change and name the lead source.
+            Nothing is saved to your leads until you press Import, and importing never schedules email.
           </p>
         </div>
       </header>
@@ -354,7 +359,8 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   const [sourceName, setSourceName] = useState(detail.options?.sourceName ?? '');
   const [tags, setTags] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
-  const [announce, setAnnounce] = useState('');
+  const [savedNotice, setSavedNotice] = useState(false);
+  const [sourceTouched, setSourceTouched] = useState(false);
   const sourceId = useId();
   const tagsId = useId();
   const versionRef = useRef(detail.mappingVersion);
@@ -370,6 +376,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(detail.mapping) || retain !== detail.retainUnmapped;
   const taken = new Set(draft.map((m) => m.target).filter((t) => t !== 'ignore' && t !== 'custom'));
+  const customMissing = draft.some((m) => m.target === 'custom' && !isFilled(m.customLabel ?? ''));
 
   const preview = useQuery({
     queryKey: [...importKey(workspace.id, detail.id), 'preview', detail.mappingVersion, policy],
@@ -387,7 +394,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
     onSuccess: (next) => {
       versionRef.current = next.mappingVersion;
       client.setQueryData(importKey(workspace.id, detail.id), next);
-      setAnnounce('Column choices saved. The preview is up to date.');
+      setSavedNotice(true);
     },
   });
 
@@ -420,13 +427,12 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   const p = preview.data;
   const counts = p?.counts ?? null;
   const notImported = counts ? counts.invalid_email + counts.missing_email + counts.unreadable : 0;
-  const ready = !dirty && counts !== null && sourceName.trim() !== '' && !preview.isFetching;
+  const sourceOk = isFilled(sourceName);
+  const ready = !dirty && counts !== null && sourceOk && !preview.isFetching;
+  const nothingChanges = counts !== null && counts.leads > 0 && counts.created === 0 && counts.updated === 0;
 
   return (
     <>
-      <p className="visually-hidden" role="status" aria-live="polite">
-        {announce}
-      </p>
       {detail.sameFile ? (
         <p className="notice notice--warn" role="note">
           This exact file was uploaded before, on {formatDateTime(detail.sameFile.createdAt)} (
@@ -439,14 +445,18 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
       <section className="card" aria-labelledby="map-title">
         <div className="card__head">
           <h2 id="map-title" className="card__title">
-            Step 2 of 3: match columns
+            Step 2 of 4: match columns
           </h2>
           <p className="readout">
             {detail.rememberedMapping
               ? 'Using the choices from your last import with these columns.'
-              : `${detail.headers.length} columns`}
+              : plural(detail.headers.length, 'column')}
           </p>
         </div>
+        <p className="tile__text">
+          Choose where each column goes. Saving these choices only updates the preview in step 3. Nothing is imported
+          until you press <strong>Import</strong> in step 4.
+        </p>
         <div className="table-scroll" role="region" aria-label="Column matching" tabIndex={0}>
           <table className="grid grid--mapping">
             <thead>
@@ -477,22 +487,34 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                         taken={taken}
                         onChange={(next) => {
                           setDraft((d) => d.map((m, i) => (i === column ? next : m)));
+                          setSavedNotice(false);
                         }}
                       />
                       {value.target === 'custom' ? (
-                        <input
-                          className="input input--cell"
-                          aria-label={`Custom field name for ${header}`}
-                          value={value.customLabel ?? ''}
-                          placeholder="Field name"
-                          maxLength={60}
-                          onChange={(e) => {
-                            const label = e.target.value;
-                            setDraft((d) =>
-                              d.map((m, i) => (i === column ? { target: 'custom', customLabel: label } : m)),
-                            );
-                          }}
-                        />
+                        <>
+                          <input
+                            className="input input--cell"
+                            aria-label={`Custom field name for ${header} (Required)`}
+                            value={value.customLabel ?? ''}
+                            placeholder="Field name"
+                            maxLength={60}
+                            {...requiredInputProps({
+                              invalid: !isFilled(value.customLabel ?? ''),
+                              errorId: `${selectId}-error`,
+                            })}
+                            onChange={(e) => {
+                              const label = e.target.value;
+                              setSavedNotice(false);
+                              setDraft((d) =>
+                                d.map((m, i) => (i === column ? { target: 'custom', customLabel: label } : m)),
+                              );
+                            }}
+                          />
+                          <FieldError
+                            id={`${selectId}-error`}
+                            message={isFilled(value.customLabel ?? '') ? null : 'Name this custom field.'}
+                          />
+                        </>
                       ) : null}
                     </td>
                     <td data-label="Why" className="cell-why">
@@ -515,26 +537,34 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             </tbody>
           </table>
         </div>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={retain}
-            onChange={(e) => {
-              setRetain(e.target.checked);
-            }}
-          />
-          Keep the columns I leave out with each lead’s source record, so nothing in the file is lost
-        </label>
+        <div className="field">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={retain}
+              aria-describedby={`${sourceId}-retain-hint`}
+              onChange={(e) => {
+                setRetain(e.target.checked);
+                setSavedNotice(false);
+              }}
+            />
+            Also save the columns marked “Leave out”
+          </label>
+          <p id={`${sourceId}-retain-hint`} className="field__hint">
+            They are stored with each lead’s source record, so you can still read them in the lead panel. They do not
+            become lead fields and cannot be filtered.
+          </p>
+        </div>
         <div className="actions">
           <button
             type="button"
-            className="btn btn--primary"
-            disabled={!dirty || save.isPending}
+            className="btn btn--secondary"
+            disabled={!dirty || save.isPending || customMissing}
             onClick={() => {
               save.mutate();
             }}
           >
-            {save.isPending ? 'Saving…' : 'Apply column choices'}
+            {save.isPending ? 'Saving…' : 'Save column choices and update the preview'}
           </button>
           {dirty ? (
             <button
@@ -549,16 +579,25 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             </button>
           ) : null}
           {dirty ? (
-            <span className="faint">The preview below shows the saved choices until you apply these.</span>
+            <span className="faint">
+              {customMissing
+                ? 'Name every custom field before saving.'
+                : 'Unsaved column choices. The preview still shows the saved ones.'}
+            </span>
           ) : null}
         </div>
+        {savedNotice && !dirty ? (
+          <p className="notice notice--ok" role="status">
+            Column choices saved. The preview in step 3 now uses them. Nothing has been imported yet.
+          </p>
+        ) : null}
         {save.isError ? <ErrorNotice error={save.error} /> : null}
       </section>
 
       <section className="card" aria-labelledby="review-title" aria-busy={preview.isFetching}>
         <div className="card__head">
           <h2 id="review-title" className="card__title">
-            Step 3 of 3: review what would change
+            Step 3 of 4: review what would change
           </h2>
           {preview.isFetching ? <p className="readout">Updating…</p> : null}
         </div>
@@ -585,31 +624,39 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
 
       <section className="card" aria-labelledby="confirm-title">
         <h2 id="confirm-title" className="card__title">
-          Confirm
+          Step 4 of 4: name the source and import
         </h2>
         <div className="form form--two">
           <div className="field">
-            <label htmlFor={sourceId}>Where did this list come from?</label>
+            <RequiredLabel htmlFor={sourceId}>Lead source</RequiredLabel>
             <input
               id={sourceId}
               className="input"
               list={`${sourceId}-list`}
               value={sourceName}
               maxLength={80}
-              required
-              aria-describedby={`${sourceId}-hint`}
+              {...requiredInputProps({
+                invalid: !sourceOk,
+                errorId: `${sourceId}-error`,
+                hintId: `${sourceId}-hint`,
+              })}
               onChange={(e) => {
                 setSourceName(e.target.value);
               }}
-              placeholder="For example GetLeads, Instantly or a referral"
+              onBlur={() => {
+                setSourceTouched(true);
+              }}
+              placeholder="For example GetLeads"
             />
             <datalist id={`${sourceId}-list`}>
               {(p?.sourceNames ?? []).map((s) => (
                 <option key={s} value={s} />
               ))}
             </datalist>
+            <FieldError id={`${sourceId}-error`} message={sourceOk ? null : SOURCE_REQUIRED} announce={sourceTouched} />
             <p id={`${sourceId}-hint`} className="field__hint">
-              Rows with their own Source column keep it. This is used for the rest. Sources stay separate from tags.
+              Where these leads came from, for example GetLeads, Instantly, LinkedIn or Manual Research. Rows with their
+              own Source column keep that value; this name is used for the rest. Sources are separate from tags.
             </p>
           </div>
           <div className="field">
@@ -629,13 +676,23 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             </p>
           </div>
         </div>
-        {counts ? (
+        {counts && nothingChanges ? (
+          <p className="notice" role="note">
+            Importing this file changes no lead: every row {notImported > 0 ? 'that can be imported ' : ''}matches a
+            lead you already have, with nothing new to add. You can still import it to record this file as a source of
+            those leads.
+          </p>
+        ) : counts ? (
           <p className="tile__text">
             This adds <strong>{plural(counts.created, 'new lead')}</strong> and adds details to{' '}
-            <strong>{plural(counts.updated, 'existing lead')}</strong>. {plural(counts.unchanged, 'row')} already match
-            and change nothing
-            {notImported > 0 ? `; ${plural(notImported, 'row')} cannot be imported and stay in the problem report` : ''}
-            . Nothing is sent and no email is scheduled.
+            <strong>{plural(counts.updated, 'existing lead')}</strong>.{' '}
+            {counts.unchanged > 0
+              ? `${plural(counts.unchanged, 'row')} ${agree(counts.unchanged, 'matches', 'match')} a lead already and ${agree(counts.unchanged, 'changes', 'change')} nothing. `
+              : ''}
+            {notImported > 0
+              ? `${plural(notImported, 'row')} cannot be imported and ${agree(notImported, 'stays', 'stay')} in the problem report. `
+              : ''}
+            Nothing is sent and no email is scheduled.
           </p>
         ) : null}
         <div className="actions">
@@ -661,9 +718,9 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
           {!ready && !start.isPending ? (
             <span className="faint">
               {dirty
-                ? 'Apply your column choices first.'
-                : sourceName.trim() === ''
-                  ? 'Say where the list came from first.'
+                ? 'Save your column choices in step 2 first.'
+                : !sourceOk
+                  ? 'Enter the lead source first.'
                   : counts === null
                     ? 'Fix the column choices first.'
                     : ''}
@@ -750,6 +807,29 @@ function PreviewBody({
       ) : (
         <p className="notice notice--ok">No row needs attention.</p>
       )}
+
+      {preview.newStageCount > 0 || preview.newListCount > 0 ? (
+        <div className="notice" role="note">
+          <p>
+            <strong>Importing creates</strong>{' '}
+            {[
+              preview.newStageCount > 0
+                ? `${plural(preview.newStageCount, 'new stage')}: ${preview.newStages.join(', ')}${preview.newStageCount > preview.newStages.length ? ', …' : ''}`
+                : '',
+              preview.newListCount > 0
+                ? `${plural(preview.newListCount, 'new list')}: ${preview.newLists.join(', ')}${preview.newListCount > preview.newLists.length ? ', …' : ''}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('; ')}
+            .
+          </p>
+          <p className="field__hint">
+            Names are matched to your stages and lists whatever their case, so nothing is created twice. To skip them,
+            set the Stage or Lists column to Leave out in step 2.
+          </p>
+        </div>
+      ) : null}
 
       {preview.conflicts.length > 0 ? (
         <div>
@@ -909,7 +989,7 @@ function ImportProgress({ detail, canImport }: { detail: ImportDetail; canImport
         {detail.failureMessage ??
           (detail.status === 'queued'
             ? 'The import is queued. You can leave this page; it continues in the background.'
-            : `${n(detail.processedRows)} of ${n(detail.rowCount)} rows. You can leave this page; the import continues in the background and either finishes completely or changes nothing.`)}
+            : `${n(detail.processedRows)} of ${plural(detail.rowCount, 'row')}. You can leave this page; the import continues in the background and either finishes completely or changes nothing.`)}
       </p>
       {detail.stalled && canImport ? (
         <div className="notice notice--warn">
@@ -942,11 +1022,12 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
   if (!s) return null;
   const notImported = s.invalid_email + s.missing_email + s.unreadable;
   const flags = (Object.entries(s.flags) as [RowFlag, number][]).filter(([, v]) => v > 0);
+  const nothingChanged = s.leads > 0 && s.created === 0 && s.updated === 0;
   return (
     <section className="card" aria-labelledby="summary-title">
       <div className="card__head">
         <h2 id="summary-title" className="card__title">
-          Imported
+          {nothingChanged ? 'Imported: no leads changed' : 'Imported'}
         </h2>
         {detail.finishedAt ? (
           <p className="readout">
@@ -955,6 +1036,21 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
           </p>
         ) : null}
       </div>
+      {nothingChanged ? (
+        <p className="notice notice--ok">
+          Every {notImported > 0 ? 'readable ' : ''}row matched a lead you already have, with nothing new to add, so no
+          lead changed. The file is recorded as a source of {plural(s.leads, 'lead')}
+          {detail.options?.sourceName ? ` under “${detail.options.sourceName}”` : ''}.
+          {notImported > 0 ? ` ${plural(notImported, 'row')} could not be imported.` : ''}
+        </p>
+      ) : (
+        <p className="tile__text">
+          {plural(s.created, 'new lead')}, {plural(s.updated, 'lead')} updated with new details,{' '}
+          {plural(s.unchanged, 'row')} already up to date
+          {notImported > 0 ? `, ${plural(notImported, 'row')} not imported` : ''}
+          {detail.options?.sourceName ? `. Source: “${detail.options.sourceName}”` : ''}.
+        </p>
+      )}
       <dl className="tally">
         {COUNT_ROWS.map(({ key, tone }) => (
           <div key={key} className="tally__item" data-tone={tone}>

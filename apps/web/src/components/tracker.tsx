@@ -22,6 +22,8 @@ import {
   ApiError,
   applyBulk,
   createLead,
+  createList,
+  setLeadList,
   exportLeads,
   getLeadSettings,
   previewBulk,
@@ -30,8 +32,9 @@ import {
 } from '../api.ts';
 import { workspaceKey } from './AppShell.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { FieldError, RequiredLabel, isFilled, requiredInputProps } from './fields.tsx';
 import { ErrorNotice, errorText } from './common.tsx';
-import { n, plural } from './leads.tsx';
+import { agree, n, plural } from './leads.tsx';
 
 export const settingsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'lead-settings'] as const;
 
@@ -93,6 +96,9 @@ function describeAction(
   }
 }
 
+/** The option in the list menu that opens the new-list field instead of choosing a list. */
+const NEW_LIST = '__new__';
+
 export interface BulkBarProps {
   workspaceId: string;
   permissions: readonly string[];
@@ -124,7 +130,22 @@ export function BulkBar(props: BulkBarProps) {
   const selection: SelectionInput = allMatching
     ? { kind: 'filter', filter: props.filter }
     : { kind: 'ids', ids: [...selected] };
-  const exporting = useMutation({ mutationFn: () => exportLeads(workspaceId, selection) });
+  const exporting = useMutation({
+    mutationFn: () => exportLeads(workspaceId, selection),
+    onSuccess: () => {
+      props.onDone(`Exported ${plural(count, 'lead')} to a CSV file.`);
+    },
+  });
+  const client = useQueryClient();
+  const [newList, setNewList] = useState('');
+  const makeList = useMutation({
+    mutationFn: () => createList(workspaceId, newList),
+    onSuccess: async ({ id }) => {
+      setNewList('');
+      await client.invalidateQueries({ queryKey: settingsKey(workspaceId) });
+      setListId(id);
+    },
+  });
   if (count === 0) return null;
   const canEdit = permissions.includes('leads.edit');
   const canSuppress = permissions.includes('leads.suppress');
@@ -133,12 +154,12 @@ export function BulkBar(props: BulkBarProps) {
   const kinds: ActionKind[] = [
     ...(canEdit
       ? ([
-          'set_stage',
-          'set_priority',
-          'add_tag',
-          'remove_tag',
           'add_to_list',
           'remove_from_list',
+          'set_stage',
+          'add_tag',
+          'remove_tag',
+          'set_priority',
           'archive',
           'restore',
         ] as const)
@@ -158,9 +179,9 @@ export function BulkBar(props: BulkBarProps) {
       case 'remove_tag':
         return tagId ? { type: 'remove_tag', tagId } : null;
       case 'add_to_list':
-        return listId ? { type: 'add_to_list', listId } : null;
+        return listId && listId !== NEW_LIST ? { type: 'add_to_list', listId } : null;
       case 'remove_from_list':
-        return listId ? { type: 'remove_from_list', listId } : null;
+        return listId && listId !== NEW_LIST ? { type: 'remove_from_list', listId } : null;
       case 'archive':
       case 'restore':
       case 'do_not_contact':
@@ -208,6 +229,10 @@ export function BulkBar(props: BulkBarProps) {
           value={kind}
           onChange={(e) => {
             setKind(e.target.value as ActionKind | '');
+            // A choice made for one action ("New list…", a stage) never carries into another.
+            setListId('');
+            setStageId('');
+            setTagId('');
           }}
         >
           <option value="">Choose an action…</option>
@@ -277,21 +302,51 @@ export function BulkBar(props: BulkBarProps) {
             ))}
           </select>
         ) : kind === 'add_to_list' || kind === 'remove_from_list' ? (
-          <select
-            aria-label="List for the selected leads"
-            className="select select--compact"
-            value={listId}
-            onChange={(e) => {
-              setListId(e.target.value);
-            }}
-          >
-            <option value="">Choose a list…</option>
-            {settings?.lists.map((l) => (
-              <option key={l.id} value={l.id}>
-                {l.name}
-              </option>
-            ))}
-          </select>
+          <>
+            <select
+              aria-label="List for the selected leads"
+              className="select select--compact"
+              value={listId}
+              onChange={(e) => {
+                setListId(e.target.value);
+              }}
+            >
+              <option value="">Choose a list…</option>
+              {settings?.lists.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+              {kind === 'add_to_list' ? <option value={NEW_LIST}>New list…</option> : null}
+            </select>
+            {kind === 'add_to_list' && listId === NEW_LIST ? (
+              <form
+                className="bulkbar__action"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (isFilled(newList)) makeList.mutate();
+                }}
+              >
+                <input
+                  aria-label="Name of the new list (Required)"
+                  className="input input--compact"
+                  value={newList}
+                  maxLength={80}
+                  placeholder="New list name"
+                  onChange={(e) => {
+                    setNewList(e.target.value);
+                  }}
+                />
+                <button
+                  type="submit"
+                  className="btn btn--secondary btn--small"
+                  disabled={!isFilled(newList) || makeList.isPending}
+                >
+                  {makeList.isPending ? 'Creating…' : 'Create list'}
+                </button>
+              </form>
+            ) : null}
+          </>
         ) : null}
         {kind === 'export' ? (
           <button
@@ -318,6 +373,7 @@ export function BulkBar(props: BulkBarProps) {
         )}
       </div>
       {exporting.isError ? <ErrorNotice error={exporting.error} /> : null}
+      {makeList.isError ? <ErrorNotice error={makeList.error} /> : null}
       {reviewing ? (
         <BulkReview
           workspaceId={workspaceId}
@@ -367,7 +423,11 @@ function BulkReview({
     mutationFn: () =>
       applyBulk(workspaceId, selection, action, preview.data?.matched ?? 0, preview.data?.selectionKey ?? ''),
     onSuccess: (result) => {
-      onDone(`Done: ${plural(result.willChange, 'lead')} changed, ${n(result.unchanged)} already matched.`);
+      onDone(
+        result.willChange === 0
+          ? `Nothing changed: ${result.matched === 1 ? 'the lead already matches' : `all ${n(result.matched)} leads already match`}.`
+          : `Done: ${plural(result.willChange, 'lead')} changed${result.unchanged > 0 ? `, ${n(result.unchanged)} already matched` : ''}.`,
+      );
     },
     onError: (error) => {
       if (error instanceof ApiError && error.code === 'selection_changed') void preview.refetch();
@@ -395,7 +455,9 @@ function BulkReview({
       ) : p ? (
         <p role="status">
           This will {describeAction(action, settings, facets)} for <strong>{plural(p.matched, 'lead')}</strong>.{' '}
-          {p.unchanged > 0 ? `${plural(p.unchanged, 'lead')} already match, so ${n(p.willChange)} change.` : ''}
+          {p.unchanged > 0
+            ? `${plural(p.unchanged, 'lead')} already ${agree(p.unchanged, 'matches', 'match')}, so ${plural(p.willChange, 'lead')} ${agree(p.willChange, 'changes', 'change')}.`
+            : ''}
           {p.matched === 0 ? 'Nothing is selected any more.' : ''}
         </p>
       ) : null}
@@ -541,7 +603,9 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
   const [last, setLast] = useState('');
   const [company, setCompany] = useState('');
   const [title, setTitle] = useState('');
+  const [touched, setTouched] = useState(false);
   const ids = { email: useId(), first: useId(), last: useId(), company: useId(), title: useId(), form: useId() };
+  const emailMissing = touched && !isFilled(email);
   const add = useMutation({
     mutationFn: () =>
       createLead(workspaceId, {
@@ -555,6 +619,7 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
       setLast('');
       setCompany('');
       setTitle('');
+      setTouched(false);
       onAdded(lead.id);
     },
   });
@@ -576,34 +641,46 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
         tone="primary"
         formId={ids.form}
         busy={add.isPending}
+        confirmDisabled={!isFilled(email)}
         error={add.isError ? errorText(add.error) : null}
         onConfirm={() => {
           add.mutate();
         }}
         onClose={() => {
           setOpen(false);
+          setTouched(false);
           add.reset();
         }}
       >
         <form
           id={ids.form}
           className="form-grid"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            add.mutate();
+            setTouched(true);
+            if (isFilled(email)) add.mutate();
           }}
         >
           <div className="field field--wide">
-            <label htmlFor={ids.email}>Email address</label>
+            <RequiredLabel htmlFor={ids.email}>Email address</RequiredLabel>
             <input
               id={ids.email}
               className="input"
               type="email"
+              autoComplete="off"
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value);
               }}
-              required
+              onBlur={() => {
+                setTouched(true);
+              }}
+              {...requiredInputProps({ invalid: emailMissing, errorId: `${ids.email}-error` })}
+            />
+            <FieldError
+              id={`${ids.email}-error`}
+              message={emailMissing ? 'Enter the email address of the lead.' : null}
             />
           </div>
           <div className="field">
@@ -668,13 +745,16 @@ export function SaveViewButton({
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState('');
+  const [touched, setTouched] = useState(false);
   const id = useId();
   const formId = useId();
+  const missing = touched && !isFilled(name);
   const save = useMutation({
     mutationFn: () => saveView(workspaceId, name, query),
     onSuccess: () => {
       setOpen(false);
       setName('');
+      setTouched(false);
       onSaved();
     },
   });
@@ -696,24 +776,28 @@ export function SaveViewButton({
         tone="primary"
         formId={formId}
         busy={save.isPending}
+        confirmDisabled={!isFilled(name)}
         error={save.isError ? errorText(save.error) : null}
         onConfirm={() => {
           save.mutate();
         }}
         onClose={() => {
           setOpen(false);
+          setTouched(false);
           save.reset();
         }}
       >
         <form
           id={formId}
           className="field"
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
-            save.mutate();
+            setTouched(true);
+            if (isFilled(name)) save.mutate();
           }}
         >
-          <label htmlFor={id}>View name</label>
+          <RequiredLabel htmlFor={id}>View name</RequiredLabel>
           <input
             id={id}
             className="input"
@@ -722,10 +806,15 @@ export function SaveViewButton({
             onChange={(e) => {
               setName(e.target.value);
             }}
+            onBlur={() => {
+              setTouched(true);
+            }}
+            {...requiredInputProps({ invalid: missing, errorId: `${id}-error`, hintId: `${id}-hint` })}
           />
-          <p className="field__hint">
-            Everyone in the workspace sees saved views. Saving with an existing name replaces it.
+          <p id={`${id}-hint`} className="field__hint">
+            A saved view stores these filters for everyone in the workspace. Saving with an existing name replaces it.
           </p>
+          <FieldError id={`${id}-error`} message={missing ? 'Enter a name for the view.' : null} />
         </form>
       </ConfirmDialog>
     </>
@@ -736,18 +825,24 @@ export function ExportButton({
   workspaceId,
   filter,
   total,
+  onExported,
 }: {
   workspaceId: string;
   filter: LeadQueryInput;
   total: number;
+  onExported?: (message: string) => void;
 }) {
-  const exporting = useMutation({ mutationFn: () => exportLeads(workspaceId, { kind: 'filter', filter }) });
+  const exporting = useMutation({
+    mutationFn: () => exportLeads(workspaceId, { kind: 'filter', filter }),
+    onSuccess: () => onExported?.(`Exported ${plural(total, 'lead')} to a CSV file.`),
+  });
   return (
     <>
       <button
         type="button"
         className="btn btn--secondary"
         disabled={exporting.isPending || total === 0}
+        title={total === 0 ? 'No leads match the filters, so there is nothing to export.' : undefined}
         onClick={() => {
           exporting.mutate();
         }}
@@ -756,6 +851,175 @@ export function ExportButton({
       </button>
       {exporting.isError ? <ErrorNotice error={exporting.error} /> : null}
     </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// One lead's lists, in the side panel
+// ---------------------------------------------------------------------------
+
+/** A small form in the sidebar for making a list without leaving the table. */
+export function NewListForm({ workspaceId }: { workspaceId: string }) {
+  const client = useQueryClient();
+  const [name, setName] = useState('');
+  const [message, setMessage] = useState('');
+  const id = useId();
+  const create = useMutation({
+    mutationFn: () => createList(workspaceId, name),
+    onSuccess: async () => {
+      setMessage(`List “${name.trim()}” created. Tick leads, then choose Add to a list.`);
+      setName('');
+      await client.invalidateQueries({ queryKey: settingsKey(workspaceId) });
+    },
+  });
+  return (
+    <>
+      <form
+        className="side__add"
+        onSubmit={(e) => {
+          e.preventDefault();
+          setMessage('');
+          if (isFilled(name)) create.mutate();
+        }}
+      >
+        <label htmlFor={id} className="visually-hidden">
+          New list name
+        </label>
+        <input
+          id={id}
+          className="input input--compact"
+          placeholder="New list name"
+          value={name}
+          maxLength={80}
+          onChange={(e) => {
+            setName(e.target.value);
+          }}
+        />
+        <button type="submit" className="btn btn--secondary btn--small" disabled={!isFilled(name) || create.isPending}>
+          {create.isPending ? 'Creating…' : 'Create'}
+        </button>
+      </form>
+      <p role="status" className="side__hint">
+        {message}
+      </p>
+      {create.isError ? <ErrorNotice error={create.error} /> : null}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// One lead's lists, in the side panel
+// ---------------------------------------------------------------------------
+
+/**
+ * Tick a list to put the lead on it, untick to take it off; each change is
+ * saved straight away and written to the lead's history. A new list can be
+ * made here and the lead is put on it at once.
+ */
+export function LeadLists({
+  lead,
+  workspaceId,
+  settings,
+  onChanged,
+}: {
+  lead: LeadDetail;
+  workspaceId: string;
+  settings: LeadSettings | undefined;
+  onChanged: (next: LeadDetail, message: string) => void;
+}) {
+  const client = useQueryClient();
+  const [newName, setNewName] = useState('');
+  const [message, setMessage] = useState('');
+  const baseId = useId();
+  const on = new Set(lead.lists.map((l) => l.id));
+  // The change asked for, shown at once while it saves; cleared when the server answers.
+  const [asked, setAsked] = useState<{ listId: string; member: boolean } | null>(null);
+  const toggle = useMutation({
+    mutationFn: (change: { listId: string; name: string; member: boolean }) =>
+      setLeadList(workspaceId, lead.id, change.listId, change.member),
+    onSuccess: (next, change) => {
+      const text = change.member ? `Added to “${change.name}”.` : `Removed from “${change.name}”.`;
+      setMessage(text);
+      onChanged(next, text);
+    },
+    onSettled: () => {
+      setAsked(null);
+    },
+  });
+  const create = useMutation({
+    mutationFn: async () => {
+      const { id } = await createList(workspaceId, newName);
+      return setLeadList(workspaceId, lead.id, id, true);
+    },
+    onSuccess: (next) => {
+      const text = `Created the list “${newName.trim()}” and added this lead.`;
+      setNewName('');
+      setMessage(text);
+      onChanged(next, text);
+    },
+    // The list may exist even if adding the lead failed, so the list of lists is read again either way.
+    onSettled: () => client.invalidateQueries({ queryKey: settingsKey(workspaceId) }),
+  });
+  const lists = settings?.lists ?? [];
+  const busy = toggle.isPending || create.isPending;
+  return (
+    <fieldset className="editor__group lead-lists" aria-describedby={`${baseId}-hint`}>
+      <legend>Lists</legend>
+      <p id={`${baseId}-hint`} className="field__hint">
+        Groups you make, such as “Warm intros”. A lead can be on several lists; each change saves straight away.
+      </p>
+      {settings === undefined ? (
+        <p className="faint">Loading lists…</p>
+      ) : lists.length === 0 ? (
+        <p className="faint">No lists yet. Create the first one below.</p>
+      ) : (
+        <div className="filter-checks">
+          {lists.map((l) => (
+            <label key={l.id} className="check">
+              <input
+                type="checkbox"
+                // While a change is saving, the box shows what was asked for; an error puts it back.
+                checked={asked?.listId === l.id ? asked.member : on.has(l.id)}
+                // Not disabled while saving, so keyboard focus stays on the box; a second change waits.
+                aria-disabled={busy || undefined}
+                onChange={() => {
+                  if (busy) return;
+                  setAsked({ listId: l.id, member: !on.has(l.id) });
+                  toggle.mutate({ listId: l.id, name: l.name, member: !on.has(l.id) });
+                }}
+              />
+              {l.name}
+            </label>
+          ))}
+        </div>
+      )}
+      <form
+        className="setting-add"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (isFilled(newName)) create.mutate();
+        }}
+      >
+        <label htmlFor={`${baseId}-new`}>New list</label>
+        <input
+          id={`${baseId}-new`}
+          className="input input--compact"
+          value={newName}
+          maxLength={80}
+          onChange={(e) => {
+            setNewName(e.target.value);
+          }}
+        />
+        <button type="submit" className="btn btn--secondary btn--small" disabled={!isFilled(newName) || busy}>
+          {create.isPending ? 'Creating…' : 'Create and add'}
+        </button>
+      </form>
+      <p role="status" className="faint">
+        {busy ? 'Saving…' : message}
+      </p>
+      {toggle.isError ? <ErrorNotice error={toggle.error} /> : null}
+      {create.isError ? <ErrorNotice error={create.error} /> : null}
+    </fieldset>
   );
 }
 

@@ -337,7 +337,7 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
           note,
           createdBy: access.userId,
         });
-        if (added > 0) {
+        if (added.length > 0) {
           await recordActivity(tx, {
             workspaceId: access.workspaceId,
             actorUserId: access.userId,

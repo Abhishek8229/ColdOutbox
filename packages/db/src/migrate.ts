@@ -150,6 +150,8 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     // entries are withdrawn, never deleted.
     `do $$ begin if to_regclass('${APP_SCHEMA}.lead_source_rows') is not null then revoke update, delete, truncate on ${app}.lead_source_rows from ${role}; end if; end $$`,
     `do $$ begin if to_regclass('${APP_SCHEMA}.suppressions') is not null then revoke delete, truncate on ${app}.suppressions from ${role}; end if; end $$`,
+    // S02 cleanup: links from bulk changes to each lead are part of the history, so append-only too.
+    `do $$ begin if to_regclass('${APP_SCHEMA}.lead_activity') is not null then revoke update, delete, truncate on ${app}.lead_activity from ${role}; end if; end $$`,
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
     // so the first searches do not run on empty statistics. It calls an owner-owned function for
     // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,

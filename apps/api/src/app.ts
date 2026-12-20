@@ -408,8 +408,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   // Every new workspace is recorded in its own history, in the same transaction.
   const workspaceCreated =
     (request: FastifyRequest, actorName: string, how: 'sign-in' | 'request'): WorkspaceCreatedHook =>
-    (tx, workspace) =>
-      recordActivity(tx, {
+    async (tx, workspace) => {
+      await recordActivity(tx, {
         workspaceId: workspace.id,
         actorUserId: workspace.ownerId,
         actorName,
@@ -421,12 +421,13 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
         subjectLabel: workspace.name,
         correlationId: request.id,
       });
+    };
   registerAuthRoutes(app, { config, db, identity, tools, onWorkspaceCreated: workspaceCreated });
   registerWorkspaceRoutes(app, { tools });
   registerTeamRoutes(app, { config, db, tools, workspaceCreated });
   registerImportRoutes(app, { config, boss, tools });
   registerLeadRoutes(app, { tools, config, boss });
-  registerTrackerRoutes(app, { tools });
+  registerTrackerRoutes(app, { tools, exportStallSeconds: config.EXPORT_STALL_SECONDS });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

@@ -57,7 +57,12 @@ test.describe('development status page', () => {
       const outline = await focused.evaluate((el) => getComputedStyle(el).outlineStyle);
       expect(outline).not.toBe('none');
     }
-    expect(order).toEqual(['check now', 'run a synthetic job', 'run one that fails']);
+    // The refresh button stays in the tab order while a timed check runs; only its label changes then.
+    expect(order.map((t) => (t === 'checking' ? 'check now' : t))).toEqual([
+      'check now',
+      'run a synthetic job',
+      'run one that fails',
+    ]);
     const created = page.waitForResponse(
       (r) => r.url().endsWith('/api/v1/diagnostics/runs') && r.request().method() === 'POST',
     );

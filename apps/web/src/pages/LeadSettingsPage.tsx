@@ -14,8 +14,9 @@ import {
 } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { FieldError, isFilled, requiredInputProps } from '../components/fields.tsx';
 import { ErrorNotice, SkeletonRows, errorText, useDocumentTitle } from '../components/common.tsx';
-import { n } from '../components/leads.tsx';
+import { agree, plural } from '../components/leads.tsx';
 import { settingsKey, useLeadSettings } from '../components/tracker.tsx';
 import { leadsKey } from './LeadsPage.tsx';
 
@@ -52,17 +53,18 @@ function NameRow({
   }
   const id = useId();
   const rename = useMutation({ mutationFn: () => onRename(draft) });
+  const empty = !isFilled(draft);
   return (
     <li className="setting-row">
       <form
         className="setting-row__form"
         onSubmit={(e) => {
           e.preventDefault();
-          if (draft.trim() !== name) rename.mutate();
+          if (draft.trim() !== name && isFilled(draft)) rename.mutate();
         }}
       >
         <label htmlFor={id} className="visually-hidden">
-          {label} name
+          {label} name (Required)
         </label>
         <input
           id={id}
@@ -72,13 +74,14 @@ function NameRow({
             setDraft(e.target.value);
           }}
           maxLength={maxLength}
+          {...requiredInputProps({ invalid: empty, errorId: `${id}-error` })}
         />
         {draft.trim() !== name ? (
-          <button type="submit" className="btn btn--primary btn--small" disabled={rename.isPending}>
-            Save
+          <button type="submit" className="btn btn--primary btn--small" disabled={rename.isPending || empty}>
+            {rename.isPending ? 'Saving…' : 'Save'}
           </button>
         ) : null}
-        {count !== null ? <span className="faint num setting-row__count">{n(count)} leads</span> : null}
+        {count !== null ? <span className="faint num setting-row__count">{plural(count, 'lead')}</span> : null}
         {extra}
         {onDelete ? (
           <button
@@ -91,6 +94,7 @@ function NameRow({
           </button>
         ) : null}
       </form>
+      <FieldError id={`${id}-error`} message={empty ? `A ${label.toLowerCase()} needs a name.` : null} />
       {rename.isError ? <ErrorNotice error={rename.error} /> : null}
     </li>
   );
@@ -300,7 +304,7 @@ export function LeadSettingsPage() {
             <button
               type="submit"
               className="btn btn--primary btn--small"
-              disabled={newStage.trim() === '' || addStage.isPending}
+              disabled={!isFilled(newStage) || addStage.isPending}
             >
               Add stage
             </button>
@@ -352,7 +356,7 @@ export function LeadSettingsPage() {
             <button
               type="submit"
               className="btn btn--primary btn--small"
-              disabled={newList.trim() === '' || addList.isPending}
+              disabled={!isFilled(newList) || addList.isPending}
             >
               Add list
             </button>
@@ -454,7 +458,8 @@ export function LeadSettingsPage() {
         {removing?.kind === 'stage' ? (
           <div className="field">
             <p>
-              {n(removing.count)} active leads have this stage, plus any archived ones. Choose where all of them go.
+              {plural(removing.count, 'active lead')} {agree(removing.count, 'has', 'have')} this stage, plus any
+              archived ones. Choose where all of them go.
             </p>
             <label htmlFor={moveId}>Move its leads to</label>
             <select
@@ -479,7 +484,8 @@ export function LeadSettingsPage() {
           <p>The saved view goes. No lead changes.</p>
         ) : removing ? (
           <p>
-            It is removed from {n(removing.count)} leads. The leads themselves stay, with everything else they hold.
+            It is removed from {plural(removing.count, 'lead')}. The leads themselves stay, with everything else they
+            hold.
           </p>
         ) : null}
       </ConfirmDialog>

@@ -92,6 +92,8 @@ export const importOptions = z.object({
   sourceName: z.string(),
   tags: z.array(z.string()),
   policy: conflictPolicy,
+  /** The set of import targets this mapping was made with (2: stage and lists exist). */
+  mappingTargets: z.number().int().optional(),
 });
 
 export const importDetail = z.object({
@@ -162,6 +164,12 @@ export type UpdateMappingRequest = z.infer<typeof updateMappingRequest>;
 
 export const importPreview = z.object({
   mappingVersion: z.number().int(),
+  /** Stage and list names in the file that the workspace does not have yet; importing creates them. */
+  newStages: z.array(z.string()),
+  newLists: z.array(z.string()),
+  /** How many there are in all; the arrays above hold the first 50. */
+  newStageCount: z.number().int(),
+  newListCount: z.number().int(),
   mappingProblems: z.array(z.object({ code: z.string(), message: z.string() })),
   counts: planCounts.nullable(),
   conflicts: z.array(

@@ -22,7 +22,9 @@ import {
   csvLine,
   CSV_BOM,
   splitTags,
+  MAPPING_TARGETS_VERSION,
   suggestMapping,
+  tooManyNewNames,
   validateMapping,
   type ColumnMapping,
   type ConflictPolicy,
@@ -139,7 +141,12 @@ async function detailView(tx: Transaction, row: ImportRow, config: ApiConfig): P
 }
 
 /** Policies may only name fields a merge can change. */
-const POLICY_FIELDS = new Set<string>([...LEAD_TEXT_FIELDS.filter((f) => f !== 'notes'), 'priority', 'custom']);
+const POLICY_FIELDS = new Set<string>([
+  ...LEAD_TEXT_FIELDS.filter((f) => f !== 'notes'),
+  'priority',
+  'custom',
+  'stage',
+]);
 
 function cleanPolicy(input: Record<string, 'keep' | 'replace'>): ConflictPolicy {
   const policy: ConflictPolicy = {};
@@ -406,9 +413,17 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
     },
     async (request, reply) => {
       const input = confirmImportRequest.parse(request.body);
-      const sourceName = cleanLine(input.sourceName).slice(0, 80);
+      // Spaces and invisible characters alone are not a source; the web app applies the same rule.
+      const sourceName = cleanLine(input.sourceName);
       if (sourceName === '') {
-        throw new AppError('source_required', 'Say where this list came from, for example the supplier or event.', 422);
+        throw new AppError(
+          'source_required',
+          'Source name is required. Please enter where these leads came from before proceeding with the import.',
+          422,
+        );
+      }
+      if (sourceName.length > 80) {
+        throw new AppError('source_too_long', 'Use 80 characters or fewer for the lead source.', 422);
       }
       const tags = [...new Set(input.tags.flatMap((t) => splitTags(t).tags))].slice(0, 20);
       const policy = cleanPolicy(input.policy);
@@ -431,12 +446,17 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
           if (problems.length > 0 && row.status === 'uploaded') {
             throw new AppError('mapping_invalid', MAPPING_PROBLEM_TEXT[problems[0]?.code ?? 'no_email'], 422);
           }
+          if (row.status === 'uploaded') {
+            // The same cap the preview shows, checked again here so a stale preview cannot get past it.
+            const tooMany = tooManyNewNames((await planFromStaged(tx, row, policy)).plan);
+            if (tooMany) throw new AppError('too_many_new_names', tooMany, 422);
+          }
           const confirmed = await confirmImport(tx, boss, {
             workspaceId: access.workspaceId,
             importId: row.id,
             expectedVersion: input.mappingVersion,
             confirmedBy: access.userId,
-            options: { sourceName, tags, policy },
+            options: { sourceName, tags, policy, mappingTargets: MAPPING_TARGETS_VERSION },
           });
           if (confirmed.kind === 'not_found') throw importNotFound();
           if (confirmed.kind === 'stale') {

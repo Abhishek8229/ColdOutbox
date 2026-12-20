@@ -7,6 +7,7 @@ import {
   lookupKeys,
   planImport,
   readStagedRows,
+  tooManyNewNames,
   validateMapping,
   type ColumnMapping,
   type ConflictPolicy,
@@ -78,9 +79,28 @@ export async function buildPreview(
       conflicts: [],
       problemRows: [],
       sourceNames: [],
+      newStages: [],
+      newLists: [],
+      newStageCount: 0,
+      newListCount: 0,
     };
   }
   const { plan, lines, emails } = await planFromStaged(tx, row, policy);
+  const tooMany = tooManyNewNames(plan);
+  if (tooMany) {
+    return {
+      mappingVersion: row.mappingVersion,
+      mappingProblems: [{ code: 'too_many_new_names', message: tooMany }],
+      counts: null,
+      conflicts: [],
+      problemRows: [],
+      sourceNames: [],
+      newStages: plan.newStages.slice(0, 50),
+      newLists: plan.newLists.slice(0, 50),
+      newStageCount: plan.newStages.length,
+      newListCount: plan.newLists.length,
+    };
+  }
   const notImported = plan.rows.filter((r) => ['invalid_email', 'missing_email', 'unreadable'].includes(r.outcome));
   const flagged = plan.rows.filter((r) => !notImported.includes(r) && r.flags.length > 0);
   const problemRows = [...notImported, ...flagged].slice(0, MAX_PROBLEM_ROWS).map((r) => ({
@@ -111,5 +131,9 @@ export async function buildPreview(
       .sort((a, b) => b[1] - a[1])
       .slice(0, 20)
       .map(([name]) => name),
+    newStages: plan.newStages.slice(0, 50),
+    newLists: plan.newLists.slice(0, 50),
+    newStageCount: plan.newStages.length,
+    newListCount: plan.newLists.length,
   };
 }
