@@ -190,6 +190,10 @@ Three independent reviews (requirements and data integrity; security and isolati
 - **Smaller fixes:** a possible-duplicate link kept the table's filters; import progress no longer floods screen readers and the finish is announced; reviewers no longer see a problem-row download they cannot use, and viewers get an explanation on import pages; the stage kind change shows errors and is recorded in the activity history; a cancelled stage removal no longer carries its target into the next one; per-kind name limits; named Remove buttons; Enter submits the add-lead and save-view dialogs; supplier results show their class in words and their verification date (1.24); saved views show as current; stage removal waits at most 5 s for an import.
 - **Performance:** one lead's change history now has its own index (migration 0012). Measuring the fixes found that writing row outcomes could be planned as a nested loop over every staged row (12,000 rows took 12 s instead of under 1 s); that statement now runs with nested loops off.
 
+### Hotfix after the S02 cleanup: import history returned 500
+
+The Imports page failed with a response serialization error on workspaces with imports finished before the cleanup. Cause: C3 added the row flag `name_too_long`. The contract `flags: z.record(z.enum(ROW_FLAGS), …)` becomes a JSON schema that requires every flag, and summaries are stored once when an import finishes, so older summaries had no `name_too_long` key and failed the response schema in the list and detail routes. Fix: the routes read stored summaries through `summaryView()`, which gives any flag a summary predates the value 0 (it could not have been raised) and leaves the stored record unchanged. The schema stays strict. A regression test serves history and details over HTTP for a pre-cleanup summary, a current one and an import without a summary, and checks that the stored record is untouched.
+
 ## Known limitations and deferred items
 
 - No mailbox, campaign or sending features yet. Importing and the lead tracker (S02) never schedule email.

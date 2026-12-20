@@ -14,6 +14,7 @@ import {
 import {
   LEAD_TEXT_FIELDS,
   MAPPING_PROBLEM_TEXT,
+  ROW_FLAGS,
   ROW_FLAG_TEXT,
   ROW_OUTCOME_TEXT,
   EMAIL_PROBLEM_TEXT,
@@ -127,7 +128,7 @@ async function detailView(tx: Transaction, row: ImportRow, config: ApiConfig): P
       ? { id: same.id, fileName: same.fileName, createdAt: same.createdAt.toISOString(), status: same.status }
       : null,
     options: options ?? null,
-    summary: (row.summary as ImportDetail['summary']) ?? null,
+    summary: summaryView(row.summary),
     processedRows: row.processedRows,
     failureMessage: row.failureMessage,
     createdAt: row.createdAt.toISOString(),
@@ -141,6 +142,19 @@ async function detailView(tx: Transaction, row: ImportRow, config: ApiConfig): P
 }
 
 /** Policies may only name fields a merge can change. */
+/**
+ * A stored import summary as the API returns it. Summaries are written once, when an import
+ * finishes, with the row flags that existed then; a flag added later (such as name_too_long in
+ * the S02 cleanup) could not have been raised, so it reads as 0. The stored record is not changed.
+ */
+export function summaryView(stored: unknown): ImportDetail['summary'] {
+  if (stored === null || stored === undefined) return null;
+  const summary = stored as NonNullable<ImportDetail['summary']>;
+  // Every version wrote a flags object; reading one without it as no flags costs nothing.
+  const flags = (stored as { flags?: Partial<Record<RowFlag, number>> }).flags ?? {};
+  return { ...summary, flags: Object.fromEntries(ROW_FLAGS.map((f) => [f, flags[f] ?? 0])) as Record<RowFlag, number> };
+}
+
 const POLICY_FIELDS = new Set<string>([
   ...LEAD_TEXT_FIELDS.filter((f) => f !== 'notes'),
   'priority',
@@ -292,7 +306,7 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
             createdBy: names.get(row.createdBy) ?? '',
             finishedAt: iso(row.finishedAt),
             sourceName: (row.options as { sourceName?: string } | null)?.sourceName ?? null,
-            summary: (row.summary as ImportListItem['summary']) ?? null,
+            summary: summaryView(row.summary),
           });
         }
         return { imports: items };
