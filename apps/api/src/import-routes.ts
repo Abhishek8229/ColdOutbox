@@ -22,6 +22,7 @@ import {
   csvLine,
   CSV_BOM,
   splitTags,
+  MAPPING_TARGETS_VERSION,
   suggestMapping,
   validateMapping,
   type ColumnMapping,
@@ -139,7 +140,12 @@ async function detailView(tx: Transaction, row: ImportRow, config: ApiConfig): P
 }
 
 /** Policies may only name fields a merge can change. */
-const POLICY_FIELDS = new Set<string>([...LEAD_TEXT_FIELDS.filter((f) => f !== 'notes'), 'priority', 'custom']);
+const POLICY_FIELDS = new Set<string>([
+  ...LEAD_TEXT_FIELDS.filter((f) => f !== 'notes'),
+  'priority',
+  'custom',
+  'stage',
+]);
 
 function cleanPolicy(input: Record<string, 'keep' | 'replace'>): ConflictPolicy {
   const policy: ConflictPolicy = {};
@@ -444,7 +450,7 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
             importId: row.id,
             expectedVersion: input.mappingVersion,
             confirmedBy: access.userId,
-            options: { sourceName, tags, policy },
+            options: { sourceName, tags, policy, mappingTargets: MAPPING_TARGETS_VERSION },
           });
           if (confirmed.kind === 'not_found') throw importNotFound();
           if (confirmed.kind === 'stale') {

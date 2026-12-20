@@ -804,6 +804,29 @@ function PreviewBody({
         <p className="notice notice--ok">No row needs attention.</p>
       )}
 
+      {preview.newStages.length > 0 || preview.newLists.length > 0 ? (
+        <div className="notice" role="note">
+          <p>
+            <strong>Importing creates</strong>{' '}
+            {[
+              preview.newStages.length > 0
+                ? `${plural(preview.newStages.length, 'new stage')}: ${preview.newStages.join(', ')}`
+                : '',
+              preview.newLists.length > 0
+                ? `${plural(preview.newLists.length, 'new list')}: ${preview.newLists.join(', ')}`
+                : '',
+            ]
+              .filter(Boolean)
+              .join('; ')}
+            .
+          </p>
+          <p className="field__hint">
+            Names are matched to your stages and lists whatever their case, so nothing is created twice. To skip them,
+            set the Stage or Lists column to Leave out in step 2.
+          </p>
+        </div>
+      ) : null}
+
       {preview.conflicts.length > 0 ? (
         <div>
           <h3 className="subhead">Values that differ from existing leads</h3>

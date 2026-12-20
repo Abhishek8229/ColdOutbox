@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { fromDrizzle, type PgBoss } from 'pg-boss';
+import { MAPPING_TARGETS_VERSION, refreshRememberedMapping, type ColumnMapping } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { LEAD_IMPORT_QUEUE, type LeadImportJobData } from './queue.ts';
 import { importRows, imports, type ImportStatus } from './schema.ts';
@@ -111,7 +112,7 @@ export async function findRememberedMapping(
   headers: string[],
 ): Promise<StoredMapping | null> {
   const [row] = await tx
-    .select({ mapping: imports.mapping })
+    .select({ mapping: imports.mapping, options: imports.options })
     .from(imports)
     .where(
       and(
@@ -122,7 +123,13 @@ export async function findRememberedMapping(
     )
     .orderBy(desc(imports.finishedAt))
     .limit(1);
-  return row?.mapping ?? null;
+  if (!row) return null;
+  // Imports confirmed before stages and lists could be imported left those columns out because there was
+  // nowhere to put them, not because a person chose to; their mappings take the newer suggestions.
+  const targets = (row.options as { mappingTargets?: number } | null)?.mappingTargets ?? 1;
+  return targets >= MAPPING_TARGETS_VERSION
+    ? row.mapping
+    : refreshRememberedMapping(row.mapping as ColumnMapping[], headers);
 }
 
 export type MappingUpdate =

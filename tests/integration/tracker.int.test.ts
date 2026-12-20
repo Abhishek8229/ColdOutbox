@@ -558,6 +558,76 @@ describe('export (1.36)', () => {
     ]);
   });
 
+  it('carries stages and every list membership through an export, without duplicates or overwrites', async () => {
+    const owner = await signIn('stagelist');
+    const other = await signIn('stagelist2');
+    await importFile(owner.browser, owner.ws, FILE);
+    const s = await settings(owner.browser, owner.ws);
+    const interview = s.stages.find((x) => x.name === 'Interview')?.id ?? '';
+    const make = async (b: TestBrowser, ws: string, name: string) =>
+      createdId.parse((await b.request('POST', `/api/v1/workspaces/${ws}/lists`, { payload: { name } })).json()).id;
+    const warm = await make(owner.browser, owner.ws, 'Warm intros');
+    const emea = await make(owner.browser, owner.ws, 'Sales, EMEA');
+    const rows = (await queryLeads(owner.browser, owner.ws, { sort: 'email' })).rows;
+    const [ana, ben] = rows;
+    // A comma may be part of a list name; the export separators cannot.
+    const bad = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/lists`, {
+      payload: { name: 'A; B' },
+    });
+    expect([bad.statusCode, error(bad).code]).toEqual([422, 'list_separator']);
+    for (const [ids, action] of [
+      [[ana?.id, ben?.id], { type: 'set_stage', stageId: interview }],
+      [[ana?.id, ben?.id], { type: 'add_to_list', listId: warm }],
+      [[ana?.id], { type: 'add_to_list', listId: emea }],
+    ] as const) {
+      expect((await bulk(owner.browser, owner.ws, { kind: 'ids', ids }, action)).statusCode).toBe(200);
+    }
+    const exportAll = async () =>
+      (
+        await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/leads/export`, {
+          payload: { selection: { kind: 'filter', filter: {} } },
+        })
+      ).body;
+    const csv = await exportAll();
+    expect(csv).toContain('Interview,');
+    expect(csv).toContain('"Sales, EMEA; Warm intros"');
+
+    // Back into the same workspace: nothing changes, nothing is created twice.
+    const same = await uploadOk(owner.browser, owner.ws, csv, 'same.csv');
+    expect(same.mapping.map((m) => m.target)).toEqual(expect.arrayContaining(['stage', 'lists']));
+    const p = await preview(owner.browser, owner.ws, same.id);
+    expect(p.counts).toMatchObject({ created: 0, updated: 0, unchanged: 4 });
+    expect([p.newStages, p.newLists, p.conflicts]).toEqual([[], [], []]);
+
+    // Into another workspace: the same stages and lists, matched by name, created once there.
+    await importFile(other.browser, other.ws, csv, { name: 'from-owner.csv' });
+    await importFile(other.browser, other.ws, csv, { name: 'again.csv' });
+    const theirs = await settings(other.browser, other.ws);
+    expect(theirs.stages.filter((x) => x.name === 'Interview')).toHaveLength(1);
+    expect(theirs.lists.map((l) => [l.name, l.count])).toEqual([
+      ['Sales, EMEA', 1],
+      ['Warm intros', 2],
+    ]);
+    const anaThere = (await queryLeads(other.browser, other.ws, { search: 'ana@' })).rows[0];
+    expect(anaThere).toMatchObject({ stage: { name: 'Interview' }, lists: ['Sales, EMEA', 'Warm intros'] });
+    // The owner's IDs never travel: the other workspace's stage and lists are its own.
+    expect(theirs.stages.find((x) => x.name === 'Interview')?.id).not.toBe(interview);
+    expect(theirs.lists.map((l) => l.id)).not.toContain(warm);
+
+    // A different stage in the file is a conflict: kept unless a person chooses the file's.
+    const shortlisted = s.stages.find((x) => x.name === 'Shortlisted')?.id ?? '';
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [ana?.id] }, { type: 'set_stage', stageId: shortlisted });
+    const again = await uploadOk(owner.browser, owner.ws, csv, 'stage-conflict.csv');
+    const conflict = await preview(owner.browser, owner.ws, again.id);
+    expect(conflict.conflicts.find((c) => c.field === 'stage')).toMatchObject({ count: 1, label: 'Stage' });
+    expect(conflict.counts).toMatchObject({ updated: 0 });
+    const replace = await preview(owner.browser, owner.ws, again.id, { stage: 'replace' });
+    expect(replace.counts).toMatchObject({ updated: 1 });
+    // Imports only add lists: an older file puts back a membership removed since, and the preview says so.
+    await bulk(owner.browser, owner.ws, { kind: 'ids', ids: [ben?.id] }, { type: 'remove_from_list', listId: warm });
+    expect((await preview(owner.browser, owner.ws, again.id)).counts).toMatchObject({ updated: 1 });
+  });
+
   it('carries refusals, earlier outreach and archiving to another workspace (review finding)', async () => {
     const owner = await signIn('luz');
     const other = await signIn('mags');

@@ -18,7 +18,8 @@ import { sameFact, truncate } from './text.ts';
 
 export type MergeField = LeadTextField | 'priority' | 'custom';
 export type FieldPolicy = 'keep' | 'replace';
-export type ConflictPolicy = Partial<Record<MergeField, FieldPolicy>>;
+/** Per-field choices for conflicts. "stage" is the lead's stage, handled by the planner. */
+export type ConflictPolicy = Partial<Record<MergeField | 'stage', FieldPolicy>>;
 
 export interface LeadRecord {
   values: Record<LeadTextField, string | null>;

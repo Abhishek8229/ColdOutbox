@@ -78,6 +78,8 @@ export async function buildPreview(
       conflicts: [],
       problemRows: [],
       sourceNames: [],
+      newStages: [],
+      newLists: [],
     };
   }
   const { plan, lines, emails } = await planFromStaged(tx, row, policy);
@@ -111,5 +113,7 @@ export async function buildPreview(
       .sort((a, b) => b[1] - a[1])
       .slice(0, 20)
       .map(([name]) => name),
+    newStages: plan.newStages.slice(0, 50),
+    newLists: plan.newLists.slice(0, 50),
   };
 }

@@ -378,6 +378,37 @@ describe('running an import', () => {
 });
 
 describe('permissions and isolation', () => {
+  it('brings an older remembered mapping up to date for stages and lists, but keeps a newer "Leave out"', async () => {
+    const owner = await signIn('remember');
+    const body = 'Email,Stage,Lists\nr1@remember.example,Shortlisted,Warm\n';
+    // An import confirmed before stages and lists existed: those columns were left out, and it
+    // has no mapping version in its options.
+    const old = await importFile(owner.browser, owner.ws, body, {
+      name: 'old.csv',
+      mapping: (m) => m.map((x, i) => (i === 0 ? x : { target: 'ignore' })),
+    });
+    await adminQuery(
+      cluster.adminUrl,
+      database.name,
+      `update coldoutbox.imports set options = options - 'mappingTargets' where id = $1`,
+      [old.id],
+    );
+    const next = await uploadOk(owner.browser, owner.ws, body.replace('r1@', 'r2@'), 'next.csv');
+    expect(next.mapping.map((m) => m.target)).toEqual(['email', 'stage', 'lists']);
+    await confirm(owner.browser, owner.ws, next);
+    await waitForImport(owner.browser, owner.ws, next.id);
+
+    // A person now leaves Stage out on purpose; that choice is remembered as it is.
+    const chosen = await uploadOk(owner.browser, owner.ws, body.replace('r1@', 'r3@'), 'chosen.csv');
+    const left = await setMapping(owner.browser, owner.ws, chosen, (m) =>
+      mapColumn(chosen.headers, m, 'Stage', { target: 'ignore' }),
+    );
+    await confirm(owner.browser, owner.ws, left);
+    await waitForImport(owner.browser, owner.ws, left.id);
+    const after = await uploadOk(owner.browser, owner.ws, body.replace('r1@', 'r4@'), 'after.csv');
+    expect(after.mapping.map((m) => m.target)).toEqual(['email', 'ignore', 'lists']);
+  });
+
   it('lets owners and operators import, reviewers only look, and viewers neither', async () => {
     const owner = await signIn('rafe');
     const operator = await join(owner, 'operator', 'rafeop');

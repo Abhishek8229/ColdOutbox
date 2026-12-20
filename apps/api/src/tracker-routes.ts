@@ -99,6 +99,13 @@ function cleanName(raw: string, max: number, what: string): string {
   return name;
 }
 
+/** Lists are written as one cell separated by "; " on export, so a list name cannot hold ; or |. */
+function assertListName(name: string): void {
+  if (/[;|]/.test(name)) {
+    throw new AppError('list_separator', 'A list name cannot contain a semicolon or vertical bar.', 422);
+  }
+}
+
 function conflictToHttp<T>(fn: () => Promise<T>): Promise<T> {
   return fn().catch((error: unknown) => {
     if (error instanceof Conflict) throw new AppError(error.code, error.message, 409);
@@ -413,6 +420,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     async (request, reply) => {
       const input = listRequest.parse(request.body);
       const name = cleanName(input.name, 80, 'list');
+      assertListName(name);
       const description = input.description ? cleanLine(input.description).slice(0, 300) || null : null;
       const id = await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', (tx, access) =>
         conflictToHttp(async () => {
@@ -455,6 +463,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
         const input = listRequest.parse(request.body);
         const name = cleanName(input.name, max, label);
         // Tags are written as one cell separated by "; " on export and split on , ; | when read back.
+        if (table === 'lead_lists') assertListName(name);
         if (table === 'tags' && /[,;|]/.test(name)) {
           throw new AppError('tag_separator', 'A tag cannot contain a comma, semicolon or vertical bar.', 422);
         }

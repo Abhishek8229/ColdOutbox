@@ -1,6 +1,9 @@
 import {
   LEAD_TEXT_FIELDS,
   MAX_CUSTOM_VALUE,
+  MAX_LIST_NAME,
+  MAX_LISTS_PER_LEAD,
+  MAX_STAGE_NAME,
   MAX_TAG_LENGTH,
   MAX_TAGS_PER_LEAD,
   TARGETS,
@@ -23,7 +26,13 @@ import { classifySupplierResult, parseDateOnly, type SupplierClass } from './ver
  */
 
 export type RowWarning =
-  `truncated:${string}` | 'priority_unrecognised' | 'history_unclear' | 'too_many_tags' | 'short_row' | 'long_row';
+  | `truncated:${string}`
+  | 'priority_unrecognised'
+  | 'history_unclear'
+  | 'too_many_tags'
+  | 'short_row'
+  | 'long_row'
+  | 'name_too_long';
 
 export interface SourceEvidence {
   sourceRecordId: string | null;
@@ -40,6 +49,10 @@ export interface LeadCandidate {
   values: Partial<Record<LeadTextField, string>>;
   priority: Priority | null;
   tags: string[];
+  /** The stage named in the file, matched to the workspace's stages by name; null when blank. */
+  stageName: string | null;
+  /** Lists named in the file. A lead is added to them; an import never removes a lead from a list. */
+  listNames: string[];
   sourceName: string | null;
   evidence: SourceEvidence;
   /** History columns exactly as written (cleaned), for the source record. */
@@ -77,6 +90,29 @@ export function linkedinKey(value: string | null | undefined): string | null {
   return `linkedin.com/${kind}/${decoded.toLowerCase()}`;
 }
 
+/**
+ * List names from one cell. ColdOutbox's export joins them with "; ", so only
+ * semicolons, vertical bars and line breaks separate them (a comma can be part
+ * of a list name). Names that differ only in case or spacing are one list.
+ */
+export function splitLists(value: string | null | undefined): { lists: string[]; dropped: boolean } {
+  const raw = presentText(value);
+  if (!raw) return { lists: [], dropped: false };
+  const seen = new Map<string, string>();
+  let dropped = false;
+  for (const part of raw.split(/[;|\n]+/)) {
+    const name = cleanLine(part);
+    if (name === '') continue;
+    if (name.length > MAX_LIST_NAME) {
+      dropped = true;
+      continue;
+    }
+    if (!seen.has(nameKey(name))) seen.set(nameKey(name), name);
+  }
+  const lists = [...seen.values()];
+  return { lists: lists.slice(0, MAX_LISTS_PER_LEAD), dropped: dropped || lists.length > MAX_LISTS_PER_LEAD };
+}
+
 export function splitTags(value: string | null | undefined): { tags: string[]; dropped: boolean } {
   const raw = presentText(value);
   if (!raw) return { tags: [], dropped: false };
@@ -105,6 +141,8 @@ export function readRow(
   let priority: Priority | null = null;
   let tags: string[] = [];
   let sourceName: string | null = null;
+  let stageName: string | null = null;
+  let listNames: string[] = [];
   const evidenceRaw: Record<string, string | null> = {};
 
   if (values.length < headers.length) warnings.push('short_row');
@@ -136,7 +174,7 @@ export function readRow(
       emailRaw = cell;
       return;
     }
-    const multiline = target === 'notes' || target === 'tags';
+    const multiline = target === 'notes' || target === 'tags' || target === 'lists';
     const present = multiline ? presentText(cell) : presentLine(cell);
     if (present === null) return;
     const { value, truncated } = truncate(present, TARGETS[target].max);
@@ -150,6 +188,13 @@ export function readRow(
       const split = splitTags(value);
       tags = split.tags;
       if (split.dropped) warnings.push('too_many_tags');
+    } else if (target === 'stage') {
+      if (value.length > MAX_STAGE_NAME) warnings.push('name_too_long');
+      else stageName = value;
+    } else if (target === 'lists') {
+      const split = splitLists(value);
+      listNames = split.lists;
+      if (split.dropped) warnings.push('name_too_long');
     } else if (target === 'source') {
       sourceName = value.slice(0, 80);
     } else if (target.startsWith('history.')) {
@@ -176,6 +221,8 @@ export function readRow(
     values: out,
     priority,
     tags,
+    stageName,
+    listNames,
     sourceName,
     evidence: {
       sourceRecordId: evidenceRaw.sourceRecordId ?? null,

@@ -33,6 +33,8 @@ export type LeadEditableField = (typeof LEAD_EDITABLE_FIELDS)[number];
 /** Import-only destinations: evidence and history that belong to the source row, not the lead. */
 export const IMPORT_EVIDENCE_TARGETS = [
   'tags',
+  'stage',
+  'lists',
   'source',
   'sourceRecordId',
   'supplierVerification',
@@ -239,6 +241,21 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     aliases: ['tags', 'tag', 'labels', 'label', 'keywords'],
     hint: 'Separated by commas or semicolons. Each becomes a tag.',
   },
+  stage: {
+    label: 'Stage',
+    group: 'context',
+    max: 200,
+    // ColdOutbox's own export heading first. Matched to the workspace's stages by name.
+    aliases: ['stage', 'pipeline stage', 'lead stage'],
+    hint: 'Matched to your stages by name. A name you do not have yet becomes a new stage; the preview lists it.',
+  },
+  lists: {
+    label: 'Lists',
+    group: 'context',
+    max: 4_000,
+    aliases: ['lists', 'lead lists'],
+    hint: 'List names separated by semicolons. Leads are added to them; an import never takes a lead off a list.',
+  },
   source: {
     label: 'Source',
     group: 'evidence',
@@ -408,6 +425,9 @@ export const MAX_CUSTOM_LABEL = 60;
 export const MAX_CUSTOM_VALUE = 2_000;
 export const MAX_TAGS_PER_LEAD = 50;
 export const MAX_TAG_LENGTH = 50;
+export const MAX_STAGE_NAME = 40;
+export const MAX_LIST_NAME = 80;
+export const MAX_LISTS_PER_LEAD = 50;
 
 export const PRIORITIES = [0, 1, 2, 3] as const;
 export type Priority = (typeof PRIORITIES)[number];
