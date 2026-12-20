@@ -160,6 +160,34 @@ export async function createList(
   return id;
 }
 
+export type MembershipResult = { kind: 'changed' | 'unchanged'; listName: string } | { kind: 'not_found' };
+
+/**
+ * Put one lead on a list, or take it off. Both the lead and the list must be
+ * in this workspace (the composite keys refuse anything else as well).
+ * Repeating the same change changes nothing.
+ */
+export async function setListMembership(
+  tx: Transaction,
+  input: { workspaceId: string; leadId: string; listId: string; member: boolean; actorUserId: string },
+): Promise<MembershipResult> {
+  const found = await tx.execute<{ name: string }>(sql`
+    select g.name from coldoutbox.lead_lists g
+     where g.workspace_id = ${input.workspaceId} and g.id = ${input.listId}
+       and exists (select 1 from coldoutbox.leads l where l.workspace_id = g.workspace_id and l.id = ${input.leadId})`);
+  const listName = found.rows[0]?.name;
+  if (listName === undefined) return { kind: 'not_found' };
+  const res = input.member
+    ? await tx.execute(sql`
+        insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)
+        values (${input.workspaceId}, ${input.listId}, ${input.leadId}, ${input.actorUserId})
+        on conflict do nothing`)
+    : await tx.execute(sql`
+        delete from coldoutbox.list_members
+         where workspace_id = ${input.workspaceId} and list_id = ${input.listId} and lead_id = ${input.leadId}`);
+  return { kind: (res.rowCount ?? 0) > 0 ? 'changed' : 'unchanged', listName };
+}
+
 /** Delete a list, a tag or a saved view. Leads stay; only the grouping goes. Returns the name and how many leads it held. */
 export async function deleteNamed(
   tx: Transaction,

@@ -1041,3 +1041,147 @@ button.link {
   gap: var(--space-xs);
   font-size: var(--text-sm);
 }
+
+/* S02 cleanup: the tracker uses the width of the screen. The page, header and
+ * tabs widen together on the leads screens, with a narrower gutter, so a wide
+ * monitor shows more columns instead of empty margins. */
+:root:has(.leads) {
+  --container: 2400px;
+}
+@media (min-width: 60.01rem) {
+  :root:has(.leads) {
+    --gutter: 24px;
+  }
+}
+/* Desktop: the filter column can be hidden to give the table the full width. */
+.leads__layout--wide {
+  grid-template-columns: minmax(0, 1fr);
+}
+.leads__layout--wide > .leads__side {
+  display: none;
+}
+.side-switch {
+  display: inline-flex;
+}
+@media (max-width: 60rem) {
+  .side-switch {
+    display: none;
+  }
+}
+/* Column widths: each kind of value gets the room it usually needs. */
+.grid--leads [data-col='company'],
+.grid--leads [data-col='role'] {
+  max-width: 220px;
+}
+.grid--leads [data-col='title'] {
+  max-width: 220px;
+}
+.grid--leads [data-col='location'] {
+  max-width: 140px;
+}
+.grid--leads [data-col='supplier'] {
+  max-width: 96px;
+}
+.grid--leads [data-col='sources'],
+.grid--leads [data-col='industry'],
+.grid--leads [data-col='category'] {
+  max-width: 170px;
+}
+.grid--leads [data-col='tags'],
+.grid--leads [data-col='lists'],
+.grid--leads [data-col='pipeline'] {
+  max-width: 190px;
+}
+/* One line of chips; the rest are counted (+2) and listed in full in the lead panel. */
+.grid--leads [data-col='tags'] .badges,
+.grid--leads [data-col='pipeline'] .badges,
+.grid--leads [data-col='lists'] .badges {
+  flex-wrap: nowrap;
+}
+@media (max-width: 100rem) {
+  :root:has(.leads) {
+    --side-width: 224px;
+    --row-pad-x: 8px;
+  }
+  .grid--leads .cell-lead {
+    max-width: 215px;
+  }
+  .grid--leads [data-col='location'] {
+    max-width: 125px;
+  }
+  .grid--leads [data-col='role'] {
+    max-width: 190px;
+  }
+  .grid--leads [data-col='checks'] {
+    max-width: 180px;
+  }
+  .grid--leads [data-col='tags'],
+  .grid--leads [data-col='pipeline'] {
+    max-width: 170px;
+  }
+  .grid--leads [data-col='sources'] {
+    max-width: 120px;
+  }
+}
+.grid--leads [data-col='checks'] {
+  max-width: 260px;
+  white-space: normal;
+}
+.grid--leads [data-col='checks'] .badges {
+  flex-wrap: wrap;
+}
+.grid--leads [data-col='created'],
+.grid--leads [data-col='priority'],
+.grid--leads [data-col='stage'] {
+  max-width: 140px;
+}
+/* Telling classifications apart at a glance, always with text. */
+.tag--list {
+  background: transparent;
+  border: var(--rule-hair) dashed var(--color-rule-2);
+  border-radius: 4px;
+}
+.tag--tag::before {
+  content: '#' / '';
+  color: var(--color-muted);
+  margin-right: 1px;
+}
+.side__hint {
+  margin: 0 0 var(--space-2xs);
+  padding: 0 var(--space-xs);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.side__add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs) var(--space-xs);
+}
+.side__add .input {
+  flex: 1 1 120px;
+  min-width: 0;
+}
+.notice--dismissable {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.lead-lists .filter-checks {
+  margin-block: var(--space-2xs);
+}
+.cell-stack {
+  display: grid;
+  min-width: 0;
+}
+/* Phone cards have room for whole values; the column widths above are for the table. */
+@media (max-width: 40rem) {
+  .grid--leads td[data-col] {
+    max-width: none;
+  }
+  .grid--leads [data-col] .badges {
+    flex-wrap: wrap;
+  }
+}

@@ -427,3 +427,74 @@ test.describe('importing the same file again', () => {
     ).toBeVisible();
   });
 });
+
+test.describe('lists from the lead table', () => {
+  test('make a list in the sidebar, add one lead in its panel and several from the bulk bar', async ({
+    page,
+    google,
+  }) => {
+    test.setTimeout(90_000);
+    const phone = test.info().project.name === 'phone';
+    await signInAs(page, google, syntheticIdentity('lister'));
+    await uploadFile(
+      page,
+      'lists.csv',
+      'Email,First Name\none@l.example,One\ntwo@l.example,Two\nthree@l.example,Three\n',
+    );
+    await finishImport(page);
+    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
+    if (phone) await page.getByText('Views and filters', { exact: true }).click();
+    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    await expect(sidebar.getByText('No lists yet.', { exact: false })).toBeVisible();
+    await expect(sidebar.getByRole('button', { name: 'Create' })).toBeDisabled();
+    await sidebar.getByLabel('New list name').fill('Warm intros');
+    await sidebar.getByRole('button', { name: 'Create' }).click();
+    await expect(sidebar.getByRole('status').filter({ hasText: 'List “Warm intros” created' })).toBeVisible();
+    await expect(sidebar.getByRole('button', { name: /^Warm intros/ })).toBeVisible();
+    if (phone) await page.getByText('Views and filters', { exact: true }).click();
+
+    // One lead, from its panel.
+    await page.getByRole('button', { name: /^One one@l\.example/ }).click();
+    const panel = page.getByRole('dialog', { name: 'One' });
+    const lists = panel.getByRole('group', { name: 'Lists' });
+    await lists.getByRole('checkbox', { name: 'Warm intros' }).check();
+    await expect(lists.getByRole('status')).toHaveText('Added to “Warm intros”.');
+    await expectAccessible(page);
+    await lists.getByLabel('New list').fill('Referrals');
+    await lists.getByRole('button', { name: 'Create and add' }).click();
+    await expect(lists.getByRole('checkbox', { name: 'Referrals' })).toBeChecked();
+    await expect(panel.getByText('Added to the list "Referrals".')).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    // Several leads, from the bulk bar, into a list made on the spot.
+    await (
+      phone
+        ? page.getByLabel('Select the leads on this page')
+        : page.getByRole('checkbox', { name: 'Select every lead on this page' })
+    ).check();
+    const bar = page.getByRole('region', { name: 'Selected leads' });
+    await expect(bar.getByLabel('Action for the selected leads').locator('option').nth(1)).toHaveText('Add to a list');
+    await bar.getByLabel('Action for the selected leads').selectOption('add_to_list');
+    await bar.getByLabel('List for the selected leads').selectOption({ label: 'New list…' });
+    await bar.getByLabel('Name of the new list (Required)').fill('Batch A');
+    await bar.getByRole('button', { name: 'Create list' }).click();
+    await expect(bar.getByLabel('List for the selected leads')).toHaveValue(/[0-9a-f-]{36}/);
+    await bar.getByRole('button', { name: 'Review change' }).click();
+    await page
+      .getByRole('dialog', { name: 'Review the change' })
+      .getByRole('button', { name: /^Apply to/ })
+      .click();
+    await expect(page.getByText('Done: 3 leads changed.')).toBeVisible();
+    await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Batch A');
+
+    if (!phone) {
+      // The filter column can be hidden to give the table the whole width.
+      await page.getByRole('button', { name: 'Hide filters' }).click();
+      await expect(sidebar).toBeHidden();
+      await page.getByRole('button', { name: 'Show filters' }).click();
+      await expect(sidebar).toBeVisible();
+    }
+    await expectNoHorizontalScroll(page);
+  });
+});

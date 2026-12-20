@@ -136,6 +136,8 @@ export const activityReason = {
   reordered: () => 'The order of stages changed.',
   stageKindChanged: (name: string, kind: string) => `"${name}" now counts as "${kind}".`,
   viewSaved: (name: string) => `Saved the view "${name}".`,
+  listAdded: (name: string) => `Added to the list "${name}".`,
+  listRemoved: (name: string) => `Removed from the list "${name}".`,
 };
 
 function count(n: number): string {

@@ -16,6 +16,8 @@ import {
   ExportButton,
   FilterPanel,
   LeadEditor,
+  LeadLists,
+  NewListForm,
   SaveViewButton,
   settingsKey,
   useLeadSettings,
@@ -170,10 +172,24 @@ interface Column {
 
 export const COLUMNS: Column[] = [
   {
+    // Company and job title share one column by default, as name and address do: two short lines
+    // instead of two wide columns, so the table fits a laptop screen without scrolling sideways.
+    key: 'role',
+    label: 'Company and title',
+    sort: 'company',
+    core: true,
+    title: (l) => [l.company, l.title, l.companyDomain].filter(Boolean).join(' · ') || undefined,
+    render: (l) => (
+      <span className="cell-stack">
+        <span className="cell-name">{l.company ?? <span className="faint">—</span>}</span>
+        {l.title ? <span className="cell-sub">{l.title}</span> : null}
+      </span>
+    ),
+  },
+  {
     key: 'company',
     label: 'Company',
     sort: 'company',
-    core: true,
     title: (l) => [l.company, l.companyDomain].filter(Boolean).join(' · ') || undefined,
     render: (l) => (
       <>
@@ -186,7 +202,6 @@ export const COLUMNS: Column[] = [
     key: 'title',
     label: 'Title',
     sort: 'title',
-    core: true,
     title: (l) => l.title ?? undefined,
     render: (l) => l.title ?? <span className="faint">—</span>,
   },
@@ -208,19 +223,41 @@ export const COLUMNS: Column[] = [
     render: (l) =>
       l.tags.length > 0 ? (
         <span className="badges">
-          {l.tags.slice(0, 4).map((t) => (
-            <span key={t} className="tag">
+          {l.tags.slice(0, 3).map((t) => (
+            <span key={t} className="tag tag--tag">
               {t}
             </span>
           ))}
-          {l.tags.length > 4 ? <span className="faint">+{l.tags.length - 4}</span> : null}
+          {l.tags.length > 3 ? <span className="faint">+{l.tags.length - 3}</span> : null}
         </span>
       ) : (
         <span className="faint">—</span>
       ),
   },
-  { key: 'supplier', label: 'Supplier result', render: (l) => <SupplierBadge supplier={l.supplier} /> },
+  { key: 'supplier', label: 'Supplier', render: (l) => <SupplierBadge supplier={l.supplier} /> },
   { key: 'checks', label: 'Checks', core: true, render: (l) => <CheckBadges lead={l} /> },
+  {
+    // Stage and lists side by side in one column by default: a stage pill, then list chips.
+    key: 'pipeline',
+    label: 'Stage, lists',
+    sort: 'stage',
+    core: true,
+    title: (l) => [l.stage?.name, ...l.lists].filter(Boolean).join(' · ') || undefined,
+    render: (l) =>
+      l.stage || l.lists.length > 0 ? (
+        <span className="badges">
+          {l.stage ? <span className="tag tag--stage">{l.stage.name}</span> : null}
+          {l.lists.slice(0, 2).map((name) => (
+            <span key={name} className="tag tag--list">
+              {name}
+            </span>
+          ))}
+          {l.lists.length > 2 ? <span className="faint">+{l.lists.length - 2}</span> : null}
+        </span>
+      ) : (
+        <span className="faint">-</span>
+      ),
+  },
   {
     key: 'stage',
     label: 'Stage',
@@ -233,7 +270,19 @@ export const COLUMNS: Column[] = [
     key: 'lists',
     label: 'Lists',
     title: (l) => (l.lists.length > 0 ? l.lists.join(', ') : undefined),
-    render: (l) => (l.lists.length > 0 ? l.lists.join(', ') : <span className="faint">-</span>),
+    render: (l) =>
+      l.lists.length > 0 ? (
+        <span className="badges">
+          {l.lists.slice(0, 2).map((name) => (
+            <span key={name} className="tag tag--list">
+              {name}
+            </span>
+          ))}
+          {l.lists.length > 2 ? <span className="faint">+{l.lists.length - 2}</span> : null}
+        </span>
+      ) : (
+        <span className="faint">-</span>
+      ),
   },
   {
     key: 'priority',
@@ -255,10 +304,13 @@ export const COLUMNS: Column[] = [
 /** Phones have no table heading to sort from, so they get a sort menu with the same keys. */
 const SORT_OPTIONS: [LeadSortKey, string][] = [
   ['name', 'Name and address'],
-  ...COLUMNS.flatMap((c): [LeadSortKey, string][] => (c.sort ? [[c.sort, c.label]] : [])),
+  ...COLUMNS.flatMap((c): [LeadSortKey, string][] =>
+    c.sort && c.key !== 'role' && c.key !== 'pipeline' ? [[c.sort, c.label]] : [],
+  ),
 ];
 
-const DEFAULT_COLUMNS = ['company', 'title', 'stage', 'location', 'sources', 'tags', 'supplier', 'checks', 'created'];
+const WIDE_STORE = 'coldoutbox.leads.hideFilters';
+const DEFAULT_COLUMNS = ['role', 'location', 'sources', 'pipeline', 'tags', 'checks', 'supplier', 'created'];
 const COLUMN_STORE = 'coldoutbox.leads.columns';
 
 /** Column choice is presentation only, so it stays in this browser. */
@@ -320,7 +372,14 @@ function Sidebar({
   update,
   toggle,
   replace,
-}: { facets: LeadFacetsView | undefined; settings: LeadSettings | undefined } & ReturnType<typeof useLeadParams>) {
+  workspaceId,
+  canEdit,
+}: {
+  facets: LeadFacetsView | undefined;
+  settings: LeadSettings | undefined;
+  workspaceId: string;
+  canEdit: boolean;
+} & ReturnType<typeof useLeadParams>) {
   const stagesOn = new Set(list(params.get('stage')));
   const listsOn = new Set(list(params.get('list')));
   const attention = new Set(list(params.get('attention')));
@@ -376,22 +435,30 @@ function Sidebar({
         >
           Archived
         </SideLink>
-        {settings?.views.map((v) => (
-          <SideLink
-            key={v.id}
-            active={!nothing && filterKey(v.query) === current}
-            onClick={() => {
-              replace(paramsFromQuery(v.query));
-            }}
-            title="Saved view"
-          >
-            {v.name}
-          </SideLink>
-        ))}
       </ul>
-      {settings && settings.lists.length > 0 ? (
+      {settings && settings.views.length > 0 ? (
+        <>
+          <h2 className="side__heading">Saved views</h2>
+          <p className="side__hint">Filters saved under a name, shared with the workspace.</p>
+          <ul className="side__list">
+            {settings.views.map((v) => (
+              <SideLink
+                key={v.id}
+                active={!nothing && filterKey(v.query) === current}
+                onClick={() => {
+                  replace(paramsFromQuery(v.query));
+                }}
+              >
+                {v.name}
+              </SideLink>
+            ))}
+          </ul>
+        </>
+      ) : null}
+      {settings && (settings.lists.length > 0 || canEdit) ? (
         <>
           <h2 className="side__heading">Lists</h2>
+          <p className="side__hint">Groups you make. A lead can be on several.</p>
           <ul className="side__list">
             {settings.lists.map((l) => (
               <SideLink
@@ -405,12 +472,17 @@ function Sidebar({
                 {l.name}
               </SideLink>
             ))}
+            {settings.lists.length === 0 ? (
+              <li className="faint side__empty">No lists yet. Tick leads in the table to add them to a new list.</li>
+            ) : null}
           </ul>
+          {canEdit ? <NewListForm workspaceId={workspaceId} /> : null}
         </>
       ) : null}
       {settings && settings.stages.some((s) => s.count > 0) ? (
         <>
           <h2 className="side__heading">Stages</h2>
+          <p className="side__hint">Where each lead is in your process. One per lead.</p>
           <ul className="side__list">
             {settings.stages
               .filter((s) => s.count > 0 || stagesOn.has(s.id))
@@ -451,6 +523,7 @@ function Sidebar({
       {facets.sources.length > 0 ? (
         <>
           <h2 className="side__heading">Sources</h2>
+          <p className="side__hint">Where leads came from, set on import.</p>
           <ul className="side__list">
             {facets.sources
               .filter((s) => s.count > 0 || sources.has(s.id))
@@ -472,6 +545,7 @@ function Sidebar({
       {facets.tags.length > 0 ? (
         <>
           <h2 className="side__heading">Tags</h2>
+          <p className="side__hint">Free labels from files or added by you.</p>
           <ul className="side__list">
             {tagList.map((t) => (
               <SideLink
@@ -556,6 +630,22 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const [followed, setFollowed] = useState(query.search ?? '');
   // Filters start folded away on narrow screens, so the table comes first.
   const [sideOpen, setSideOpen] = useState(() => !window.matchMedia('(max-width: 60rem)').matches);
+  const [wide, setWide] = useState(() => {
+    try {
+      return localStorage.getItem(WIDE_STORE) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleWide = () => {
+    setWide(!wide);
+    try {
+      localStorage.setItem(WIDE_STORE, wide ? '0' : '1');
+    } catch {
+      // Not remembered; the choice still applies on this page.
+    }
+  };
+  const sideId = useId();
   const openedFrom = useRef<HTMLElement | null>(null);
   const canImport = workspace.permissions.includes('leads.import');
   const client = useQueryClient();
@@ -687,7 +777,14 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
             />
           ) : null}
           {perms.includes('leads.export') && data ? (
-            <ExportButton workspaceId={workspace.id} filter={filterOnly(query)} total={data.total} />
+            <ExportButton
+              workspaceId={workspace.id}
+              filter={filterOnly(query)}
+              total={data.total}
+              onExported={(message) => {
+                setDone(message);
+              }}
+            />
           ) : null}
           {facets.data?.domains.enabled &&
           workspace.permissions.includes('leads.edit') &&
@@ -727,8 +824,9 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
           )}
         </section>
       ) : (
-        <div className="leads__layout">
+        <div className={wide ? 'leads__layout leads__layout--wide' : 'leads__layout'}>
           <details
+            id={sideId}
             className="leads__side"
             open={sideOpen}
             onToggle={(e) => {
@@ -737,7 +835,13 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
           >
             <summary className="leads__side-toggle">Views and filters</summary>
             {facets.isError ? <ErrorNotice error={facets.error} onRetry={() => void facets.refetch()} /> : null}
-            <Sidebar facets={facets.data} settings={settings.data} {...lp} />
+            <Sidebar
+              facets={facets.data}
+              settings={settings.data}
+              workspaceId={workspace.id}
+              canEdit={canEdit}
+              {...lp}
+            />
           </details>
           <section className="leads__main" aria-label="Lead table">
             <div className="toolbar">
@@ -756,6 +860,15 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                   }}
                 />
               </div>
+              <button
+                type="button"
+                className="btn btn--secondary btn--small side-switch"
+                aria-controls={sideId}
+                aria-expanded={!wide}
+                onClick={toggleWide}
+              >
+                {wide ? 'Show filters' : 'Hide filters'}
+              </button>
               {extras.filters?.(lp)}
               <FilterPanel params={params} update={update} toggle={lp.toggle} settings={settings.data} />
               {canEdit ? (
@@ -798,9 +911,20 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
               toggle={lp.toggle}
             />
             {done ? (
-              <p key={focusDone} ref={doneRef} className="notice notice--ok" role="status" tabIndex={-1}>
-                {done}
-              </p>
+              <div className="notice notice--ok notice--dismissable">
+                <p key={focusDone} ref={doneRef} role="status" tabIndex={-1}>
+                  {done}
+                </p>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--small"
+                  onClick={() => {
+                    setDone('');
+                  }}
+                >
+                  Dismiss
+                </button>
+              </div>
             ) : null}
             {canSelect && data && data.rows.length > 0 ? (
               <label className="check phone-only">
@@ -950,7 +1074,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                               className={c.core ? '' : 'col--extra'}
                             />
                           ) : (
-                            <th key={c.key} scope="col" className={c.core ? '' : 'col--extra'}>
+                            <th key={c.key} scope="col" data-col={c.key} className={c.core ? '' : 'col--extra'}>
                               {c.label}
                             </th>
                           ),
@@ -995,6 +1119,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                           {columns.map((c) => (
                             <td
                               key={c.key}
+                              data-col={c.key}
                               data-label={c.label}
                               title={c.title?.(lead)}
                               className={`${c.className ?? ''} ${c.core ? '' : 'col--extra'}`.trim() || undefined}
@@ -1030,6 +1155,17 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
         extras={
           canEdit
             ? {
+                renderLists: (lead) => (
+                  <LeadLists
+                    lead={lead}
+                    workspaceId={workspace.id}
+                    settings={settings.data}
+                    onChanged={(next) => {
+                      client.setQueryData(leadKey(workspace.id, next.id), next);
+                      refreshAll();
+                    }}
+                  />
+                ),
                 renderEditor: (lead) => (
                   <LeadEditor
                     key={lead.id}

@@ -54,6 +54,7 @@ import {
   getLeadDetail,
   listLists,
   listStages,
+  setListMembership,
   listViews,
   previewBulk,
   recordActivity,
@@ -605,6 +606,55 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
       );
     },
   );
+
+  // One lead on or off one list, from the lead panel. Bulk changes use /leads/bulk.
+  for (const [method, member] of [
+    ['PUT', true],
+    ['DELETE', false],
+  ] as const) {
+    app.route<{ Params: { workspaceId: string; leadId: string; listId: string } }>({
+      method,
+      url: `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId/lists/:listId`,
+      preHandler: tools.requireSession,
+      schema: {
+        params: {
+          type: 'object',
+          properties: {
+            workspaceId: { type: 'string', format: 'uuid' },
+            leadId: { type: 'string', format: 'uuid' },
+            listId: { type: 'string', format: 'uuid' },
+          },
+          required: ['workspaceId', 'leadId', 'listId'],
+        },
+        response: { 200: json(leadDetail), ...errors },
+      },
+      handler: async (request) =>
+        tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', async (tx, access) => {
+          const result = await setListMembership(tx, {
+            workspaceId: access.workspaceId,
+            leadId: request.params.leadId,
+            listId: request.params.listId,
+            member,
+            actorUserId: access.userId,
+          });
+          if (result.kind === 'not_found') {
+            throw new AppError('not_found', 'This lead or list does not exist in this workspace.', 404);
+          }
+          if (result.kind === 'changed') {
+            await record(tx, request, access, {
+              action: member ? 'lead.list_added' : 'lead.list_removed',
+              reason: member ? activityReason.listAdded(result.listName) : activityReason.listRemoved(result.listName),
+              subjectType: 'lead',
+              subjectId: request.params.leadId,
+              subjectLabel: 'Lead',
+            });
+          }
+          const data = await getLeadDetail(tx, access.workspaceId, request.params.leadId);
+          if (!data) throw leadNotFound();
+          return detailView(data);
+        }),
+    });
+  }
 
   app.post<{ Params: { workspaceId: string } }>(
     `${API_PREFIX}/workspaces/:workspaceId/leads`,

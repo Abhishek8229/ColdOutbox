@@ -253,6 +253,48 @@ describe('stages, lists and saved views', () => {
 });
 
 describe('editing and adding leads', () => {
+  it('puts one lead on a list and takes it off, with history, only within its workspace', async () => {
+    const owner = await signIn('lina');
+    const reviewer = await join(owner, 'reviewer', 'linarev');
+    const other = await signIn('marco');
+    await importFile(owner.browser, owner.ws, FILE);
+    const lead = (await queryLeads(owner.browser, owner.ws, { search: 'ana@' })).rows[0];
+    const listId = createdId.parse(
+      (
+        await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/lists`, {
+          payload: { name: 'Warm intros' },
+        })
+      ).json(),
+    ).id;
+    const path = `/api/v1/workspaces/${owner.ws}/leads/${lead?.id ?? ''}/lists/${listId}`;
+    const added = await owner.browser.request('PUT', path);
+    expect(added.statusCode, added.body).toBe(200);
+    expect(leadDetail.parse(added.json()).lists.map((l) => l.name)).toEqual(['Warm intros']);
+    // Adding again changes nothing and writes no second history entry.
+    expect((await owner.browser.request('PUT', path)).statusCode).toBe(200);
+    expect((await queryLeads(owner.browser, owner.ws, { listIds: [listId] })).total).toBe(1);
+
+    expect((await reviewer.browser.request('PUT', path)).statusCode).toBe(403);
+    expect((await other.browser.request('PUT', path)).statusCode).toBe(404);
+    // Another workspace's list cannot be used with this lead, even from the right workspace path.
+    const foreignList = createdId.parse(
+      (
+        await other.browser.request('POST', `/api/v1/workspaces/${other.ws}/lists`, { payload: { name: 'Theirs' } })
+      ).json(),
+    ).id;
+    const crossed = await owner.browser.request(
+      'PUT',
+      `/api/v1/workspaces/${owner.ws}/leads/${lead?.id ?? ''}/lists/${foreignList}`,
+    );
+    expect(crossed.statusCode).toBe(404);
+
+    const removed = await owner.browser.request('DELETE', path);
+    expect(leadDetail.parse(removed.json()).lists).toEqual([]);
+    const history = leadDetail.parse(removed.json()).history.map((h) => h.reason);
+    expect(history.filter((r) => r === 'Added to the list "Warm intros".')).toHaveLength(1);
+    expect(history).toContain('Removed from the list "Warm intros".');
+  });
+
   it('edits from the version a person saw, rechecks the company domain and records what changed', async () => {
     const owner = await signIn('dax');
     await importFile(owner.browser, owner.ws, FILE);

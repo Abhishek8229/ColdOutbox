@@ -355,6 +355,10 @@ export const deleteNamed = (workspaceId: string, kind: 'lists' | 'tags' | 'views
   requestNoContent(`/workspaces/${workspaceId}/${kind}/${id}`, { method: 'DELETE' });
 export const saveView = (workspaceId: string, name: string, query: LeadQueryInput) =>
   request(`/workspaces/${workspaceId}/views`, createdId, { method: 'POST', body: json({ name, query }) });
+export const setLeadList = (workspaceId: string, leadId: string, listId: string, member: boolean) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/lists/${listId}`, leadDetail, {
+    method: member ? 'PUT' : 'DELETE',
+  });
 export const updateLead = (workspaceId: string, leadId: string, input: UpdateLeadRequest) =>
   request(`/workspaces/${workspaceId}/leads/${leadId}`, leadDetail, { method: 'PATCH', body: json(input) });
 export const createLead = (workspaceId: string, input: CreateLeadRequest) =>

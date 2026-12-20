@@ -82,6 +82,8 @@ export interface DrawerExtras {
   /** Editing controls added by the tracker when the role allows it. */
   renderEditor?: (lead: LeadDetail) => ReactNode;
   renderActions?: (lead: LeadDetail) => ReactNode;
+  /** List membership controls, shown above the editor. */
+  renderLists?: (lead: LeadDetail) => ReactNode;
 }
 
 /**
@@ -178,6 +180,7 @@ export function LeadDrawer({
           ) : null}
           <SuppressionActions lead={d} workspaceId={workspaceId} permissions={permissions} onChanged={onChanged} />
           {extras.renderActions?.(d)}
+          {extras.renderLists?.(d)}
 
           {extras.renderEditor ? (
             extras.renderEditor(d)
@@ -187,6 +190,7 @@ export function LeadDrawer({
                 items={[
                   ...LEAD_TEXT_FIELDS.map((f) => [FIELD_LABELS[f], d.fields[f]] as [string, ReactNode]),
                   ['Priority', d.priority > 0 ? priorityLabel(d.priority) : null],
+                  ['Lists', d.lists.length > 0 ? d.lists.map((l) => l.name).join(', ') : null],
                   ...Object.entries(d.customFields).map(([k, v]) => [k, v] as [string, ReactNode]),
                 ]}
               />

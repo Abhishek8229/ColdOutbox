@@ -105,7 +105,10 @@ Any owner or operator can mark an address **Do not contact** from the lead panel
 - **Add.** **Add a lead** creates one lead by hand, recorded as its own source.
 - **Bulk changes.** Tick leads, or tick the page and choose **Select all matching**, then choose an action and **Review change**. The server counts what would change before anything happens, and the change is applied only if that count still matches.
 - **Export.** **Export** downloads the current filter, or the bulk bar downloads the selection, as a CSV that opens safely in a spreadsheet (formula-looking values are prefixed with an apostrophe) and re-imports with no changes.
-- **Stages and lists.** Rename, reorder and remove stages, manage lists, and rename tags and sources. Stages, lists and tags never decide whether a lead may be contacted.
+- **Lists.** Make a list from the sidebar, from a lead's panel (tick a list to add the lead, untick to take it off) or from the bulk bar (**Add to a list**, then **New list…**). A lead can be on several lists.
+- **Telling them apart.** A **stage** is where a lead is in your process (one per lead). **Lists** are groups you make (many per lead). **Tags** (shown with #) are free labels from files or added by you. A **source** is where the lead came from, set on import. A **saved view** is a set of filters under a name.
+- **Stages and lists page.** Rename, reorder and remove stages, manage lists, and rename tags and sources. Stages, lists and tags never decide whether a lead may be contacted.
+- **Screen space.** On a desktop the table uses the full width of the window; **Hide filters** gives it the sidebar's space too, and **Columns** chooses what is shown.
 
 ### Development status page
 
