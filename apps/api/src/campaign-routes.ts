@@ -171,8 +171,16 @@ type DraftParams = CampaignParams & { leadId: string };
 type StepParams = DraftParams & { step: SequenceStep };
 
 const PAGE_SIZE = 50;
-const SENDING_UNAVAILABLE =
-  'Sending is not available yet. It arrives with the worker in a later stage (S06). Campaigns can be prepared, reviewed, approved and simulated now; nothing is scheduled, reserved or sent.';
+export type OutboundMode = 'off' | 'simulated' | 'live';
+
+/** Why real sending is or is not available on this server (S06: OUTBOUND_SENDING). */
+export function sendingExplanation(outbound: OutboundMode): string {
+  if (outbound === 'off')
+    return 'Sending is turned off on this server (OUTBOUND_SENDING=off, the default). Campaigns can be prepared, reviewed, approved and simulated; nothing is scheduled or sent.';
+  if (outbound === 'simulated')
+    return 'Sending goes only to the local mailbox simulator (OUTBOUND_SENDING=simulated). No real email leaves this machine.';
+  return 'Sending is on (OUTBOUND_SENDING=live). Every message is checked again by the worker immediately before it goes out.';
+}
 
 const pageQuery = z.object({
   page: z.coerce.number().int().min(1).max(10_000).optional(),
@@ -260,7 +268,12 @@ function scheduleText(s: CampaignSettings): string {
 // Views
 // ---------------------------------------------------------------------------
 
-async function detailFor(tx: Transaction, access: WorkspaceAccess, campaign: CampaignRow): Promise<CampaignDetail> {
+async function detailFor(
+  tx: Transaction,
+  access: WorkspaceAccess,
+  campaign: CampaignRow,
+  outbound: OutboundMode,
+): Promise<CampaignDetail> {
   const ctx = await loadContext(tx, campaign);
   const settings = ctx.settings;
   const lists = await listsWithCounts(tx, access.workspaceId);
@@ -318,7 +331,7 @@ async function detailFor(tx: Transaction, access: WorkspaceAccess, campaign: Cam
       approve: can(access.role, 'campaigns.approve') && campaign.status === 'draft',
       recordPermission: can(access.role, 'permissions.record'),
     },
-    sending: { available: false, explanation: SENDING_UNAVAILABLE },
+    sending: { available: outbound !== 'off', explanation: sendingExplanation(outbound), runState: campaign.runState },
   };
 }
 
@@ -341,7 +354,7 @@ function decisionToView(d: DecisionRow, current: boolean): DecisionView {
 
 const ELIGIBILITY_ORDER: EligibilityReason[] = [...BLOCK_REASONS, ...HOLD_REASONS_FOR_RECIPIENT];
 
-function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): CampaignChecks {
+function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbound: OutboundMode): CampaignChecks {
   const reasonCount = new Map<EligibilityReason, { count: number; primary: number }>();
   const warningCount = new Map<string, number>();
   const missing = new Map<string, number>();
@@ -362,6 +375,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): Campa
   let rejected = 0;
   let needsAck = 0;
   let simulatedReady = 0;
+  let realReady = 0;
   const perSender = new Map<number, number>();
   for (const r of evaluated) {
     eligibility[r.eligibility.status] += 1;
@@ -396,15 +410,20 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): Campa
     });
     if (fullyApproved(r)) {
       fully += 1;
-      if (r.eligibility.status === 'eligible') simulatedReady += 1;
+      if (r.eligibility.status === 'eligible') {
+        simulatedReady += 1;
+        if (outbound !== 'off' && r.sender?.canSend && r.sender.status === 'connected') realReady += 1;
+      }
     } else if (r.steps.some((s) => s.state === 'rejected')) rejected += 1;
     else if (r.steps.some((s) => s.state === 'needs_acknowledgment')) needsAck += 1;
     else if (!incomplete && !notAllowed) awaiting += 1;
   }
-  const realReasons = [SENDING_UNAVAILABLE];
+  const realReasons: string[] = outbound === 'off' ? [sendingExplanation(outbound)] : [];
   const selected = ctx.senders.filter((m) => m !== null);
-  if (selected.length > 0 && selected.every((m) => !m.canSend))
-    realReasons.push('No selected mailbox has send permission: ColdOutbox has read-only access until sending arrives.');
+  if (selected.some((m) => !m.canSend))
+    realReasons.push(
+      'Some selected mailboxes have read-only access. An owner can choose Allow sending on the Mailboxes page.',
+    );
   if (selected.some((m) => m.coverage !== 'complete'))
     realReasons.push('Some selected mailboxes have not finished their first sync, which follow-ups will need.');
   return {
@@ -443,7 +462,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): Campa
       planApproved: ctx.campaign.approvalMode === 'campaign' ? ctx.approval.planApproved : null,
       byStep,
     },
-    readiness: { simulatedReady, realReady: 0, realReasons },
+    readiness: { simulatedReady, realReady, realReasons },
     senders: ctx.senderIds.map((id, i) => {
       const m = ctx.senders[i] ?? null;
       return {
@@ -671,8 +690,8 @@ function paged<T>(items: T[], page: number) {
 // Routes
 // ---------------------------------------------------------------------------
 
-export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools }): void {
-  const { tools } = deps;
+export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools; outbound: OutboundMode }): void {
+  const { tools, outbound } = deps;
   const base = `${API_PREFIX}/workspaces/:workspaceId/campaigns`;
   const one = `${base}/:campaignId`;
 
@@ -699,6 +718,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
             problems: settingsProblems(c.name, s, c.audienceCount).length,
             updatedAt: iso(c.updatedAt),
             updatedBy: c.updatedByName,
+            runState: c.runState,
           };
         };
         return {
@@ -744,7 +764,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
             'campaign.created',
             activityReason.campaignCreated(),
           );
-          return detailFor(tx, access, await loadCampaign(tx, access, id));
+          return detailFor(tx, access, await loadCampaign(tx, access, id), outbound);
         },
       );
       return reply.status(201).send(detail);
@@ -759,7 +779,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
     },
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) =>
-        detailFor(tx, access, await loadCampaign(tx, access, request.params.campaignId)),
+        detailFor(tx, access, await loadCampaign(tx, access, request.params.campaignId), outbound),
       ),
   );
 
@@ -796,7 +816,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
         }
         const sections = changedSections(prev, next);
         const renamed = name !== campaign.name;
-        if (sections.length === 0 && !renamed) return detailFor(tx, access, campaign);
+        if (sections.length === 0 && !renamed) return detailFor(tx, access, campaign, outbound);
         const steps = changedSteps(prev, next);
         // Steps that enter or leave the plan when the follow-up choice changes need fresh approval.
         const before = new Set(plannedSteps(prev));
@@ -822,7 +842,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
           'campaign.saved',
           activityReason.campaignSaved(saved.revision, renamed ? [...new Set(['details', ...sections])] : sections),
         );
-        return detailFor(tx, access, await loadCampaign(tx, access, campaign.id));
+        return detailFor(tx, access, await loadCampaign(tx, access, campaign.id), outbound);
       });
     },
   );
@@ -843,7 +863,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
       return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
         requireDraftCampaign(campaign, input.expectedRevision);
-        if (campaign.approvalMode === input.mode) return detailFor(tx, access, campaign);
+        if (campaign.approvalMode === input.mode) return detailFor(tx, access, campaign, outbound);
         await saveRevision(tx, {
           campaign,
           name: campaign.name,
@@ -865,7 +885,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
             APPROVAL_MODE_TEXT[input.mode].label.toLowerCase(),
           ),
         );
-        return detailFor(tx, access, await loadCampaign(tx, access, campaign.id));
+        return detailFor(tx, access, await loadCampaign(tx, access, campaign.id), outbound);
       });
     },
   );
@@ -889,7 +909,13 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
         return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
           const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
           if (input.expectedRevision !== campaign.revision) throw staleRevision();
-          if (campaign.status === status) return detailFor(tx, access, campaign);
+          if (campaign.status === status) return detailFor(tx, access, campaign, outbound);
+          if (status === 'archived' && (campaign.runState === 'running' || campaign.runState === 'paused'))
+            throw new AppError(
+              'campaign_sending',
+              'This campaign is sending. Cancel its sending first; then it can be archived.',
+              409,
+            );
           await setCampaignStatus(tx, campaign, status, access.userId);
           await campaignActivity(
             tx,
@@ -899,7 +925,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
             status === 'archived' ? 'campaign.archived' : 'campaign.restored',
             status === 'archived' ? activityReason.campaignArchived() : activityReason.campaignRestored(),
           );
-          return detailFor(tx, access, await loadCampaign(tx, access, campaign.id));
+          return detailFor(tx, access, await loadCampaign(tx, access, campaign.id), outbound);
         });
       },
     );
@@ -1098,7 +1124,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
-        return checksFor(ctx, await evaluate(tx, ctx));
+        return checksFor(ctx, await evaluate(tx, ctx), outbound);
       }),
   );
 
@@ -1693,7 +1719,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools 
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
         const evaluated = await evaluate(tx, ctx);
-        return simulate(ctx, evaluated, scope);
+        return simulate(ctx, evaluated, scope, outbound);
       });
     },
   );
@@ -1746,6 +1772,7 @@ export function simulate(
   ctx: CampaignContext,
   evaluated: EvaluatedRecipient[],
   scope: 'eligible' | 'approved',
+  outbound: OutboundMode = 'off',
 ): SimulationResult {
   const usable = (r: EvaluatedRecipient) =>
     r.eligibility.status === 'eligible' &&
@@ -1762,11 +1789,9 @@ export function simulate(
     mailboxes,
     now: Date.now(),
   });
-  const realReasons = [SENDING_UNAVAILABLE];
+  const realReasons: string[] = [sendingExplanation(outbound)];
   if (ctx.senders.some((m) => m && !m.canSend))
-    realReasons.push(
-      'The selected mailboxes have read-only access. Send permission is requested when sending arrives.',
-    );
+    realReasons.push('Some selected mailboxes have read-only access. An owner can choose Allow sending first.');
   if (ctx.senders.some((m) => m?.simulated))
     realReasons.push('Some selected mailboxes are local simulations, not real accounts.');
   return {
@@ -1799,7 +1824,10 @@ export function simulate(
         .map((r) => ({ leadId: r.row.leadId, email: r.row.email })),
       limiting: forecast.limiting.map((l) => ({ ...l, text: LIMITING_TEXT[l.factor] })),
     },
-    realReadiness: { ready: false, reasons: realReasons },
+    realReadiness: {
+      ready: outbound !== 'off' && ctx.senders.some((m) => m?.canSend && m.status === 'connected'),
+      reasons: realReasons,
+    },
     effects: { emailsSent: 0, jobsCreated: 0, capacityReserved: 0, aiUnitsUsed: 0, countersChanged: 0 },
   };
 }

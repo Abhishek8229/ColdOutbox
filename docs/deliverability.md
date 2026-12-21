@@ -20,7 +20,7 @@ Each result shows what was found, the published values, a next step and when it 
 
 DNS cannot list DKIM keys. ColdOutbox looks up the provider defaults (`google`, `selector1`, `selector2`) and up to ten selectors an owner adds per domain.
 
-**Published is not passing.** A record in DNS does not prove that a real message passed SPF, DKIM or DMARC. Only the authentication results of a test message received by a mailbox you control show that. The page keeps a separate **Message authentication results** panel, which stays "not observed" until manual placement tests arrive in S06.
+**Published is not passing.** A record in DNS does not prove that a real message passed SPF, DKIM or DMARC. Only the authentication results of a test message received by a mailbox you control show that. The page keeps a separate **Message authentication results** panel. From S06, a person records those results from a manual placement test (**Manual placement tests**, see [docs/sending.md](sending.md#manual-placement-tests-204)); nothing else fills it.
 
 Checks run when the page is opened and the last result is more than a day old, and on **Check domains now** (owners and operators). They use the same `DOMAIN_CHECKS` setting as lead domain checks. Reserved test names are never looked up in real DNS.
 

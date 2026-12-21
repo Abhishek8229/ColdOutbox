@@ -20,6 +20,8 @@ import {
 } from '@coldoutbox/core';
 import {
   MailProviderError,
+  MailSendError,
+  type MailSender,
   type GraphDeltaPage,
   type GraphFolder,
   type GraphSession,
@@ -27,6 +29,7 @@ import {
   type MessageFolder,
   type NormalizedMessage,
 } from './types.ts';
+import { buildMime } from './mime.ts';
 
 /**
  * Microsoft 365 mailboxes through Microsoft Graph v1.0. Microsoft is a mail
@@ -45,6 +48,8 @@ import {
  */
 
 export const GRAPH_SCOPES = ['User.Read', 'Mail.Read'] as const;
+/** S06: send permission (delegated), asked for only when an owner chooses to allow sending. */
+export const GRAPH_SEND = 'Mail.Send';
 export const MICROSOFT_LOGIN_ORIGIN = 'https://login.microsoftonline.com';
 export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 
@@ -183,7 +188,7 @@ export function createMicrosoftOAuth(client: MicrosoftClient, endpoints: Microso
     async authorizationUrl(request) {
       try {
         const url = await application(client, endpoints).getAuthCodeUrl({
-          scopes: [...GRAPH_SCOPES],
+          scopes: request.sending ? [...GRAPH_SCOPES, GRAPH_SEND] : [...GRAPH_SCOPES],
           redirectUri: request.redirectUri,
           state: request.state,
           codeChallenge: request.codeChallenge,
@@ -459,6 +464,124 @@ export function openGraphSession(client: MicrosoftClient, endpoints: MicrosoftEn
         if (error instanceof MailProviderError && error.kind === 'not_found') return null;
         throw error;
       }
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// S06: sending through Graph sendMail (MIME), with Mail.Send only
+// ---------------------------------------------------------------------------
+
+const PREFER_IMMUTABLE = 'IdType="ImmutableId"';
+
+/**
+ * One mailbox's sending session, with the delegated Mail.Send permission
+ * only (no write access to the mailbox). Each message is one POST
+ * /me/sendMail with a plain-text MIME body, so it carries its own standard
+ * Message-ID and, for a follow-up or reply, In-Reply-To and References to keep
+ * the conversation. Exactly one recipient, set explicitly, so a follow-up can
+ * never go back to the sender. Graph answers 202 without an ID; the message is
+ * found again in Sent Items by its Message-ID. The call itself is never
+ * retried; a token problem is found in prepare(), before submission.
+ */
+export function openGraphSender(client: MicrosoftClient, endpoints: MicrosoftEndpoints, raw: string): MailSender {
+  const credential = parseCredential(raw);
+  const app = application(client, endpoints);
+  app.getTokenCache().deserialize(credential.cache);
+  let changed = false;
+  let accessToken: string | null = null;
+  const base = endpoints.graphBase;
+
+  const acquire = async (): Promise<string> => {
+    const accounts = await app.getTokenCache().getAllAccounts();
+    const account = accounts.find((a) => a.homeAccountId === credential.homeAccountId);
+    if (!account) throw new MailProviderError('auth_revoked');
+    try {
+      const result = await app.acquireTokenSilent({ account, scopes: [GRAPH_SEND, 'Mail.Read'] });
+      if (!result.accessToken) throw new MailProviderError('auth_revoked');
+      const serialized = app.getTokenCache().serialize();
+      if (serialized !== credential.cache) {
+        credential.cache = serialized;
+        changed = true;
+      }
+      return result.accessToken;
+    } catch (error) {
+      throw classifyMsalError(error, 'silent');
+    }
+  };
+
+  return {
+    updatedCredential() {
+      if (!changed) return null;
+      changed = false;
+      return JSON.stringify(credential);
+    },
+    async prepare() {
+      try {
+        accessToken = await acquire();
+      } catch (error) {
+        const e = error instanceof MailProviderError ? error : new MailProviderError('unexpected');
+        throw new MailSendError(e.kind, 'before_submit', { status: e.status });
+      }
+    },
+    async send(m) {
+      if (!accessToken) throw new MailSendError('auth_revoked', 'before_submit');
+      const mime = Buffer.from(buildMime(m), 'utf8').toString('base64');
+      let res: Response;
+      try {
+        res = await fetch(`${base}/me/sendMail`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'text/plain' },
+          body: mime,
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch {
+        // The request may have reached Microsoft: uncertain, never retried.
+        throw new MailSendError('network', 'submit');
+      }
+      if (res.status !== 202 && !res.ok) {
+        const e = graphError(res);
+        const kind =
+          res.status === 400
+            ? 'invalid_recipient'
+            : res.status === 401 || res.status === 403
+              ? 'permission_missing'
+              : e.kind === 'rate_limited'
+                ? 'rate_limited'
+                : res.status < 500
+                  ? 'refused'
+                  : e.kind;
+        throw new MailSendError(kind, 'submit', { status: res.status, retryAfterSeconds: e.retryAfterSeconds });
+      }
+      return { providerMessageId: null, providerThreadId: null, internetMessageId: m.messageId };
+    },
+    async check(ref) {
+      if (!ref.internetMessageId) return null;
+      const token = accessToken ?? (await acquire());
+      const filter = encodeURIComponent(`internetMessageId eq '${ref.internetMessageId.replace(/'/g, "''")}'`);
+      const res = await graphFetch(
+        `${base}/me/mailFolders/sentitems/messages?$filter=${filter}&$select=id,conversationId,internetMessageId,toRecipients&$top=1`,
+        token,
+        PREFER_IMMUTABLE,
+      );
+      if (!res.ok) throw graphError(res);
+      const page = (await res.json()) as {
+        value?: {
+          id?: string;
+          conversationId?: string;
+          internetMessageId?: string | null;
+          toRecipients?: { emailAddress?: { address?: string } }[];
+        }[];
+      };
+      const found = page.value?.[0];
+      if (!found?.id) return null;
+      return {
+        inSent: true,
+        providerMessageId: found.id,
+        providerThreadId: found.conversationId ?? null,
+        internetMessageId: normalizeMessageId(found.internetMessageId ?? null),
+        to: (found.toRecipients ?? []).map((r) => (r.emailAddress?.address ?? '').toLowerCase()).filter(Boolean),
+      };
     },
   };
 }

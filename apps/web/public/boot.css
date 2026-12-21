@@ -1,0 +1,25 @@
+/*
+ * Shown only when the app's scripts never start, for example a failed or stale
+ * module load. It is hidden as soon as React renders anything into #root, and
+ * stays invisible for a few seconds so a slow load does not flash it. A static
+ * file, because the Content-Security-Policy allows no inline styles.
+ */
+.boot-failure {
+  visibility: hidden;
+  max-inline-size: 40rem;
+  margin: 4rem auto;
+  padding: 0 1.5rem;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  animation: boot-failure-reveal 0s linear 10s forwards;
+}
+
+#root:not(:empty) + .boot-failure {
+  display: none;
+}
+
+@keyframes boot-failure-reveal {
+  to {
+    visibility: visible;
+  }
+}

@@ -31,6 +31,7 @@ import {
 import { createBlocklistHandler } from './jobs/blocklist-refresh.ts';
 import { createSenderDomainHandler } from './jobs/sender-domain-health.ts';
 import { createMailboxSyncHandler, startMailboxScheduler } from './jobs/mailbox-sync.ts';
+import { afterMailboxSync, startDispatcher } from './jobs/dispatch.ts';
 
 export interface RunningWorker {
   instanceId: string;
@@ -74,6 +75,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
   let boss: PgBoss | null = null;
   let timer: NodeJS.Timeout | undefined;
   let scheduler: { stop(): Promise<void> } | null = null;
+  let dispatcher: { stop(): Promise<void> } | null = null;
 
   try {
     // Refuse to process jobs against a schema this release does not expect.
@@ -164,8 +166,18 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     const providers = createMailProviders(settings);
     if (config.APP_ENV === 'production' && settings.mode === 'simulated')
       throw new Error('Simulated mailbox providers cannot be used in production.');
+    if (config.APP_ENV === 'production' && settings.outbound === 'simulated')
+      throw new Error('Simulated sending cannot be used in production.');
     if (providers) {
-      const mailDeps = { db, boss, providers, settings, logger: log };
+      const mailDeps = {
+        db,
+        boss,
+        providers,
+        settings,
+        logger: log,
+        afterSync: (workspaceId: string, mailboxId: string) =>
+          afterMailboxSync({ db, logger: log }, workspaceId, mailboxId),
+      };
       // Mail sync waits on providers, not on the database; two mailboxes at a time per process.
       await boss.work(
         MAILBOX_SYNC_QUEUE,
@@ -173,12 +185,34 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         createMailboxSyncHandler(mailDeps),
       );
       scheduler = startMailboxScheduler(mailDeps, config.MAILBOX_SCHEDULER_SECONDS);
+      // S06: outbound dispatch runs only when the operator turned it on (OUTBOUND_SENDING).
+      if (settings.outbound !== 'off') {
+        dispatcher = startDispatcher(
+          {
+            db,
+            boss,
+            providers,
+            settings,
+            logger: log.child({ component: 'dispatch' }),
+            workerId: instanceId,
+            publicOrigin:
+              config.PUBLIC_ORIGIN?.startsWith('https://') ||
+              (config.APP_ENV !== 'production' &&
+                /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(config.PUBLIC_ORIGIN ?? ''))
+                ? (config.PUBLIC_ORIGIN ?? null)
+                : null,
+            sync: mailDeps,
+          },
+          config.DISPATCH_SECONDS,
+        );
+      }
     }
     log.info(
       {
         queues: [DIAGNOSTIC_QUEUE, LEAD_IMPORT_QUEUE, ...(providers ? [MAILBOX_SYNC_QUEUE] : [])],
         concurrency: config.WORKER_CONCURRENCY,
         mailboxes: settings.mode,
+        outbound: settings.outbound,
       },
       'worker started',
     );
@@ -191,6 +225,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         stopping ??= (async () => {
           log.info({ timeoutMs }, 'worker stopping, waiting for active jobs');
           try {
+            await dispatcher?.stop();
             await scheduler?.stop();
             await started.stop({ graceful: true, timeout: timeoutMs, close: true });
           } finally {
@@ -209,6 +244,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     };
   } catch (err) {
     clearInterval(timer);
+    await dispatcher?.stop();
     await scheduler?.stop();
     await release(log, pool, boss);
     throw err;

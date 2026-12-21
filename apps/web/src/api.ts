@@ -72,6 +72,17 @@ import {
   simulationResult,
   type AudienceUpdateRequest,
   type SaveCampaignRequest,
+  campaignRun,
+  conversationOutbound,
+  intentPage,
+  launchResult,
+  notificationList,
+  placementOverview,
+  queuedIntent,
+  resumePreview,
+  resumeResult,
+  sendingOverview,
+  stopResult,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -418,10 +429,19 @@ export const exportLeads = (workspaceId: string, selection: SelectionInput) =>
 
 // Mailboxes and inbox (S03)
 export const getMailboxes = (workspaceId: string) => request(`/workspaces/${workspaceId}/mailboxes`, mailboxOverview);
-export const startMailboxConnect = (workspaceId: string, provider: MailProviderValue, reconnectMailboxId?: string) =>
+export const startMailboxConnect = (
+  workspaceId: string,
+  provider: MailProviderValue,
+  reconnectMailboxId?: string,
+  sending = false,
+) =>
   request(`/workspaces/${workspaceId}/mailboxes/connect`, connectMailboxResponse, {
     method: 'POST',
-    body: json({ provider, ...(reconnectMailboxId ? { reconnectMailboxId } : {}) }),
+    body: json({
+      provider,
+      ...(reconnectMailboxId ? { reconnectMailboxId } : {}),
+      ...(sending ? { sending: true } : {}),
+    }),
   });
 export const disconnectMailbox = (workspaceId: string, mailboxId: string) =>
   request(`/workspaces/${workspaceId}/mailboxes/${mailboxId}/disconnect`, disconnectResponse, { method: 'POST' });
@@ -671,3 +691,114 @@ export const simulateCampaign = (workspaceId: string, campaignId: string, scope:
   });
 export const getApprovalsOverview = (workspaceId: string) =>
   request(`/workspaces/${workspaceId}/approvals`, approvalsOverview);
+
+// Sending, emergency stop, notifications, replies, handoff and placement tests (S06).
+// The worker sends; these calls only record decisions and requests.
+export const getSendingOverview = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/sending`, sendingOverview);
+export const emergencyStop = (workspaceId: string, note?: string) =>
+  request(`/workspaces/${workspaceId}/sending/stop`, stopResult, {
+    method: 'POST',
+    body: json(note ? { note } : {}),
+  });
+export const getResumePreview = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/sending/resume-preview`, resumePreview);
+export const resumeSending = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/sending/resume`, resumeResult, {
+    method: 'POST',
+    body: json({ confirm: true }),
+  });
+export const setDailyLimit = (workspaceId: string, dailyLimit: number) =>
+  request(`/workspaces/${workspaceId}/sending/limit`, sendingOverview, {
+    method: 'PUT',
+    body: json({ dailyLimit }),
+  });
+export const getCampaignRun = (workspaceId: string, campaignId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/sending`, campaignRun);
+export const launchCampaign = (
+  workspaceId: string,
+  campaignId: string,
+  input: { expectedRevision: number; confirmPeople: number },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/launch`, launchResult, {
+    method: 'POST',
+    body: json(input),
+  });
+export const campaignRunAction = (
+  workspaceId: string,
+  campaignId: string,
+  action: 'pause' | 'resume' | 'cancel',
+  note?: string,
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/sending/${action}`, campaignRun, {
+    method: 'POST',
+    body: json(note ? { note } : {}),
+  });
+export const getCampaignMessages = (workspaceId: string, campaignId: string, status: string, page: number) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/sending/messages?status=${encodeURIComponent(status)}${page > 1 ? `&page=${String(page)}` : ''}`,
+    intentPage,
+  );
+export const resolveMessage = (workspaceId: string, intentId: string, outcome: 'sent' | 'not_sent', note: string) =>
+  request(`/workspaces/${workspaceId}/sending/intents/${intentId}/resolve`, queuedIntent, {
+    method: 'POST',
+    body: json({ outcome, note }),
+  });
+export const getNotifications = (workspaceId: string, all = false) =>
+  request(`/workspaces/${workspaceId}/notifications${all ? '?all=1' : ''}`, notificationList);
+export const dismissNotification = (workspaceId: string, id: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/notifications/${id}/dismiss`, { method: 'POST' });
+export const dismissAllNotifications = (workspaceId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/notifications/dismiss-all`, { method: 'POST' });
+export const getConversationOutbound = (workspaceId: string, conversationId: string) =>
+  request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}/outbound`, conversationOutbound);
+export const sendReply = (workspaceId: string, conversationId: string, operationKey: string, body: string) =>
+  request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}/reply`, queuedIntent, {
+    method: 'POST',
+    body: json({ operationKey, body, confirm: true }),
+  });
+export const markInterested = (workspaceId: string, conversationId: string) =>
+  request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}/interested`, conversationOutbound, {
+    method: 'POST',
+    body: json({ confirm: true }),
+  });
+export const getPlacementTests = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/placement-tests`, placementOverview);
+export const addTestAddress = (workspaceId: string, address: string) =>
+  request(`/workspaces/${workspaceId}/placement-tests/addresses`, placementOverview, {
+    method: 'POST',
+    body: json({ address }),
+  });
+export const removeTestAddress = (workspaceId: string, addressId: string) =>
+  request(`/workspaces/${workspaceId}/placement-tests/addresses/${addressId}`, placementOverview, {
+    method: 'DELETE',
+  });
+export const sendPlacementTest = (
+  workspaceId: string,
+  input: { operationKey: string; mailboxId: string; address: string; subject: string; body: string },
+) =>
+  request(`/workspaces/${workspaceId}/placement-tests`, queuedIntent, {
+    method: 'POST',
+    body: json({ ...input, confirm: true }),
+  });
+export const recordPlacementObservation = (
+  workspaceId: string,
+  testId: string,
+  input: {
+    folder: string;
+    testProvider: string;
+    observedOn: string;
+    spf: string;
+    dkim: string;
+    dmarc: string;
+    note?: string;
+  },
+) =>
+  request(`/workspaces/${workspaceId}/placement-tests/${testId}/observation`, placementOverview, {
+    method: 'POST',
+    body: json(input),
+  });
+
+/** A fresh key for one manual action, so a repeated click never sends twice. */
+export const newOperationKey = (): string =>
+  `op_${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;

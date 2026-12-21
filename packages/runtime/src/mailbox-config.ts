@@ -37,6 +37,15 @@ export const mailboxEnvShape = {
   MAILBOX_MAX_PER_WORKSPACE: positiveInt(25, 200),
   /** Most messages one baseline examines (headers only) before it stops and reports partial coverage. */
   MAILBOX_BASELINE_MAX_MESSAGES: positiveInt(5_000, 50_000),
+  /**
+   * S06 outbound sending, the platform switch above every workspace stop.
+   * off (default): nothing is ever submitted; campaigns can be prepared and
+   * simulated but not launched. simulated: only through the local provider
+   * double, with MAILBOX_PROVIDERS=simulated, never in production. live: real
+   * providers, with MAILBOX_PROVIDERS=live; set only after the provider and
+   * recipient checks in ARCHITECTURE.md are cleared.
+   */
+  OUTBOUND_SENDING: z.enum(['off', 'simulated', 'live']).default('off'),
 };
 
 type MailboxEnv = z.output<z.ZodObject<typeof mailboxEnvShape>>;
@@ -64,6 +73,12 @@ function isLoopbackHttpUrl(value: string): boolean {
 
 export function mailboxConfigProblems(c: MailboxEnv, appEnv: AppEnv): string[] {
   const problems: string[] = [];
+  if (c.OUTBOUND_SENDING === 'simulated' && c.MAILBOX_PROVIDERS !== 'simulated')
+    problems.push('OUTBOUND_SENDING=simulated needs MAILBOX_PROVIDERS=simulated');
+  if (c.OUTBOUND_SENDING === 'simulated' && appEnv === 'production')
+    problems.push('OUTBOUND_SENDING: simulated sending is refused in production');
+  if (c.OUTBOUND_SENDING === 'live' && c.MAILBOX_PROVIDERS !== 'live')
+    problems.push('OUTBOUND_SENDING=live needs MAILBOX_PROVIDERS=live');
   if (c.MAILBOX_PROVIDERS === 'off') return problems;
   problems.push(...keyringProblems(c.MAILBOX_TOKEN_KEYS, c.MAILBOX_TOKEN_KEY_ID));
   if (!TENANT.test(c.MICROSOFT_MAILBOX_TENANT))
@@ -101,6 +116,8 @@ export interface MailboxSettings {
   lookbackDays: number;
   maxPerWorkspace: number;
   baselineMaxMessages: number;
+  /** S06: off unless explicitly set; matches the mailbox mode when on. */
+  outbound: 'off' | 'simulated' | 'live';
 }
 
 /** Settings from validated configuration. Call only after mailboxConfigProblems() returned nothing. */
@@ -110,9 +127,10 @@ export function mailboxSettings(c: MailboxEnv): MailboxSettings {
     lookbackDays: c.MAILBOX_LOOKBACK_DAYS,
     maxPerWorkspace: c.MAILBOX_MAX_PER_WORKSPACE,
     baselineMaxMessages: c.MAILBOX_BASELINE_MAX_MESSAGES,
+    outbound: c.OUTBOUND_SENDING,
   };
   if (c.MAILBOX_PROVIDERS === 'off' || !c.MAILBOX_TOKEN_KEYS || !c.MAILBOX_TOKEN_KEY_ID) {
-    return { mode: 'off', google: null, microsoft: null, simulatorUrl: null, keyring: null, ...base };
+    return { mode: 'off', google: null, microsoft: null, simulatorUrl: null, keyring: null, ...base, outbound: 'off' };
   }
   const keyring = createKeyring(c.MAILBOX_TOKEN_KEYS, c.MAILBOX_TOKEN_KEY_ID);
   if (c.MAILBOX_PROVIDERS === 'simulated') {

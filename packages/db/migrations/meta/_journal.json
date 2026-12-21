@@ -169,6 +169,20 @@
       "when": 1797873132901,
       "tag": "0023_s05_campaigns_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797877735782,
+      "tag": "0024_s06_dispatch",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797877751048,
+      "tag": "0025_s06_dispatch_row_security",
+      "breakpoints": true
     }
   ]
 }

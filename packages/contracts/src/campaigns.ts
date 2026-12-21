@@ -56,6 +56,11 @@ export const campaignSettings = z.object({
     campaignDaily: z.number().int().min(1).max(2000),
     companyDaily: z.number().int().min(1).max(20),
   }),
+  /** S06, optional gradual sending (2.08). Omitted or null means off. */
+  gradual: z
+    .object({ startDaily: z.number().int().min(1).max(200), stepDaily: z.number().int().min(1).max(50) })
+    .nullable()
+    .optional(),
 });
 export type CampaignSettingsView = z.infer<typeof campaignSettings>;
 
@@ -87,6 +92,7 @@ export const campaignSummary = z.object({
   problems: z.number().int(),
   updatedAt: isoDateTime,
   updatedBy: z.string().nullable(),
+  runState: z.enum(['not_launched', 'running', 'paused', 'cancelled', 'completed']),
 });
 export type CampaignSummary = z.infer<typeof campaignSummary>;
 export const campaignList = z.object({
@@ -170,7 +176,12 @@ export const campaignDetail = z.object({
   templates: z.array(stepTemplateView),
   revisions: z.array(revisionView),
   can: z.object({ edit: z.boolean(), approve: z.boolean(), recordPermission: z.boolean() }),
-  sending: z.object({ available: z.literal(false), explanation: z.string() }),
+  /** S06: whether this server can send at all, and the campaign's sending state. */
+  sending: z.object({
+    available: z.boolean(),
+    explanation: z.string(),
+    runState: z.enum(['not_launched', 'running', 'paused', 'cancelled', 'completed']),
+  }),
 });
 export type CampaignDetail = z.infer<typeof campaignDetail>;
 
@@ -284,7 +295,7 @@ export const campaignChecks = z.object({
   }),
   readiness: z.object({
     simulatedReady: z.number().int(),
-    realReady: z.literal(0),
+    realReady: z.number().int(),
     realReasons: z.array(z.string()),
   }),
   senders: z.array(
@@ -577,7 +588,7 @@ export const simulationResult = z.object({
     spacingMinutes: z.number().int().nullable(),
     problems: z.array(z.string()),
   }),
-  realReadiness: z.object({ ready: z.literal(false), reasons: z.array(z.string()) }),
+  realReadiness: z.object({ ready: z.boolean(), reasons: z.array(z.string()) }),
   effects: z.object({
     emailsSent: z.literal(0),
     jobsCreated: z.literal(0),

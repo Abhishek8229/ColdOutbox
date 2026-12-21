@@ -103,11 +103,42 @@ mkdirSync(dir, { recursive: true });
 const csv = resolve(dir, 's03-demo-leads.csv');
 writeFileSync(csv, ['Email,Name,Company', ...leads.map((l) => `${l.email},${l.name},${l.company}`)].join('\n'));
 
+// S06 demonstration: fresh synthetic prospects with no conversation yet (so they can be launched after
+// permission evidence and approval), and a mailbox that serves as an authorized placement test address.
+const prospects = [
+  { email: 'nina.prospect@prospect-one.test', name: 'Nina Prospect', company: 'Prospect One' },
+  { email: 'owen.prospect@prospect-two.test', name: 'Owen Prospect', company: 'Prospect Two' },
+  { email: 'pam.prospect@prospect-three.test', name: 'Pam Prospect', company: 'Prospect Three' },
+  { email: 'quinn.prospect@prospect-three.test', name: 'Quinn Prospect', company: 'Prospect Three' },
+];
+sim.addMailbox('google', 'inbox-check@placement-demo.test', { displayName: 'placement check' });
+const s06csv = resolve(dir, 's06-demo-prospects.csv');
+writeFileSync(
+  s06csv,
+  [
+    'Email,First Name,Name,Company',
+    ...prospects.map((p) => `${p.email},${p.name.split(' ')[0] ?? ''},${p.name},${p.company}`),
+  ].join('\n'),
+);
+
 console.log(`Mail simulator listening on ${sim.url}`);
 console.log(
   `Mailboxes: ${NINE_MAILBOXES.map((m) => m.email).join(', ')}, outreach@nodmarc-demo.test, team@listed-demo.test`,
 );
 console.log(`Synthetic leads to import first: ${csv}`);
+console.log(`S06 synthetic prospects (no conversations yet): ${s06csv}`);
+console.log('S06 placement test address (a simulated mailbox): inbox-check@placement-demo.test');
+console.log(`  See what it received: ${sim.url}/mailbox?email=inbox-check@placement-demo.test`);
+console.log('S06 controls (PowerShell), for example:');
+console.log(
+  `  Invoke-RestMethod -Method Post ${sim.url}/__control/lead-reply -ContentType application/json -Body '{"email":"ana@alpha.test","lead":"nina.prospect@prospect-one.test","text":"Thanks, interested."}'`,
+);
+console.log(
+  `  Invoke-RestMethod -Method Post ${sim.url}/__control/bounce -ContentType application/json -Body '{"email":"ana@alpha.test","recipient":"owen.prospect@prospect-two.test"}'`,
+);
+console.log(
+  `  Invoke-RestMethod -Method Post ${sim.url}/__control/lose-sends -ContentType application/json -Body '{"count":1}'`,
+);
 console.log('Press Ctrl+C to stop.');
 const stop = () => {
   void sim.stop().then(() => process.exit(0));

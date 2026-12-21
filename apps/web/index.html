@@ -10,12 +10,21 @@
     />
     <title>ColdOutbox</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/boot.css" />
   </head>
   <body>
     <noscript>
       <p class="noscript">ColdOutbox needs JavaScript. Health checks are at /api/v1/health/ready.</p>
     </noscript>
     <div id="root"></div>
+    <div class="boot-failure">
+      <h1>ColdOutbox did not finish loading.</h1>
+      <p>Reload the page to try again. Your data is safe on the server.</p>
+      <p>
+        If this keeps happening during development, restart the web development server. Its cached files may be out of
+        date.
+      </p>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

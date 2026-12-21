@@ -20,6 +20,8 @@ export type ProviderErrorKind =
   | 'unavailable'
   | 'network'
   | 'invalid_grant_code'
+  | 'invalid_recipient'
+  | 'refused'
   | 'unexpected';
 
 const MESSAGES: Record<ProviderErrorKind, string> = {
@@ -33,6 +35,8 @@ const MESSAGES: Record<ProviderErrorKind, string> = {
   unavailable: 'The provider did not answer properly.',
   network: 'The provider could not be reached.',
   invalid_grant_code: 'The provider refused the authorization code.',
+  invalid_recipient: 'The provider refused the recipient address.',
+  refused: 'The provider refused the message.',
   unexpected: 'The provider answered in an unexpected way.',
 };
 
@@ -70,6 +74,8 @@ export interface AuthorizationRequest {
   redirectUri: string;
   /** The expected address when reconnecting a mailbox. */
   loginHint?: string;
+  /** S06: also ask for send permission (gmail.send, Mail.Send), in context, when the owner chose to allow sending. */
+  sending?: boolean;
 }
 
 export interface ExchangeRequest {
@@ -187,9 +193,79 @@ export interface GraphSession extends CredentialHolder {
   } | null>;
 }
 
+/**
+ * S06: one outbound message, plain text. Built by the worker from an intent
+ * after every check; header values are single lines.
+ */
+export interface OutboundMessage {
+  from: { address: string; name: string | null };
+  to: string;
+  subject: string;
+  body: string;
+  /** Gmail: the thread to stay in. */
+  threadId: string | null;
+  /** Standard reply headers of the message being answered or followed up. */
+  inReplyTo: string | null;
+  references: string[];
+  /**
+   * The message's own standard Message-ID, random per message (never per
+   * recipient and never reused for tracking). It finds the message again in
+   * the Sent folder, since Graph's sendMail returns no ID.
+   */
+  messageId: string;
+  /** RFC 8058 one-click opt-out. Only where the provider lets ColdOutbox set the header (Gmail). */
+  listUnsubscribe: string | null;
+}
+
+export interface SendResult {
+  providerMessageId: string | null;
+  providerThreadId: string | null;
+  internetMessageId: string | null;
+}
+
+/** What the mailbox shows for a sent message: is it in Sent, in which thread, to whom. */
+export interface SentCheck {
+  inSent: boolean;
+  providerMessageId: string | null;
+  providerThreadId: string | null;
+  internetMessageId: string | null;
+  to: string[];
+}
+
+/**
+ * Where a send failed. Before submission nothing reached the provider's send
+ * operation, so it may be retried; at submission the outcome is classified
+ * and an ambiguous one is never retried.
+ */
+export class MailSendError extends MailProviderError {
+  readonly phase: 'before_submit' | 'submit';
+  constructor(
+    kind: ProviderErrorKind,
+    phase: 'before_submit' | 'submit',
+    options: { retryAfterSeconds?: number | null; status?: number | null } = {},
+  ) {
+    super(kind, options);
+    this.name = 'MailSendError';
+    this.phase = phase;
+  }
+}
+
+export const isMailSendError = (error: unknown): error is MailSendError => error instanceof MailSendError;
+
+export interface MailSender extends CredentialHolder {
+  /** Obtain a usable token. A failure here means nothing was submitted. */
+  prepare(): Promise<void>;
+  /** The single submission. Library retries are off; throws MailSendError. */
+  send(message: OutboundMessage): Promise<SendResult>;
+  /** Read the sent message back from the mailbox, or null when it is not there (yet). */
+  check(ref: { providerMessageId: string | null; internetMessageId: string | null }): Promise<SentCheck | null>;
+}
+
 export interface MailProviders {
   mode: 'live' | 'simulated';
   oauth: Partial<Record<MailProvider, MailboxOAuth>>;
   openGmail(credential: string): GmailSession;
   openGraph(credential: string): GraphSession;
+  /** S06: a sending session for one mailbox. */
+  openSender(provider: MailProvider, credential: string): MailSender;
 }

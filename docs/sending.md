@@ -1,0 +1,104 @@
+# Sending, replies and placement tests (S06)
+
+This guide covers what S06 added: launching a campaign, how the worker sends, the emergency stop, limits, automatic safety pauses, follow-ups, manual replies, the interested handoff, notifications, one-click opt-out and manual placement tests. Requirement IDs are from [PRD.md](../PRD.md): 1.05, 1.07, 1.10, 1.11, 1.12, 1.13, 1.41, 1.42, 1.52, 1.53, 1.56, 2.04 and 2.08.
+
+**Status.** Everything here was checked with synthetic leads and the local mailbox double only. No real email was sent and no live mailbox was used. Both provider adapters count as simulated until an authorized live test is recorded in [PROGRESS.md](../PROGRESS.md).
+
+## Turning sending on
+
+Sending is off unless the operator sets `OUTBOUND_SENDING` for both the API and the worker. It is the platform switch above every workspace stop.
+
+| Value           | What happens                                                                                                            |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `off` (default) | Nothing is ever submitted. Campaigns can be prepared, approved and simulated; Launch explains why it is unavailable.    |
+| `simulated`     | Messages go only to the local mailbox double. Needs `MAILBOX_PROVIDERS=simulated`. Refused in production.               |
+| `live`          | Real providers. Needs `MAILBOX_PROVIDERS=live`. Set it only after the provider and recipient checks in ARCHITECTURE.md. |
+
+A mailbox sends only when an owner chose **Allow sending** for it on the Mailboxes page. That repeats the provider's consent with one more permission, separate from signing in: `gmail.send` for Google Workspace and delegated `Mail.Send` for Microsoft 365. A mailbox connected read-only stays read-only, and the worker refuses a mailbox whose simulated or live state does not match `OUTBOUND_SENDING`.
+
+## Launching a campaign
+
+Open a campaign and choose **Review and launch** in step 6, or **Sending** in the campaign list. The Sending page shows how many people are ready and why the others are not. A person is launched only when they are eligible, every planned message for them is approved, their assigned mailbox can send and no other campaign is writing to them. An imported address is never permission.
+
+**Launch campaign** asks for confirmation with the number of people and messages, the sending mailboxes and the plain stop line added to every message. If the number changed since the page loaded, the launch is refused and nothing happens. Launching writes one send intent per person and step (`send_intents`), claims each address for this campaign (`outreach_claims`) and spreads the first messages through the sending windows. Follow-ups wait for the step before them.
+
+After launch, a person can **Pause**, **Resume** or **Cancel sending**. A changed draft or plan returns the affected messages for approval; once they are approved again, **Apply approvals** puts them back on the schedule. New list members and newly approved people join only through Apply approvals. A sending campaign cannot be archived; cancel its sending first.
+
+## What the worker checks before each message
+
+The worker is the only code that submits mail: campaign steps, manual replies and placement tests all go through the same checks, inside one short transaction that serializes the workspace's reservations and locks the message:
+
+1. The emergency stop, the campaign's state and this server's sending mode.
+2. The mailbox: connected, send permission, no hold on it or its domain, and still the mailbox assigned to the person. A message is never moved to another mailbox.
+3. The do-not-contact list, eligibility (holds, permission, blocks) and the exact approved version (fingerprint).
+4. For a follow-up: the previous step is in the Sent folder in its conversation, the mailbox's history is complete and was refreshed in the last few minutes (the worker syncs it first), and the person has not replied.
+5. The automatic safety rule, the sending window, every limit and the spacing between messages from one mailbox.
+
+Then the worker commits **Submitting** with the reservation and an open attempt, rereads the stop, and makes exactly one provider call with library retries turned off. Gmail uses `users.messages.send`; Microsoft 365 uses `/me/sendMail` with a plain-text message, which needs only `Mail.Send`. Each message carries its own random, standard Message-ID; it is never per recipient and never used for tracking.
+
+| Outcome                                   | State and action                                                                                                      |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Accepted                                  | **Accepted**, then **Sent** once mailbox sync shows it in the Sent folder. The next step is scheduled from that time. |
+| Failed before submission (token, network) | Back on the schedule after a bounded delay, at most three times, then held. Nothing was sent.                         |
+| Explicit refusal (4xx, quota)             | **Refused**. Nothing was sent. A quota or permission refusal puts the mailbox on hold. Later steps are cancelled.     |
+| Lost response, timeout, 5xx, crash        | **Uncertain**. Never retried. Later steps are held, an urgent notification appears, and sync can still confirm it.    |
+
+A message left in Submitting by a crash becomes Uncertain after five minutes. On the Sending page, **Record outcome** lets a person record what the Sent folder shows: sent (later steps stay held without thread evidence) or not sent (cancelled for good, never resent).
+
+## Emergency stop (1.07)
+
+**Emergency stop** sits in the top bar for owners and operators. It commits at once, parks every scheduled message of the workspace and survives restarts, because it is a database row. Messages already handed to a provider are counted and may still arrive. **Review and resume** shows how many messages go back on the schedule, how many stay held and how many are uncertain, and each message is checked again before it goes out.
+
+## Limits and gradual sending (1.05, 1.12, 2.08)
+
+Every limit is counted over the last 24 hours of reservations, so no limit can be exceeded on any day and a backlog after a stop or downtime never leaves at once:
+
+- the workspace limit (an owner sets it on the Sending overview, at most 2,000) and the platform ceilings of 200 per mailbox and 600 per sending domain across all campaigns, replies and tests;
+- the campaign's own limits per mailbox, per sending domain and per campaign;
+- per company across all mailboxes and campaigns; people at public mail services are never grouped;
+- one message per person per day.
+
+A message that would exceed a limit waits for the next allowed time. Gradual sending is off by default; when switched on in the schedule step, the campaign's daily allowance starts small and grows each day, never above any limit, and stops growing at the first warning (a delivery failure or a sending hold) until a person resumes. No artificial messages are ever sent.
+
+## Automatic safety pause (1.10)
+
+After two distinct permanent address failures among the latest 20 people whose first message was accepted (including a smaller first sample), the campaign pauses with the evidence (counts and rule version, no addresses) and an urgent notification. The first failure warns and freezes gradual sending. Resuming after a safety pause requires a note saying what was checked. These thresholds are product safeguards, not provider allowances.
+
+## Duplicate prevention and replies (1.11, 1.13)
+
+One active outreach claim per address in a workspace means two campaigns can never both write to the same person. The claim is released when the person's sequence ends. After every mailbox sync, a human reply from the person (or in the conversation) cancels every remaining step for them; automatic replies never count, and absences, delayed deliveries and possible stop requests hold the steps instead.
+
+## Follow-ups (1.41, 1.42)
+
+Each campaign keeps its choice of zero, one or two follow-ups. Follow-up 1 is scheduled only after the initial message is confirmed in the Sent folder, Follow-up 2 only after Follow-up 1, each after its own delay in calendar days in the campaign's time zone. A follow-up goes from the same mailbox, in the same thread (the Gmail thread ID, In-Reply-To and References), under "Re:" and to exactly the original recipient. Without evidence of the original conversation it is held. A reply, bounce, opt-out, cancellation or uncertain step cancels or holds the rest.
+
+## Manual replies and the interested handoff (1.52, 1.53)
+
+Under a conversation in the inbox, **Review reply** shows the exact sender, recipient, subject and text; **Send reply** hands it to the worker, which applies the same checks. A request key makes a repeated click harmless. A manual reply cancels remaining automatic steps for the conversation's leads.
+
+**Mark interested and hand off** records that a person is interested, cancels remaining automatic steps and explains how to forward exactly this conversation by hand: it links to the conversation in Gmail or Outlook for real mailboxes. ColdOutbox never forwards, exports the mailbox, creates a forwarding rule or asks for the personal address; only the fact of the handoff (conversation, message count, who and when) is stored.
+
+## Notifications (1.56)
+
+**Notifications** lists new replies, mailboxes that need reconnecting, uncertain and refused sends, safety warnings and pauses, with a link to where to act. Wording is fixed and never includes addresses or message text. Reply notifications are shown only to people who may read that mailbox.
+
+## Opt-out
+
+Every campaign message ends with a plain line: reply "stop". Such a reply is recognised by the S04 rules. When `PUBLIC_ORIGIN` is set, messages also carry a one-click opt-out header (RFC 8058) with an opaque token used for nothing else. Opening the link shows a confirmation page; only a POST, from that page or from the mail client's button, adds the address to the do-not-contact list and cancels its open steps. No login, scripts or redirects, and the token is scrubbed from logs.
+
+## Manual placement tests (2.04)
+
+**Deliverability → Manual placement tests**: an owner authorizes test addresses (never a lead's address or personal Gmail). A person sends one plain message from a mailbox with send permission, opens the test mailbox themselves and records the folder, the test mailbox's provider, the date, and the SPF, DKIM and DMARC results shown in the message headers. Tests count against the same limits and the emergency stop. A provider acceptance is never recorded as "Inbox".
+
+## Trying it locally
+
+With the mailbox simulator ([docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)) set up, add `OUTBOUND_SENDING=simulated` for the API and the worker (for example in the PowerShell session that runs `pnpm dev`: `$env:OUTBOUND_SENDING='simulated'`).
+
+1. Start `pnpm mail:simulator`, then `pnpm dev`. Import `test-results/s06-demo-prospects.csv`, which the simulator writes.
+2. On **Mailboxes**, connect a simulator mailbox and choose **Allow sending**; tick the send permission on the simulated consent screen.
+3. Build a campaign with those prospects, choose a sending window that is open now, record permission evidence, approve every draft, then open **Sending** and launch. Within a few seconds the first message is accepted; after the next sync it is **Sent**. Follow-ups come after their delay in days, so they can be seen the next day (or by shortening the delay to one day and waiting).
+4. Make a prospect reply: `Invoke-RestMethod -Method Post http://127.0.0.1:4399/__control/lead-reply -ContentType application/json -Body '{"email":"<mailbox>","lead":"nina.prospect@prospect-one.test","text":"Interested."}'`. After the next sync the follow-up is cancelled and a notification appears.
+5. Make the next send lose its response with `/__control/lose-sends`, or report a bounce with `/__control/bounce`, and watch the message become Uncertain or the safety rule warn and pause.
+6. Use **Emergency stop**, then **Review and resume**.
+7. Reply by hand and mark a conversation interested in the **Inbox**.
+8. Authorize `inbox-check@placement-demo.test` under **Manual placement tests**, send a test and look at `http://127.0.0.1:4399/mailbox?email=inbox-check@placement-demo.test` to record what arrived.

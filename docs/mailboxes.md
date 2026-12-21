@@ -7,10 +7,10 @@ This guide is for operators and self-hosters. It explains what ColdOutbox does w
 ## What ColdOutbox does with a mailbox
 
 - **Separate from sign-in.** Signing in uses Google identity only and grants no mail access. A mailbox is connected afterwards, by an owner, on the provider's own consent screen. A Microsoft account is a mail provider only and never signs anyone in to ColdOutbox.
-- **Read only, least permission.** Google: `https://www.googleapis.com/auth/gmail.readonly`. Microsoft Graph (delegated): `User.Read`, `Mail.Read` and `offline_access` (added by MSAL). No send, modify or delete permission is requested in S03. Sending (S06) will ask for its own permission when that feature exists.
+- **Read only, least permission.** Google: `https://www.googleapis.com/auth/gmail.readonly`. Microsoft Graph (delegated): `User.Read`, `Mail.Read` and `offline_access` (added by MSAL). No modify or delete permission is ever requested. Sending (S06) is asked for separately: an owner chooses **Allow sending** on a connected mailbox, and the provider's consent adds https://www.googleapis.com/auth/gmail.send (Google) or delegated Mail.Send (Microsoft). A mailbox without it stays read-only. See [docs/sending.md](sending.md).
 - **Only work conversations are kept.** Sync reads message headers in the look-back window (`MAILBOX_LOOKBACK_DAYS`, default 90 days) and keeps a message only when it belongs to a conversation with a lead of the workspace: the same provider thread as a kept conversation, a lead's exact address in From, To or Cc, or reply headers (In-Reply-To, References) naming a kept message. A matching subject alone never links a message. When the only link is a subject from a lead's domain, the sender, subject and date are held for a person to review, without the body. Everything else stays in the mailbox and is never stored.
 - **Bodies are plain text, sealed.** For kept messages ColdOutbox stores the plain-text body (HTML converted to text, at most 60,000 characters) encrypted with AES-256-GCM. The inbox shows it as text: no HTML, scripts, styles, frames, images or other remote resources are ever rendered or loaded, and links are not made clickable.
-- **Nothing changes in the mailbox.** ColdOutbox does not send, label, move, delete or mark anything as read. Unread state is the provider's.
+- **Nothing changes in the mailbox.** ColdOutbox does not label, move, delete or mark anything as read. Unread state is the provider's. With send permission it sends only messages a person approved or wrote and confirmed, through the worker.
 - **Per-mailbox message access.** Owners and operators may read the inbox, but only for mailboxes they were given access to. The person who connected a mailbox has access and decides who else gets it (owners and operators only); anyone can give up their own access, and owners can remove anyone's. Reviewers and viewers never see mailbox content.
 - **One workspace per mailbox.** A provider account can be connected to one workspace at a time; disconnecting it frees it for another workspace. Its aliases (Gmail send-as addresses, Microsoft proxy addresses) are listed with it and never count as more mailboxes. Personal Gmail (`gmail.com`, `googlemail.com`) and personal Microsoft accounts are refused.
 - **Disconnecting.** Disconnect stops all work at once and deletes the stored authorization; for Google ColdOutbox also revokes it. Microsoft offers no per-app revocation, so the screen asks the person to remove ColdOutbox at <https://myapps.microsoft.com>. Kept conversations stay until the mailbox is removed; Remove deletes the mailbox's conversations too.
@@ -94,7 +94,7 @@ Not done in this repository. Each operator uses their own Google Cloud project; 
 1. **Use a separate Google Cloud project for mailboxes** (provider-feasibility decision 3), so a Gmail review or user cap can never disable Google sign-in.
 2. In that project, enable the **Gmail API**.
 3. Configure the **OAuth consent screen** (Google Auth Platform, Branding and Audience): app name, support email, the homepage and privacy policy on your verified domain, authorized domains. For a pilot inside one Google Workspace organization, choose **Internal** if the project belongs to that organization; otherwise **External** in Testing (100 test users, authorizations expire after 7 days).
-4. Under **Data access**, add only `https://www.googleapis.com/auth/gmail.readonly`.
+4. Under **Data access**, add `https://www.googleapis.com/auth/gmail.readonly`, and `https://www.googleapis.com/auth/gmail.send` only if mailboxes will send (S06).
 5. Create an **OAuth client** of type **Web application**. Add the authorized redirect URI `https://<your origin>/api/v1/mailbox-oauth/google/callback` (and `http://localhost:5310/api/v1/mailbox-oauth/google/callback` in a separate development client). Copy the client ID and secret into `GOOGLE_MAILBOX_CLIENT_ID` and `GOOGLE_MAILBOX_CLIENT_SECRET`.
 6. Workspace administrators can block or restrict apps (Admin console, Security, API controls). For a pilot, the administrator can mark the ColdOutbox client ID as **Trusted**. A blocked app shows "An administrator ... blocks ColdOutbox".
 7. Set `MAILBOX_PROVIDERS=live`, restart the API and the worker, open **Mailboxes** and connect one mailbox you own. Record the result in PROGRESS.md as a live check.
@@ -106,7 +106,7 @@ Not done in this repository. Each operator uses their own Google Cloud project; 
 1. In the **Microsoft Entra admin center**, App registrations, **New registration**. Supported account types: **Accounts in any organizational directory** (multitenant, work or school). Personal Microsoft accounts are not supported in S03.
 2. Redirect URI: platform **Web**, `https://<your origin>/api/v1/mailbox-oauth/microsoft/callback`. Use a separate registration for development with `http://localhost:5310/...` (Microsoft suggests `127.0.0.1` for local addresses).
 3. **Certificates & secrets**: create a client secret (note its expiry and calendar the renewal). Copy the Application (client) ID and the secret into `MICROSOFT_MAILBOX_CLIENT_ID` and `MICROSOFT_MAILBOX_CLIENT_SECRET`.
-4. **API permissions**: Microsoft Graph, delegated: `User.Read`, `Mail.Read`, `offline_access`. Nothing else.
+4. **API permissions**: Microsoft Graph, delegated: `User.Read`, `Mail.Read`, `offline_access`, and `Mail.Send` only if mailboxes will send (S06). Nothing else.
 5. If a tenant does not let users consent to apps, an administrator grants consent for the tenant or approves the request through the admin consent workflow.
 6. For a single organization, set `MICROSOFT_MAILBOX_TENANT` to its tenant ID; otherwise keep `organizations`.
 7. Set `MAILBOX_PROVIDERS=live`, restart, connect one mailbox you own and record the live check.
@@ -115,7 +115,7 @@ Not done in this repository. Each operator uses their own Google Cloud project; 
 
 ## What has not been verified
 
-- Live consent, token refresh, revocation and sync with real Google and Microsoft accounts.
+- Live consent, token refresh, revocation, sync and sending (`gmail.send`, `Mail.Send`) with real Google and Microsoft accounts, and how each provider treats the Message-ID, In-Reply-To and List-Unsubscribe headers ColdOutbox sets.
 - Whether Google accepts PKCE for this web client (ColdOutbox sends it; Google's web server guide documents state but not PKCE). Auth.js and other libraries use PKCE with Google web clients.
 - Real Graph throttling and `Retry-After` behaviour, real Gmail history retention, and tenant policies such as conditional access.
 - Exchange `proxyAddresses` visibility with `User.Read` in every tenant (aliases may be missing).

@@ -1,0 +1,101 @@
+/* S06: emergency stop, notifications, sending pages and conversation actions. */
+
+.stop-button {
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+
+.stop-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  align-items: center;
+  justify-content: space-between;
+  margin-block-end: var(--space-lg);
+}
+
+.stop-banner p {
+  margin: 0;
+  flex: 1 1 24rem;
+}
+
+.count-pill {
+  /* Anchors the absolutely positioned visually-hidden label inside the tab
+     strip's scroll container so it cannot widen the page on phones. */
+  position: relative;
+  display: inline-block;
+  min-inline-size: 1.4em;
+  margin-inline-start: var(--space-2xs);
+  padding: 0 var(--space-2xs);
+  border-radius: var(--radius-pill);
+  background: var(--color-paper-3);
+  color: var(--color-ink);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  text-align: center;
+}
+
+.count-pill--urgent {
+  background: var(--color-accent-2);
+  color: var(--color-accent-ink);
+}
+
+.notification-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-sm);
+}
+
+.notification {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-sm);
+  justify-content: space-between;
+  align-items: flex-start;
+  padding: var(--space-sm) var(--space-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+}
+
+.notification[data-severity='urgent'] {
+  border-color: var(--color-error);
+}
+
+.notification p {
+  margin: 0 0 var(--space-2xs);
+}
+
+.notification__title {
+  font-weight: 600;
+}
+
+.tiles--compact {
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
+}
+
+.thread__actions {
+  margin-block-start: var(--space-lg);
+  padding-block-start: var(--space-lg);
+  border-block-start: var(--rule-hair) solid var(--color-rule);
+}
+
+.mail-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 16rem;
+  overflow: auto;
+  padding: var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background: var(--color-paper-2);
+  font-family: var(--font-body);
+  font-size: var(--text-sm);
+}
+
+@media (max-width: 720px) {
+  .stop-button {
+    order: 3;
+  }
+}

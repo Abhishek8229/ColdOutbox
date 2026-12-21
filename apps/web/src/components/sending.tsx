@@ -1,0 +1,188 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useId, useState } from 'react';
+import { NavLink } from 'react-router';
+import type { WorkspaceDetail } from '@coldoutbox/contracts';
+import { emergencyStop, getNotifications, getResumePreview, getSendingOverview, resumeSending } from '../api.ts';
+import { workspaceKey } from './AppShell.tsx';
+import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { errorText, formatDateTime } from './common.tsx';
+import { n, plural } from './leads.tsx';
+
+/**
+ * S06 shell pieces: the emergency stop, visible wherever sending is possible
+ * (1.07), the banner while it is on, and the notifications tab with its count
+ * (1.56). The server decides; these only show its answer.
+ */
+
+export const sendingKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'sending'] as const;
+export const notificationsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'notifications'] as const;
+
+export function useSendingOverview(workspaceId: string) {
+  return useQuery({
+    queryKey: sendingKey(workspaceId),
+    queryFn: () => getSendingOverview(workspaceId),
+    refetchInterval: 20_000,
+  });
+}
+
+export function EmergencyStop({ workspace }: { workspace: WorkspaceDetail }) {
+  const client = useQueryClient();
+  const overview = useSendingOverview(workspace.id);
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState('');
+  const noteId = useId();
+  const stop = useMutation({
+    mutationFn: () => emergencyStop(workspace.id, note.trim() || undefined),
+    onSuccess: async () => {
+      setOpen(false);
+      setNote('');
+      await client.invalidateQueries({ queryKey: workspaceKey(workspace.id) });
+    },
+  });
+  if (!workspace.permissions.includes('sending.stop')) return null;
+  const data = overview.data;
+  if (!data || data.stop.stopped) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="btn btn--danger btn--small stop-button"
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        Emergency stop
+      </button>
+      <ConfirmDialog
+        open={open}
+        title="Stop all sending in this workspace?"
+        confirmLabel="Stop sending now"
+        busy={stop.isPending}
+        error={stop.isError ? errorText(stop.error) : null}
+        onConfirm={() => {
+          stop.mutate();
+        }}
+        onClose={() => {
+          setOpen(false);
+        }}
+      >
+        <p>
+          No new message leaves this workspace from the moment you confirm: scheduled campaign messages, follow-ups,
+          manual replies and placement tests. The stop stays on after restarts until someone resumes.
+        </p>
+        <p className="faint">
+          {data.counts.submitting > 0
+            ? `${plural(data.counts.submitting, 'message is', 'messages are')} being handed to a provider right now and may still arrive.`
+            : 'Nothing is being handed to a provider right now.'}{' '}
+          A message already accepted by a provider cannot be recalled.
+        </p>
+        <div className="field">
+          <label htmlFor={noteId}>Reason (optional)</label>
+          <input
+            id={noteId}
+            className="input"
+            maxLength={300}
+            value={note}
+            onChange={(e) => {
+              setNote(e.target.value);
+            }}
+          />
+        </div>
+      </ConfirmDialog>
+    </>
+  );
+}
+
+export function StoppedBanner({ workspace }: { workspace: WorkspaceDetail }) {
+  const client = useQueryClient();
+  const overview = useSendingOverview(workspace.id);
+  const [open, setOpen] = useState(false);
+  const canResume = workspace.permissions.includes('sending.resume');
+  const preview = useQuery({
+    queryKey: [...sendingKey(workspace.id), 'resume-preview'],
+    queryFn: () => getResumePreview(workspace.id),
+    enabled: open && canResume,
+  });
+  const resume = useMutation({
+    mutationFn: () => resumeSending(workspace.id),
+    onSuccess: async () => {
+      setOpen(false);
+      await client.invalidateQueries({ queryKey: workspaceKey(workspace.id) });
+    },
+  });
+  const data = overview.data;
+  if (!data?.stop.stopped) return null;
+  return (
+    <div className="notice notice--error stop-banner" role="status">
+      <p>
+        <strong>Emergency stop is on.</strong> Nothing new leaves this workspace
+        {data.stop.stoppedAt ? ` since ${formatDateTime(data.stop.stoppedAt)}` : ''}
+        {data.stop.stoppedBy ? ` (${data.stop.stoppedBy})` : ''}.{data.stop.note ? ` Reason: ${data.stop.note}` : ''}{' '}
+        {data.stop.inFlight > 0
+          ? `${plural(data.stop.inFlight, 'message was', 'messages were')} already being handed over and may still arrive.`
+          : ''}
+      </p>
+      {canResume ? (
+        <button
+          type="button"
+          className="btn btn--secondary btn--small"
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          Review and resume
+        </button>
+      ) : null}
+      <ConfirmDialog
+        open={open}
+        title="Resume sending?"
+        confirmLabel="Resume sending"
+        tone="primary"
+        busy={resume.isPending}
+        confirmDisabled={!preview.data}
+        error={resume.isError ? errorText(resume.error) : preview.isError ? errorText(preview.error) : null}
+        onConfirm={() => {
+          resume.mutate();
+        }}
+        onClose={() => {
+          setOpen(false);
+        }}
+      >
+        {preview.data ? (
+          <>
+            <ul className="plain-list">
+              <li>{plural(preview.data.scheduled, 'scheduled message')} go back on the schedule.</li>
+              <li>{plural(preview.data.held, 'message')} on hold stay held until their reason is resolved.</li>
+              <li>{plural(preview.data.unknown, 'uncertain message')} stay held and are never resent.</li>
+              <li>{plural(preview.data.runningCampaigns, 'campaign')} are set to send.</li>
+            </ul>
+            <p className="faint">{preview.data.explanation}</p>
+          </>
+        ) : (
+          <p>Checking what resuming would affect…</p>
+        )}
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+export function NotificationsTab({ workspace }: { workspace: WorkspaceDetail }) {
+  const list = useQuery({
+    queryKey: notificationsKey(workspace.id),
+    queryFn: () => getNotifications(workspace.id),
+    refetchInterval: 30_000,
+  });
+  const open = list.data?.open ?? 0;
+  const urgent = list.data?.urgent ?? 0;
+  return (
+    <NavLink to={`/w/${workspace.id}/notifications`} className="tab">
+      Notifications
+      {open > 0 ? (
+        <span className={urgent > 0 ? 'count-pill count-pill--urgent' : 'count-pill'}>
+          {n(open)}
+          <span className="visually-hidden">{urgent > 0 ? `, ${n(urgent)} urgent` : ' new'}</span>
+        </span>
+      ) : null}
+    </NavLink>
+  );
+}

@@ -1572,6 +1572,7 @@ export const workspaceIntegrations = appSchema.table(
 // ---------------------------------------------------------------------------
 
 export const CAMPAIGN_STATUS_VALUES = ['draft', 'archived'] as const;
+export const RUN_STATE_VALUES = ['not_launched', 'running', 'paused', 'cancelled', 'completed'] as const;
 export const APPROVAL_MODE_VALUES = ['individual', 'batch', 'campaign'] as const;
 export const SEQUENCE_STEP_VALUES = ['initial', 'follow_up_1', 'follow_up_2'] as const;
 
@@ -1600,11 +1601,29 @@ export const campaigns = appSchema.table(
     updatedBy: uuid('updated_by'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
+    /** S06: whether sending runs. Separate from status, so a running campaign stays an editable draft. */
+    runState: text('run_state').$type<(typeof RUN_STATE_VALUES)[number]>().notNull().default('not_launched'),
+    launchedAt: timestamp('launched_at', { withTimezone: true }),
+    launchedBy: uuid('launched_by'),
+    pausedAt: timestamp('paused_at', { withTimezone: true }),
+    pausedBy: uuid('paused_by'),
+    /** manual, or safety (an automatic safety pause that needs review). */
+    pauseReason: text('pause_reason'),
+    /** Counts and rule version behind an automatic safety pause. Never addresses. */
+    safetyEvidence: jsonb('safety_evidence').$type<Record<string, unknown>>(),
+    /** Gradual sending stops growing from this moment (the first warning) until a person resumes. */
+    gradualFrozenAt: timestamp('gradual_frozen_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
   },
   (table) => [
     unique('campaigns_workspace_id_unique').on(table.workspaceId, table.id),
     foreignKey({ name: 'campaigns_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
     index('campaigns_workspace_updated_idx').on(table.workspaceId, table.updatedAt.desc()),
+    check('campaigns_run_state_check', inList('run_state', RUN_STATE_VALUES)),
+    check(
+      'campaigns_pause_check',
+      sql`(${table.runState} = 'paused') = (${table.pausedAt} is not null) and (${table.pauseReason} is null or ${table.pauseReason} in ('manual', 'safety'))`,
+    ),
     check('campaigns_name_check', sql`char_length(${table.name}) between 1 and 120`),
     check('campaigns_status_check', inList('status', CAMPAIGN_STATUS_VALUES)),
     check('campaigns_mode_check', inList('approval_mode', APPROVAL_MODE_VALUES)),
@@ -1848,5 +1867,431 @@ export const contactPermissions = appSchema.table(
       'contact_permissions_withdrawn_check',
       sql`(${table.withdrawnAt} is null) = (${table.withdrawnBy} is null) and (${table.withdrawnAt} is null) = (${table.withdrawnNote} is null)`,
     ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S06: dispatch, emergency stop, limits, outreach claims, notifications,
+// manual replies, interested handoffs, placement tests and opt-out tokens.
+// Row security in 0025_s06_dispatch_row_security.sql. The worker is the only
+// code that submits mail; the API writes intents and the worker sends them
+// after repeating every check.
+// ---------------------------------------------------------------------------
+
+/**
+ * One row per workspace: the emergency stop (1.07) and the workspace's daily
+ * limit. The stop is a committed fact, so it survives restarts; `stop_version`
+ * moves forward with every stop and resume so a dispatch decision made before
+ * a stop can tell.
+ */
+export const workspaceSending = appSchema.table(
+  'workspace_sending',
+  {
+    workspaceId: uuid('workspace_id').primaryKey(),
+    stoppedAt: timestamp('stopped_at', { withTimezone: true }),
+    stoppedBy: uuid('stopped_by'),
+    stopNote: text('stop_note'),
+    stopVersion: bigint('stop_version', { mode: 'number' }).notNull().default(0),
+    resumedAt: timestamp('resumed_at', { withTimezone: true }),
+    resumedBy: uuid('resumed_by'),
+    dailyLimit: integer('daily_limit').notNull().default(2000),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'workspace_sending_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check('workspace_sending_limit_check', sql`${table.dailyLimit} between 1 and 2000`),
+    check('workspace_sending_note_check', sql`${table.stopNote} is null or char_length(${table.stopNote}) <= 300`),
+    check('workspace_sending_version_check', sql`${table.stopVersion} >= 0`),
+  ],
+);
+
+export const SEND_KIND_VALUES = ['campaign', 'reply', 'placement_test'] as const;
+export const INTENT_STATUS_VALUES = [
+  'waiting',
+  'scheduled',
+  'held',
+  'submitting',
+  'accepted',
+  'sent',
+  'unknown',
+  'failed',
+  'cancelled',
+] as const;
+
+/**
+ * Every outbound message, campaign step, manual reply or placement test, as
+ * one logical intent (ARCHITECTURE.md, "Sending safely"). A campaign step is
+ * unique per campaign, lead and step; a manual action is unique by its
+ * operation key. A retry is another attempt of the same intent, never a new
+ * intent. `reserved_at` is set when capacity is reserved and counts against
+ * every limit for 24 hours; it is cleared only when nothing was submitted.
+ * The mailbox has no foreign key on purpose: the history outlives a removed
+ * mailbox.
+ */
+export const sendIntents = appSchema.table(
+  'send_intents',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    kind: text('kind').$type<(typeof SEND_KIND_VALUES)[number]>().notNull(),
+    campaignId: uuid('campaign_id'),
+    leadId: uuid('lead_id'),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>(),
+    operationKey: text('operation_key'),
+    requestedBy: uuid('requested_by'),
+    mailboxId: uuid('mailbox_id').notNull(),
+    senderEmail: text('sender_email').notNull(),
+    senderDomain: text('sender_domain').notNull(),
+    recipientEmail: text('recipient_email').notNull(),
+    emailHash: text('email_hash').notNull(),
+    companyKey: text('company_key'),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    /** The approved draft's fingerprint (campaign steps only). */
+    fingerprint: text('fingerprint'),
+    /** Reply target or a follow-up's original conversation. */
+    conversationId: uuid('conversation_id'),
+    providerThreadId: text('provider_thread_id'),
+    inReplyTo: text('in_reply_to'),
+    referenceIds: text('reference_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** For a reply: the provider message being answered (Graph createReply). */
+    replyToProviderMessageId: text('reply_to_provider_message_id'),
+    status: text('status').$type<(typeof INTENT_STATUS_VALUES)[number]>().notNull(),
+    reason: text('reason'),
+    dueAt: timestamp('due_at', { withTimezone: true }),
+    reservedAt: timestamp('reserved_at', { withTimezone: true }),
+    attempts: integer('attempts').notNull().default(0),
+    preSubmitFailures: integer('pre_submit_failures').notNull().default(0),
+    submittedAt: timestamp('submitted_at', { withTimezone: true }),
+    acceptedAt: timestamp('accepted_at', { withTimezone: true }),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    providerMessageId: text('provider_message_id'),
+    internetMessageId: text('internet_message_id'),
+    /** Simulated mailbox at the time the intent was made; the worker refuses a mismatch with its mode. */
+    simulated: boolean('simulated').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('send_intents_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({ name: 'send_intents_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    foreignKey({
+      name: 'send_intents_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    uniqueIndex('send_intents_step_unique')
+      .on(table.campaignId, table.leadId, table.step)
+      .where(sql`kind = 'campaign'`),
+    uniqueIndex('send_intents_operation_unique')
+      .on(table.workspaceId, table.operationKey)
+      .where(sql`operation_key is not null`),
+    index('send_intents_reserved_idx')
+      .on(table.workspaceId, table.reservedAt)
+      .where(sql`reserved_at is not null`),
+    index('send_intents_campaign_idx').on(table.campaignId, table.status),
+    index('send_intents_lead_idx').on(table.workspaceId, table.emailHash),
+    index('send_intents_provider_idx').on(table.mailboxId, table.providerMessageId),
+    index('send_intents_open_idx')
+      .on(table.workspaceId, table.status)
+      .where(sql`status in ('submitting', 'accepted', 'unknown')`),
+    check('send_intents_kind_check', inList('kind', SEND_KIND_VALUES)),
+    check('send_intents_status_check', inList('status', INTENT_STATUS_VALUES)),
+    check(
+      'send_intents_shape_check',
+      sql`(${table.kind} = 'campaign') = (${table.campaignId} is not null and ${table.leadId} is not null and ${table.step} is not null and ${table.fingerprint} is not null)
+      and (${table.kind} = 'campaign' or ${table.operationKey} is not null)`,
+    ),
+    check('send_intents_step_check', sql`${table.step} is null or ${inList('step', SEQUENCE_STEP_VALUES)}`),
+    check('send_intents_hash_check', sha256Hex('email_hash')),
+    check(
+      'send_intents_text_check',
+      sql`char_length(${table.subject}) <= 300 and char_length(${table.body}) <= 12000
+      and char_length(${table.recipientEmail}) between 3 and 254 and char_length(${table.senderEmail}) between 3 and 254
+      and coalesce(char_length(${table.reason}), 0) <= 60 and coalesce(char_length(${table.operationKey}), 0) <= 128`,
+    ),
+    check('send_intents_counts_check', sql`${table.attempts} >= 0 and ${table.preSubmitFailures} >= 0`),
+  ],
+);
+
+/**
+ * Each hand-over attempt of an intent. At most one attempt is open (no
+ * outcome) per intent, enforced by a unique index, so two workers can never
+ * both be submitting the same message. Append-only apart from recording the
+ * outcome once.
+ */
+export const sendAttempts = appSchema.table(
+  'send_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    intentId: uuid('intent_id').notNull(),
+    attemptNo: integer('attempt_no').notNull(),
+    startedAt: timestamp('started_at', { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+    /** accepted, refused, not_submitted or unknown. Null while the attempt is in flight. */
+    outcome: text('outcome'),
+    errorKind: text('error_kind'),
+    stopVersion: bigint('stop_version', { mode: 'number' }).notNull(),
+    workerId: uuid('worker_id'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'send_attempts_intent_fk',
+      columns: [table.workspaceId, table.intentId],
+      foreignColumns: [sendIntents.workspaceId, sendIntents.id],
+    }),
+    unique('send_attempts_number_unique').on(table.intentId, table.attemptNo),
+    uniqueIndex('send_attempts_open_unique')
+      .on(table.intentId)
+      .where(sql`outcome is null`),
+    check(
+      'send_attempts_outcome_check',
+      sql`(${table.outcome} is null) = (${table.finishedAt} is null) and (${table.outcome} is null or ${table.outcome} in ('accepted', 'refused', 'not_submitted', 'unknown'))`,
+    ),
+    check('send_attempts_error_check', sql`coalesce(char_length(${table.errorKind}), 0) <= 40`),
+  ],
+);
+
+/**
+ * When each scheduled intent is next due. IDs and times only, so the worker's
+ * scheduler can read it across workspaces (scheduler context) and then work
+ * on each intent inside its own workspace's context. A row exists only while
+ * the intent is scheduled and armed; a stop or pause parks it (row removed).
+ */
+export const sendSchedule = appSchema.table(
+  'send_schedule',
+  {
+    intentId: uuid('intent_id').primaryKey(),
+    workspaceId: uuid('workspace_id').notNull(),
+    dueAt: timestamp('due_at', { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'send_schedule_intent_fk',
+      columns: [table.workspaceId, table.intentId],
+      foreignColumns: [sendIntents.workspaceId, sendIntents.id],
+    }).onDelete('cascade'),
+    index('send_schedule_due_idx').on(table.dueAt),
+  ],
+);
+
+/**
+ * One active outreach claim per workspace and address across campaigns
+ * (1.11): two campaigns can never both write to the same person. Released when
+ * the person's sequence ends; never deleted.
+ */
+export const outreachClaims = appSchema.table(
+  'outreach_claims',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    emailHash: text('email_hash').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }).notNull().defaultNow(),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    releaseReason: text('release_reason'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'outreach_claims_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    uniqueIndex('outreach_claims_active_unique')
+      .on(table.workspaceId, table.emailHash)
+      .where(sql`released_at is null`),
+    index('outreach_claims_campaign_idx').on(table.campaignId, table.leadId),
+    check('outreach_claims_hash_check', sha256Hex('email_hash')),
+    check(
+      'outreach_claims_release_check',
+      sql`(${table.releasedAt} is null) = (${table.releaseReason} is null) and coalesce(char_length(${table.releaseReason}), 0) <= 60`,
+    ),
+  ],
+);
+
+export const NOTIFICATION_KINDS = [
+  'reply',
+  'mailbox_disconnected',
+  'send_uncertain',
+  'send_refused',
+  'safety_pause',
+  'safety_warning',
+  'sending_stopped',
+] as const;
+
+/**
+ * In-app notifications (1.56). Counts and fixed wording only: no addresses,
+ * message text or credentials. Unique per workspace by a dedupe key, so the
+ * same event never notifies twice. A reply notification names its mailbox, so
+ * only people who may read that mailbox see it.
+ */
+export const notifications = appSchema.table(
+  'notifications',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    kind: text('kind').$type<(typeof NOTIFICATION_KINDS)[number]>().notNull(),
+    severity: text('severity').$type<'info' | 'warning' | 'urgent'>().notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    link: text('link'),
+    mailboxId: uuid('mailbox_id'),
+    dedupeKey: text('dedupe_key').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    dismissedAt: timestamp('dismissed_at', { withTimezone: true }),
+    dismissedBy: uuid('dismissed_by'),
+  },
+  (table) => [
+    foreignKey({ name: 'notifications_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    unique('notifications_dedupe_unique').on(table.workspaceId, table.dedupeKey),
+    index('notifications_recent_idx').on(table.workspaceId, table.createdAt.desc()),
+    check('notifications_kind_check', inList('kind', NOTIFICATION_KINDS)),
+    check('notifications_severity_check', sql`${table.severity} in ('info', 'warning', 'urgent')`),
+    check(
+      'notifications_text_check',
+      sql`char_length(${table.title}) <= 120 and char_length(${table.body}) <= 300 and coalesce(char_length(${table.link}), 0) <= 300 and char_length(${table.dedupeKey}) <= 200`,
+    ),
+    check('notifications_dismissed_check', sql`(${table.dismissedAt} is null) = (${table.dismissedBy} is null)`),
+  ],
+);
+
+/**
+ * A person marked a conversation as interested and chose to move it to their
+ * own mail by hand (1.53). Only the fact is kept: which conversation, how many
+ * messages, who and when. The destination address is never asked for or
+ * stored, and nothing is forwarded automatically. Append-only.
+ */
+export const conversationHandoffs = appSchema.table(
+  'conversation_handoffs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    leadId: uuid('lead_id'),
+    messageCount: integer('message_count').notNull(),
+    markedBy: uuid('marked_by').notNull(),
+    markedAt: timestamp('marked_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'conversation_handoffs_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    index('conversation_handoffs_conversation_idx').on(table.workspaceId, table.conversationId),
+  ],
+);
+
+/**
+ * Addresses an owner authorized for manual inbox placement tests (2.04). A
+ * test goes only to one of these, checked by the API and again by the worker.
+ */
+export const placementTestAddresses = appSchema.table(
+  'placement_test_addresses',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    address: text('address').notNull(),
+    addedBy: uuid('added_by').notNull(),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    removedBy: uuid('removed_by'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'placement_test_addresses_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    uniqueIndex('placement_test_addresses_active_unique')
+      .on(table.workspaceId, table.address)
+      .where(sql`removed_at is null`),
+    check(
+      'placement_test_addresses_address_check',
+      sql`char_length(${table.address}) between 3 and 254 and ${table.address} = lower(${table.address})`,
+    ),
+    check('placement_test_addresses_removed_check', sql`(${table.removedAt} is null) = (${table.removedBy} is null)`),
+  ],
+);
+
+/**
+ * One manual placement test and what a person observed in the test mailbox:
+ * the folder, the provider, the date, and the SPF, DKIM and DMARC results the
+ * message's headers showed. A provider acceptance is never labelled "Inbox".
+ */
+export const placementTests = appSchema.table(
+  'placement_tests',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    intentId: uuid('intent_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    senderDomain: text('sender_domain').notNull(),
+    address: text('address').notNull(),
+    observedFolder: text('observed_folder'),
+    testProvider: text('test_provider'),
+    observedOn: date('observed_on', { mode: 'string' }),
+    spf: text('spf'),
+    dkim: text('dkim'),
+    dmarc: text('dmarc'),
+    note: text('note'),
+    observedBy: uuid('observed_by'),
+    observedAt: timestamp('observed_at', { withTimezone: true }),
+    createdBy: uuid('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'placement_tests_intent_fk',
+      columns: [table.workspaceId, table.intentId],
+      foreignColumns: [sendIntents.workspaceId, sendIntents.id],
+    }),
+    index('placement_tests_recent_idx').on(table.workspaceId, table.createdAt.desc()),
+    check(
+      'placement_tests_observed_check',
+      sql`(${table.observedAt} is null) = (${table.observedFolder} is null)
+      and (${table.observedFolder} is null or ${table.observedFolder} in ('inbox', 'primary', 'other_tab', 'spam', 'not_found'))
+      and coalesce(${table.spf}, 'not_checked') in ('pass', 'fail', 'none', 'not_checked')
+      and coalesce(${table.dkim}, 'not_checked') in ('pass', 'fail', 'none', 'not_checked')
+      and coalesce(${table.dmarc}, 'not_checked') in ('pass', 'fail', 'none', 'not_checked')
+      and coalesce(char_length(${table.note}), 0) <= 300 and coalesce(char_length(${table.testProvider}), 0) <= 40`,
+    ),
+  ],
+);
+
+/**
+ * Opaque one-click opt-out tokens (RFC 8058), for opt-out only, never for
+ * analytics. Only a SHA-256 of the token is stored; using it adds the address
+ * to the do-not-contact list. Nothing records when or whether a token was
+ * fetched; only its use is recorded.
+ */
+export const optOutTokens = appSchema.table(
+  'opt_out_tokens',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    workspaceId: uuid('workspace_id').notNull(),
+    emailHash: text('email_hash').notNull(),
+    intentId: uuid('intent_id').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    usedAt: timestamp('used_at', { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: 'opt_out_tokens_intent_fk',
+      columns: [table.workspaceId, table.intentId],
+      foreignColumns: [sendIntents.workspaceId, sendIntents.id],
+    }),
+    check('opt_out_tokens_hash_check', sha256Hex('token_hash')),
+    check('opt_out_tokens_email_check', sha256Hex('email_hash')),
   ],
 );

@@ -31,6 +31,14 @@ export const workerEnvShape = {
   ...mailboxEnvShape,
   /** How often the scheduler looks for mailboxes due for sync. */
   MAILBOX_SCHEDULER_SECONDS: positiveInt(15, 600),
+  /** S06: how often the dispatcher looks for due messages (only with OUTBOUND_SENDING on). */
+  DISPATCH_SECONDS: positiveInt(5, 300),
+  /**
+   * S06: the public https origin, used for one-click opt-out links in Gmail
+   * messages (RFC 8058). Without it only the plain reply-to-stop line is
+   * included. Same value as the API's PUBLIC_ORIGIN.
+   */
+  PUBLIC_ORIGIN: z.string().trim().optional(),
   /** Blocklist monitoring (S04). Same settings as the API's. */
   ...blocklistEnvShape,
 };

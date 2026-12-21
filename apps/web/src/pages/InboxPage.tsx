@@ -14,6 +14,7 @@ import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { AUTO_KIND_LABELS } from '@coldoutbox/core';
 import { Badge, n, plural } from '../components/leads.tsx';
+import { ConversationActions } from '../components/conversation-actions.tsx';
 import { FOLDER_LABEL, STATUS_LABEL, ago, providerLabel } from '../mail-text.ts';
 
 export const inboxKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'inbox'] as const;
@@ -415,6 +416,7 @@ function Thread({
               <MessageItem key={m.id} message={m} />
             ))}
           </ol>
+          <ConversationActions workspaceId={workspaceId} conversationId={conversationId} />
         </>
       )}
     </article>

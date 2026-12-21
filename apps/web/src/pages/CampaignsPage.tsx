@@ -9,6 +9,14 @@ import { ErrorNotice, SkeletonRows, formatDateTime, useDocumentTitle } from '../
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
 import { Badge, formatDay, n, plural } from '../components/leads.tsx';
 
+const RUN_LABELS: Record<CampaignSummary['runState'], string> = {
+  not_launched: 'Not launched',
+  running: 'Sending',
+  paused: 'Paused',
+  cancelled: 'Cancelled',
+  completed: 'Finished',
+};
+
 export const campaignsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'campaigns'] as const;
 
 /** Campaign screens for roles that may see campaigns; others get an explanation, never a raw refusal. */
@@ -39,8 +47,8 @@ export function CampaignsPage() {
         <h1>Campaigns</h1>
         <p className="lead">
           Build a campaign step by step: audience, sending mailboxes, messages and follow-ups, schedule and limits, then
-          review and approve the exact drafts and simulate the workload. Sending is not available yet; it arrives in a
-          later stage. Nothing here schedules or sends anything.
+          review and approve the exact drafts and simulate the workload. Launching sends only to people who are eligible
+          and approved, after you confirm, and every message is checked again just before it goes out.
         </p>
       </header>
       {list.isPending ? (
@@ -188,6 +196,13 @@ function CampaignTable({
                 <td className="num">{n(c.senders)}</td>
                 <td>{c.startDate ? formatDay(c.startDate) : <span className="faint">Not set</span>}</td>
                 <td>
+                  {c.runState !== 'not_launched' ? (
+                    <Link className="cell-link" to={`/w/${workspaceId}/campaigns/${c.id}/sending`}>
+                      <Badge tone={c.runState === 'running' ? 'ok' : c.runState === 'paused' ? 'warn' : 'muted'}>
+                        {RUN_LABELS[c.runState]}
+                      </Badge>
+                    </Link>
+                  ) : null}{' '}
                   {c.problems === 0 ? (
                     <Badge tone="ok">Complete</Badge>
                   ) : (

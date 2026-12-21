@@ -21,6 +21,8 @@ export interface DbContext {
   mailboxStateHash?: string | null;
   /** 'on' only in the worker's sync scheduler, which reads due times across workspaces (S03). */
   scheduler?: string | null;
+  /** SHA-256 of a one-click opt-out token a recipient presented (S06). */
+  optOutTokenHash?: string | null;
 }
 
 const SETTINGS: Record<keyof DbContext, string> = {
@@ -33,6 +35,7 @@ const SETTINGS: Record<keyof DbContext, string> = {
   invitationTokenHash: 'coldoutbox.invitation_token_hash',
   mailboxStateHash: 'coldoutbox.mailbox_state_hash',
   scheduler: 'coldoutbox.scheduler',
+  optOutTokenHash: 'coldoutbox.opt_out_token_hash',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

@@ -164,6 +164,23 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
       (t) =>
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
+    // S06: sending history is kept. Intents, attempts, claims, notifications, placement tests and
+    // tokens are never deleted, and interested handoffs are append-only. Only the schedule's rows
+    // (IDs and due times) are removed when an intent is parked or finished.
+    ...[
+      'workspace_sending',
+      'send_intents',
+      'send_attempts',
+      'outreach_claims',
+      'notifications',
+      'placement_test_addresses',
+      'placement_tests',
+      'opt_out_tokens',
+    ].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
+    `do $$ begin if to_regclass('${APP_SCHEMA}.conversation_handoffs') is not null then revoke update, delete, truncate on ${app}.conversation_handoffs from ${role}; end if; end $$`,
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
     // so the first searches do not run on empty statistics. It calls an owner-owned function for
     // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,

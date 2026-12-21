@@ -6,6 +6,9 @@ import { ActivityPage } from './pages/ActivityPage.tsx';
 import { ApprovalsPage } from './pages/ApprovalsPage.tsx';
 import { CampaignBuilderPage } from './pages/CampaignBuilderPage.tsx';
 import { CampaignGate, CampaignsPage } from './pages/CampaignsPage.tsx';
+import { CampaignSendingPage } from './pages/CampaignSendingPage.tsx';
+import { NotificationsPage } from './pages/NotificationsPage.tsx';
+import { PlacementTestsPage } from './pages/PlacementTestsPage.tsx';
 import { CompaniesPage } from './pages/CompaniesPage.tsx';
 import { DeliverabilityPage } from './pages/DeliverabilityPage.tsx';
 import { ProtectionPage } from './pages/ProtectionPage.tsx';
@@ -177,6 +180,23 @@ export const router = createBrowserRouter([
               </MailGate>
             ),
           },
+          {
+            path: 'deliverability/placement-tests',
+            element: (
+              <MailGate permission="deliverability.view">
+                <PlacementTestsPage />
+              </MailGate>
+            ),
+          },
+          {
+            path: 'campaigns/:campaignId/sending',
+            element: (
+              <CampaignGate>
+                <CampaignSendingPage />
+              </CampaignGate>
+            ),
+          },
+          { path: 'notifications', element: <NotificationsPage /> },
           {
             path: 'campaigns',
             element: (
