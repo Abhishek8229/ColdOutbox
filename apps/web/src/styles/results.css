@@ -1,0 +1,95 @@
+/* S07: results, writing samples and AI settings, research, A/B tests, reply labels and timelines. */
+
+.results-filters {
+  align-items: end;
+}
+
+.results-rates {
+  margin-block-start: var(--space-md);
+}
+
+.results-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: var(--space-lg);
+}
+
+.payer-list li,
+.sample-list > li,
+.research-list > li,
+.fact-list > li {
+  padding-block: var(--space-sm);
+  border-block-end: 1px solid var(--color-rule);
+  min-inline-size: 0;
+}
+
+.payer-list li:last-child,
+.sample-list > li:last-child,
+.research-list > li:last-child,
+.fact-list > li:last-child {
+  border-block-end: 0;
+}
+
+.sample__head,
+.research__head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  align-items: baseline;
+}
+
+.sample__body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 20rem;
+  overflow: auto;
+}
+
+.fact p {
+  margin: 0 0 var(--space-2xs);
+  overflow-wrap: anywhere;
+}
+
+.fact-list {
+  margin-block-start: var(--space-xs);
+  padding-inline-start: var(--space-md);
+  border-inline-start: 2px solid var(--color-rule-2);
+}
+
+.ai-panel,
+.reply-label,
+.versions {
+  margin-block-start: var(--space-md);
+  padding-block-start: var(--space-sm);
+  border-block-start: 1px solid var(--color-rule);
+}
+
+.versions summary {
+  cursor: pointer;
+}
+
+.versions pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.experiment {
+  padding: var(--space-md);
+  border: 1px solid var(--color-rule);
+  border-radius: var(--radius-card);
+}
+
+.timeline .history__what {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 40rem) {
+  .results-filters .field {
+    flex: 1 1 100%;
+  }
+
+  .reply-label .form-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}

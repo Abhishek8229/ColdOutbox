@@ -91,4 +91,6 @@ export const sealingContext = {
     `coldoutbox:mail-body:${workspaceId}:${mailboxId}:${providerMessageId}`,
   verifier: (attemptId: string) => `coldoutbox:connect-verifier:${attemptId}`,
   integration: (workspaceId: string, provider: string) => `coldoutbox:integration:${workspaceId}:${provider}`,
+  /** S07: a workspace's own AI provider key. */
+  aiCredential: (workspaceId: string, provider: string) => `coldoutbox:ai-credential:${workspaceId}:${provider}`,
 };

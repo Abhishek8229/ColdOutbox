@@ -642,7 +642,10 @@ export async function senderMailboxes(tx: Transaction, workspaceId: string): Pro
 // Hand edits, decisions and acknowledgments
 // ---------------------------------------------------------------------------
 
+export type DraftOrigin = 'manual' | 'pasted' | 'ai';
+
 export interface EditRow {
+  id: string;
   leadId: string;
   step: SequenceStep;
   subject: string;
@@ -651,6 +654,9 @@ export interface EditRow {
   seq: number;
   createdAt: string;
   createdByName: string | null;
+  /** S07: written by hand, pasted from another tool, or by the AI writer. */
+  origin: DraftOrigin;
+  aiTaskId: string | null;
 }
 
 /** The latest hand edit per person and step (a reverted one means "back to the template"). */
@@ -661,31 +667,60 @@ export async function latestEdits(
   leadIds?: string[],
 ): Promise<EditRow[]> {
   const only = leadIds ? sql`and e.lead_id = any(${uuidArray(leadIds)})` : sql``;
-  const rows = await tx.execute<{
-    lead_id: string;
-    step: SequenceStep;
-    subject: string;
-    body: string;
-    reverted: boolean;
-    seq: string;
-    created_at: string;
-    created_by_name: string | null;
-  }>(sql`
-    select distinct on (e.lead_id, e.step) e.lead_id, e.step, e.subject, e.body, e.reverted, e.seq::text as seq,
-           e.created_at::text as created_at, u.display_name as created_by_name
+  const rows = await tx.execute<EditDbRow>(sql`
+    select distinct on (e.lead_id, e.step) ${EDIT_COLUMNS}
       from coldoutbox.campaign_draft_edits e left join coldoutbox.users u on u.id = e.created_by
      where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} ${only}
      order by e.lead_id, e.step, e.seq desc, e.created_at desc`);
-  return rows.rows.map((r) => ({
-    leadId: r.lead_id,
-    step: r.step,
-    subject: r.subject,
-    body: r.body,
-    reverted: r.reverted,
-    seq: num(r.seq),
-    createdAt: r.created_at,
-    createdByName: r.created_by_name,
-  }));
+  return rows.rows.map(toEdit);
+}
+
+type EditDbRow = {
+  id: string;
+  lead_id: string;
+  step: SequenceStep;
+  subject: string;
+  body: string;
+  reverted: boolean;
+  seq: string;
+  created_at: string;
+  created_by_name: string | null;
+  origin: DraftOrigin;
+  ai_task_id: string | null;
+};
+
+const EDIT_COLUMNS = sql`e.id, e.lead_id, e.step, e.subject, e.body, e.reverted, e.seq::text as seq,
+  e.created_at::text as created_at, u.display_name as created_by_name, e.origin, e.ai_task_id`;
+
+const toEdit = (r: EditDbRow): EditRow => ({
+  id: r.id,
+  leadId: r.lead_id,
+  step: r.step,
+  subject: r.subject,
+  body: r.body,
+  reverted: r.reverted,
+  seq: num(r.seq),
+  createdAt: r.created_at,
+  createdByName: r.created_by_name,
+  origin: r.origin,
+  aiTaskId: r.ai_task_id,
+});
+
+/** Every saved version of one person's draft for one step, newest first (1.49: nothing is lost). */
+export async function draftVersions(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  leadId: string,
+  step: SequenceStep,
+  limit = 20,
+): Promise<EditRow[]> {
+  const rows = await tx.execute<EditDbRow>(sql`
+    select ${EDIT_COLUMNS}
+      from coldoutbox.campaign_draft_edits e left join coldoutbox.users u on u.id = e.created_by
+     where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} and e.lead_id = ${leadId} and e.step = ${step}
+     order by e.seq desc, e.created_at desc limit ${limit}`);
+  return rows.rows.map(toEdit);
 }
 
 export async function insertEdit(
@@ -700,12 +735,15 @@ export async function insertEdit(
     reverted: boolean;
     seq: number;
     userId: string;
+    origin?: DraftOrigin;
+    aiTaskId?: string | null;
   },
 ): Promise<void> {
   await tx.execute(sql`
-    insert into coldoutbox.campaign_draft_edits (workspace_id, campaign_id, lead_id, step, subject, body, reverted, seq, created_by)
+    insert into coldoutbox.campaign_draft_edits
+      (workspace_id, campaign_id, lead_id, step, subject, body, reverted, seq, created_by, origin, ai_task_id)
     values (${input.workspaceId}, ${input.campaignId}, ${input.leadId}, ${input.step}, ${input.subject}, ${input.body},
-            ${input.reverted}, ${input.seq}, ${input.userId})`);
+            ${input.reverted}, ${input.seq}, ${input.userId}, ${input.origin ?? 'manual'}, ${input.aiTaskId ?? null})`);
 }
 
 export interface DecisionRow {
@@ -1084,4 +1122,41 @@ export async function pendingListMembers(
        and not exists (select 1 from coldoutbox.campaign_enrollments e
          where e.workspace_id = m.workspace_id and e.campaign_id = ${campaignId} and e.lead_id = m.lead_id and e.removed_at is null)`);
   return rows.rows[0]?.n ?? 0;
+}
+
+// ---------------------------------------------------------------------------
+// S07: A/B variant assignments (2.12)
+// ---------------------------------------------------------------------------
+
+/** The variants written down for an experiment, by lead. */
+export async function variantAssignments(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  experimentId: string,
+): Promise<Map<string, 'a' | 'b'>> {
+  const rows = await tx.execute<{ lead_id: string; variant: 'a' | 'b' }>(sql`
+    select lead_id, variant from coldoutbox.campaign_variant_assignments
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and experiment_id = ${experimentId}
+     limit 25000`);
+  return new Map(rows.rows.map((r) => [r.lead_id, r.variant]));
+}
+
+/**
+ * Write a person's variant once. An existing row is kept as it is (allocated
+ * once); the returned variant is the one on record.
+ */
+export async function assignVariantOnce(
+  tx: Transaction,
+  input: { workspaceId: string; campaignId: string; experimentId: string; leadId: string; variant: 'a' | 'b' },
+): Promise<'a' | 'b'> {
+  await tx.execute(sql`
+    insert into coldoutbox.campaign_variant_assignments (workspace_id, campaign_id, experiment_id, lead_id, variant)
+    values (${input.workspaceId}, ${input.campaignId}, ${input.experimentId}, ${input.leadId}, ${input.variant})
+    on conflict (campaign_id, experiment_id, lead_id) do nothing`);
+  const rows = await tx.execute<{ variant: 'a' | 'b' }>(sql`
+    select variant from coldoutbox.campaign_variant_assignments
+     where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId}
+       and experiment_id = ${input.experimentId} and lead_id = ${input.leadId}`);
+  return rows.rows[0]?.variant ?? input.variant;
 }

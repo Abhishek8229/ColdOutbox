@@ -7,3 +7,4 @@ export * from './forecast.ts';
 export * from './quality.ts';
 export * from './settings.ts';
 export * from './template.ts';
+export * from './variants.ts';

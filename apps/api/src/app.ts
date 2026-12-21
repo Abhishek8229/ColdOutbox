@@ -45,9 +45,11 @@ import {
 } from '@coldoutbox/db';
 import { activityReason } from '@coldoutbox/core';
 import { createGoogleIdTokenVerifier, createMailProviders, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
-import { AppError, blocklistSettings, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
+import { AppError, aiSettings, blocklistSettings, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
+import { registerAiRoutes } from './ai-routes.ts';
 import { registerAuthRoutes } from './auth-routes.ts';
+import { registerResultsRoutes } from './results-routes.ts';
 import { registerCampaignRoutes } from './campaign-routes.ts';
 import { registerSendingRoutes } from './sending-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
@@ -456,6 +458,12 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerProtectionRoutes(app, { tools });
   registerCampaignRoutes(app, { tools, outbound: mail.settings.outbound });
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
+  // S07: optional AI, research, labels and outcomes, and results. All AI is off unless configured.
+  const ai = aiSettings(config);
+  if (production && (ai.mode === 'simulated' || ai.research === 'simulated'))
+    throw new Error('Simulated AI and research cannot be used in production.');
+  registerAiRoutes(app, { tools, boss, ai });
+  registerResultsRoutes(app, { tools });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

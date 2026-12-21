@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { DraftStepView, DraftView, SimulationResult } from '@coldoutbox/contracts';
+import type { DraftStepView, DraftVersionView, DraftView, SimulationResult } from '@coldoutbox/contracts';
 import {
   DRAFT_APPROVAL_TEXT,
   ELIGIBILITY_TEXT,
@@ -17,6 +17,7 @@ import { acknowledgeWarning, decideDraft, editDraft, getDraft, recordPermission,
 import { workspaceKey } from './AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDate, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { AiDraftPanel, VersionInputs } from './campaign-writing.tsx';
 import { Badge, formatDay, n, plural, type Tone } from './leads.tsx';
 
 /** Shared pieces of the campaign screens (S05). Colour always comes with text. */
@@ -297,6 +298,7 @@ export function DraftDrawer({
           <div className="drawer__identity">
             <p className="cell-mono">{d.lead.email}</p>
             <EligibilityBadge status={d.status} />
+            {d.variant ? <Badge tone="info">A/B test: variant {d.variant.toUpperCase()}</Badge> : null}
           </div>
           <ReasonBadges reasons={d.reasons} warnings={d.warnings} />
           {d.status === 'blocked' ? (
@@ -383,7 +385,8 @@ function FactsUsed({ draft }: { draft: DraftView }) {
         </dl>
       )}
       <p className="faint">
-        Only these imported fields are used. Nothing is researched or generated, and no model is involved.
+        Placeholders use these imported fields. An AI draft uses only the fields the campaign allows; each AI version
+        lists exactly what it was written from.
       </p>
     </section>
   );
@@ -405,6 +408,7 @@ function StepReview({
   onAcknowledged: () => void;
 }) {
   const [editing, setEditing] = useState(false);
+  const [pasted, setPasted] = useState(false);
   const [subject, setSubject] = useState(s.editSource.subject);
   const [body, setBody] = useState(s.editSource.body);
   const [rejecting, setRejecting] = useState(false);
@@ -425,10 +429,11 @@ function StepReview({
     mutationFn: (revert: boolean) =>
       editDraft(workspaceId, campaignId, draft.lead.id, s.step, {
         fingerprint: s.fingerprint,
-        ...(revert ? { revert: true } : { subject, body }),
+        ...(revert ? { revert: true } : { subject, body, origin: pasted ? ('pasted' as const) : ('manual' as const) }),
       }),
     onSuccess: (d) => {
       setEditing(false);
+      setPasted(false);
       onUpdated(d);
     },
   });
@@ -449,7 +454,15 @@ function StepReview({
     <section className="drawer__section" aria-label={`${STEP_LABELS[s.step]} draft`}>
       <h3 className="drawer__heading">
         {STEP_LABELS[s.step]} <StateBadge state={s.state} />{' '}
-        {s.edited ? <Badge tone="info">Edited by hand</Badge> : <Badge tone="muted">From the template</Badge>}
+        {s.origin === 'ai' ? (
+          <Badge tone="info">Written by AI</Badge>
+        ) : s.origin === 'pasted' ? (
+          <Badge tone="info">Pasted from another tool</Badge>
+        ) : s.edited ? (
+          <Badge tone="info">Edited by hand</Badge>
+        ) : (
+          <Badge tone="muted">From the template</Badge>
+        )}
       </h3>
       {s.step !== 'initial' ? (
         <p className="faint">
@@ -508,6 +521,16 @@ function StepReview({
             />
             <p className="field__hint">Placeholders such as {'{{first_name}}'} still work. Plain text only.</p>
           </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={pasted}
+              onChange={(e) => {
+                setPasted(e.target.checked);
+              }}
+            />{' '}
+            I pasted this text from another tool
+          </label>
           <div className="actions">
             <button type="submit" className="btn btn--primary" disabled={edit.isPending || !body.trim()}>
               Save this person’s version
@@ -533,6 +556,15 @@ function StepReview({
           links={s.links}
         />
       )}
+      {draft.can.edit && !editing ? (
+        <AiDraftPanel
+          workspaceId={workspaceId}
+          campaignId={campaignId}
+          draft={draft}
+          s={s}
+          onWritten={onAcknowledged}
+        />
+      ) : null}
       {changed && s.previousApproved ? (
         <details open>
           <summary>
@@ -616,6 +648,7 @@ function StepReview({
           {s.blocker}
         </p>
       ) : null}
+      <DraftVersions workspaceId={workspaceId} versions={s.versions ?? []} />
       {s.latest ? (
         <p className="faint">
           Latest decision: {s.latest.decision === 'approved' ? 'approved' : 'rejected'} by{' '}
@@ -1051,5 +1084,56 @@ export function Pager({
         Next
       </button>
     </nav>
+  );
+}
+
+const ORIGIN_TEXT: Record<DraftVersionView['origin'], string> = {
+  manual: 'Edited by hand',
+  pasted: 'Pasted from another tool',
+  ai: 'Written by AI',
+  reverted: 'Returned to the template',
+};
+
+/** Every saved version of this person's draft (1.49): nothing is lost when editing or regenerating. */
+function DraftVersions({ workspaceId, versions }: { workspaceId: string; versions: DraftVersionView[] }) {
+  const [open, setOpen] = useState<string | null>(null);
+  if (versions.length === 0) return null;
+  return (
+    <details className="versions">
+      <summary>Earlier versions ({n(versions.length)})</summary>
+      <ol className="history">
+        {versions.map((v) => (
+          <li key={v.id} className="history__item">
+            <p className="history__what">
+              <strong>{ORIGIN_TEXT[v.origin]}</strong> {v.current ? <Badge tone="info">Current</Badge> : null}
+            </p>
+            <p className="history__by faint">
+              {v.createdBy ?? 'A member'} · {formatDateTime(v.createdAt)}
+            </p>
+            {v.origin !== 'reverted' ? (
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                aria-expanded={open === v.id}
+                onClick={() => {
+                  setOpen(open === v.id ? null : v.id);
+                }}
+              >
+                {open === v.id ? 'Hide' : 'Show this version'}
+              </button>
+            ) : null}
+            {open === v.id ? (
+              <div className="stack stack--tight">
+                <pre className="well well--message">
+                  {v.subject ? `Subject: ${v.subject}\n\n` : ''}
+                  {v.body}
+                </pre>
+                {v.aiTaskId ? <VersionInputs workspaceId={workspaceId} taskId={v.aiTaskId} /> : null}
+              </div>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </details>
   );
 }

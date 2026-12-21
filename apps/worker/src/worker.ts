@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AI_TASK_QUEUE,
+  RESEARCH_QUEUE,
   BLOCKLIST_QUEUE,
   DIAGNOSTIC_QUEUE,
   SENDER_DOMAIN_QUEUE,
@@ -15,7 +17,7 @@ import {
   recordHeartbeat,
   type PgBoss,
 } from '@coldoutbox/db';
-import { blocklistSettings, mailboxSettings, type Logger } from '@coldoutbox/runtime';
+import { aiSettings, blocklistSettings, mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
@@ -25,13 +27,17 @@ import {
   createMailProviders,
   fixtureResolver,
   hetrixToolsMonitor,
+  livePageReader,
   simulatedBlocklistMonitor,
+  simulatedPageReader,
   systemResolver,
 } from '@coldoutbox/providers';
 import { createBlocklistHandler } from './jobs/blocklist-refresh.ts';
 import { createSenderDomainHandler } from './jobs/sender-domain-health.ts';
 import { createMailboxSyncHandler, startMailboxScheduler } from './jobs/mailbox-sync.ts';
 import { afterMailboxSync, startDispatcher } from './jobs/dispatch.ts';
+import { createAiTaskHandler } from './jobs/ai-task.ts';
+import { createResearchHandler } from './jobs/company-research.ts';
 
 export interface RunningWorker {
   instanceId: string;
@@ -164,6 +170,28 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     }
     const settings = mailboxSettings(config);
     const providers = createMailProviders(settings);
+    // S07: optional AI and company research, each off unless the operator turned it on.
+    const ai = aiSettings(config);
+    if (config.APP_ENV === 'production' && (ai.mode === 'simulated' || ai.research === 'simulated'))
+      throw new Error('Simulated AI and research cannot be used in production.');
+    if (ai.mode !== 'off') {
+      await boss.work(
+        AI_TASK_QUEUE,
+        { localConcurrency: 2, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createAiTaskHandler({ db, boss, ai, mailKeyring: settings.keyring, logger: log.child({ component: 'ai' }) }),
+      );
+    }
+    if (ai.research !== 'off') {
+      await boss.work(
+        RESEARCH_QUEUE,
+        { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createResearchHandler(
+          db,
+          ai.research === 'simulated' ? simulatedPageReader() : livePageReader(),
+          log.child({ component: 'research' }),
+        ),
+      );
+    }
     if (config.APP_ENV === 'production' && settings.mode === 'simulated')
       throw new Error('Simulated mailbox providers cannot be used in production.');
     if (config.APP_ENV === 'production' && settings.outbound === 'simulated')
@@ -213,6 +241,8 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         concurrency: config.WORKER_CONCURRENCY,
         mailboxes: settings.mode,
         outbound: settings.outbound,
+        ai: ai.mode,
+        research: ai.research,
       },
       'worker started',
     );

@@ -59,6 +59,12 @@ describe('permissions', () => {
         'inbox.reply',
         'placement.test',
         'notifications.view',
+        'results.view',
+        'ai.generate',
+        'ai.manage',
+        'samples.manage',
+        'research.run',
+        'outcomes.record',
       ],
       operator: [
         'workspace.view',
@@ -85,9 +91,22 @@ describe('permissions', () => {
         'inbox.reply',
         'placement.test',
         'notifications.view',
+        'results.view',
+        'ai.generate',
+        'samples.manage',
+        'research.run',
+        'outcomes.record',
       ],
-      reviewer: ['workspace.view', 'members.view', 'leads.view', 'campaigns.view', 'campaigns.approve', 'sending.view'],
-      viewer: ['workspace.view', 'members.view'],
+      reviewer: [
+        'workspace.view',
+        'members.view',
+        'leads.view',
+        'campaigns.view',
+        'campaigns.approve',
+        'sending.view',
+        'results.view',
+      ],
+      viewer: ['workspace.view', 'members.view', 'results.view'],
     });
   });
 

@@ -58,6 +58,7 @@ import {
   addTestAddress,
   armIntent,
   cancelOpenSteps,
+  assignVariantOnce,
   claimOutreach,
   claimedElsewhere,
   emailHash,
@@ -671,6 +672,25 @@ export function registerSendingRoutes(
             )
               continue;
             const due = times[k];
+            // S07: write the person's A/B variant down once; every step below carries it.
+            const experiment = ctx.settings.experiment ?? null;
+            let variant: 'a' | 'b' | null = null;
+            if (experiment && r.variant) {
+              variant = await assignVariantOnce(tx, {
+                workspaceId: access.workspaceId,
+                campaignId: campaign.id,
+                experimentId: experiment.id,
+                leadId: r.row.leadId,
+                variant: r.variant,
+              });
+              // A different variant on record means these drafts were reviewed for the other text.
+              if (variant !== r.variant)
+                throw new AppError(
+                  'launch_changed',
+                  'A person’s A/B variant on record differs from the reviewed drafts. Reload and review again; nothing was launched.',
+                  409,
+                );
+            }
             const items: NewIntent[] = r.steps
               .filter((s) => steps.includes(s.step))
               .map((s) => ({
@@ -691,6 +711,8 @@ export function registerSendingRoutes(
                 reason: s.step === 'initial' && due === undefined ? 'schedule_ended' : null,
                 dueAt: s.step === 'initial' && due !== undefined ? new Date(due) : null,
                 simulated: m.simulated,
+                experimentId: variant ? (experiment?.id ?? null) : null,
+                variant,
               }));
             const ids = await insertIntents(tx, access.workspaceId, items);
             if (ids.length > 0) added += 1;

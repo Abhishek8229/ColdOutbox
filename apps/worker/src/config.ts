@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  aiConfigProblems,
+  aiEnvShape,
   blocklistConfigProblems,
   blocklistEnvShape,
   commonEnvShape,
@@ -41,6 +43,8 @@ export const workerEnvShape = {
   PUBLIC_ORIGIN: z.string().trim().optional(),
   /** Blocklist monitoring (S04). Same settings as the API's. */
   ...blocklistEnvShape,
+  /** Optional AI writing and company research (S07). Same settings as the API's. */
+  ...aiEnvShape,
 };
 
 export type WorkerConfig = ReturnType<typeof loadWorkerConfig>;
@@ -51,6 +55,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>) {
       ...databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
       ...mailboxConfigProblems(c, c.APP_ENV),
       ...blocklistConfigProblems(c, c.APP_ENV),
+      ...aiConfigProblems(c, c.APP_ENV),
       ...(c.DOMAIN_CHECKS === 'fixture' &&
       c.APP_ENV !== 'test' &&
       !(c.APP_ENV === 'development' && c.MAILBOX_PROVIDERS === 'simulated')

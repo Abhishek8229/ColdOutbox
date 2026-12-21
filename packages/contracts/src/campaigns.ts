@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  AI_FACT_FIELDS,
   APPROVAL_MODES,
   BLOCK_REASONS,
   BUILDER_SECTIONS,
@@ -59,6 +60,30 @@ export const campaignSettings = z.object({
   /** S06, optional gradual sending (2.08). Omitted or null means off. */
   gradual: z
     .object({ startDaily: z.number().int().min(1).max(200), stepDaily: z.number().int().min(1).max(50) })
+    .nullable()
+    .optional(),
+  /** S07, optional A/B test (2.12). Omitted or null means no test. */
+  experiment: z
+    .object({
+      id: z.uuid(),
+      name: z.string().max(80),
+      variantB: z.object({ initial: stepTemplate, followUp1: stepTemplate, followUp2: stepTemplate }),
+      observationDays: z.number().int().min(3).max(60),
+    })
+    .nullable()
+    .optional(),
+  /** S07, optional AI writing help (1.43, 1.44). Omitted or null means off. */
+  ai: z
+    .object({
+      allowedFields: z.array(z.enum(AI_FACT_FIELDS)).max(20),
+      sampleIds: z.array(z.uuid()).max(3),
+      brief: z.string().max(1_500),
+    })
+    .nullable()
+    .optional(),
+  /** S07, optional company research (2.10). Omitted or null means off. */
+  research: z
+    .object({ enabled: z.literal(true) })
     .nullable()
     .optional(),
 });
@@ -174,6 +199,8 @@ export const campaignDetail = z.object({
   pendingListMembers: z.number().int(),
   mailboxes: z.array(senderOption),
   templates: z.array(stepTemplateView),
+  /** S07: variant B's own templates, for steps where B has its own text. */
+  variantTemplates: z.array(stepTemplateView).optional(),
   revisions: z.array(revisionView),
   can: z.object({ edit: z.boolean(), approve: z.boolean(), recordPermission: z.boolean() }),
   /** S06: whether this server can send at all, and the campaign's sending state. */
@@ -369,6 +396,19 @@ export const permissionView = z.object({
   withdrawnNote: z.string().nullable(),
 });
 
+export const draftVersionView = z.object({
+  id: z.uuid(),
+  origin: z.enum(['manual', 'pasted', 'ai', 'reverted']),
+  subject: z.string(),
+  body: z.string(),
+  createdAt: isoDateTime,
+  createdBy: z.string().nullable(),
+  current: z.boolean(),
+  /** For an AI version: what it was written from. */
+  aiTaskId: z.uuid().nullable(),
+});
+export type DraftVersionView = z.infer<typeof draftVersionView>;
+
 export const draftStepView = z.object({
   step: stepValue,
   delayDays: z.number().int(),
@@ -392,6 +432,10 @@ export const draftStepView = z.object({
   previousApproved: z
     .object({ subject: z.string(), body: z.string(), decidedAt: isoDateTime, decidedBy: z.string().nullable() })
     .nullable(),
+  /** S07: how the current version was written. */
+  origin: z.enum(['template', 'manual', 'pasted', 'ai']).optional(),
+  /** S07: every saved version of this person's draft, newest first. Nothing is lost on an edit or regeneration. */
+  versions: z.array(draftVersionView).optional(),
 });
 export type DraftStepView = z.infer<typeof draftStepView>;
 
@@ -415,6 +459,8 @@ export const draftView = z.object({
   steps: z.array(draftStepView),
   history: z.array(decisionView),
   can: z.object({ approve: z.boolean(), edit: z.boolean(), recordPermission: z.boolean() }),
+  /** S07: the person's A/B variant, or null without a test. */
+  variant: z.enum(['a', 'b']).nullable().optional(),
 });
 export type DraftView = z.infer<typeof draftView>;
 
@@ -423,6 +469,8 @@ export const editDraftRequest = z.object({
   subject: z.string().max(200).optional(),
   body: z.string().max(12_000).optional(),
   revert: z.boolean().optional(),
+  /** S07: text pasted from another tool is recorded as such. It is reviewed like any edit. */
+  origin: z.enum(['manual', 'pasted']).optional(),
 });
 export const decisionRequest = z.object({
   decision: z.enum(['approved', 'rejected']),

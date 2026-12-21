@@ -181,6 +181,17 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
     `do $$ begin if to_regclass('${APP_SCHEMA}.conversation_handoffs') is not null then revoke update, delete, truncate on ${app}.conversation_handoffs from ${role}; end if; end $$`,
+    // S07: variant assignments and reply labels are append-only; samples, AI settings and tasks,
+    // research and outcomes are kept (removal deletes a sample's text, an outcome is withdrawn).
+    // Only a workspace's own AI provider key may be deleted, which removes the sealed value.
+    ...['campaign_variant_assignments', 'reply_labels'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke update, delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
+    ...['writing_samples', 'ai_settings', 'ai_tasks', 'company_research', 'research_facts', 'contact_outcomes'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
     // so the first searches do not run on empty statistics. It calls an owner-owned function for
     // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,

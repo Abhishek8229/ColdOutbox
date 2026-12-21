@@ -28,3 +28,7 @@ export * from './companies.ts';
 export * from './campaigns.ts';
 export * from './campaign-evaluate.ts';
 export * from './sending.ts';
+export * from './ai.ts';
+export * from './results.ts';
+export * from './timeline.ts';
+export * from './ai-input.ts';

@@ -4,6 +4,7 @@ import {
   TEMPLATE_ISSUE_TEXT,
   approvalBlocker,
   assignSender,
+  assignVariant,
   blockingFindings,
   checkMessage,
   decideEligibility,
@@ -15,8 +16,9 @@ import {
   plannedSteps,
   renderDraft,
   stepDelay,
-  stepTemplate,
+  stepTemplateFor,
   templateIssues,
+  variantDiffers,
   withoutPlaceholders,
   type ApprovalContext,
   type CampaignSettings,
@@ -27,6 +29,7 @@ import {
   type SenderFacts,
   type SequenceStep,
   type TemplateIssue,
+  type Variant,
 } from '@coldoutbox/core';
 import {
   acknowledgments,
@@ -36,6 +39,7 @@ import {
   latestMessageDecisions,
   latestPlanDecision,
   senderMailboxes,
+  variantAssignments,
   type CampaignMarks,
   type CampaignRow,
   type DecisionRow,
@@ -73,6 +77,10 @@ export interface CampaignContext {
   senderIds: string[];
   senders: (SenderMailboxRow | null)[];
   templates: Map<SequenceStep, TemplateState>;
+  /** S07: variant B's templates, for steps where B has its own text. */
+  variantTemplates: Map<SequenceStep, TemplateState>;
+  /** S07: the variants already written down (at launch) for the current experiment. */
+  assignments: Map<string, Variant>;
   ackKeys: Set<string>;
   approval: ApprovalContext;
   planFingerprint: string;
@@ -98,6 +106,8 @@ export interface EvaluatedStep {
 
 export interface EvaluatedRecipient {
   row: RecipientRow;
+  /** S07: the person's A/B variant, or null when the campaign runs no test. */
+  variant: Variant | null;
   senderIndex: number;
   sender: SenderMailboxRow | null;
   eligibility: EligibilityDecision;
@@ -107,12 +117,54 @@ export interface EvaluatedRecipient {
 const ackKey = (step: SequenceStep, leadId: string | null, fp: string, code: string) =>
   `${step}|${leadId ?? ''}|${fp}|${code}`;
 
-export function templateFingerprint(settings: CampaignSettings, step: SequenceStep): string {
-  const t = stepTemplate(settings, step);
-  const subject = step === 'initial' || t.subject.trim() ? t.subject : `Re: ${settings.sequence.initial.subject}`;
-  return sha256(
-    JSON.stringify(['tpl-v1', step, stepDelay(settings, step), subject, t.body, settings.sequence.signature]),
+export function templateFingerprint(settings: CampaignSettings, step: SequenceStep, variant: Variant = 'a'): string {
+  const t = stepTemplateFor(settings, step, variant);
+  const initial = stepTemplateFor(settings, 'initial', variant).subject;
+  const subject = step === 'initial' || t.subject.trim() ? t.subject : `Re: ${initial}`;
+  // Variant A keeps the S05 fingerprint, so acknowledgments made before S07 still apply.
+  const tag = variant === 'b' ? 'tpl-v1-b' : 'tpl-v1';
+  return sha256(JSON.stringify([tag, step, stepDelay(settings, step), subject, t.body, settings.sequence.signature]));
+}
+
+function templateState(
+  settings: CampaignSettings,
+  step: SequenceStep,
+  variant: Variant,
+  planned: boolean,
+  ackKeys: Set<string>,
+): TemplateState {
+  const t = stepTemplateFor(settings, step, variant);
+  const fp = templateFingerprint(settings, step, variant);
+  const ownSubject = step === 'initial' || t.subject.trim() !== '';
+  const issues = templateIssues({ subject: t.subject, body: t.body, signature: settings.sequence.signature });
+  const raw = checkMessage(
+    ownSubject ? withoutPlaceholders(t.subject) : '',
+    withoutPlaceholders(`${t.body}\n\n${settings.sequence.signature}`.trim()),
   );
+  const findings = raw.map((f) => ({
+    ...f,
+    acknowledged: !f.blocking && ackKeys.has(ackKey(step, null, fp, f.code)),
+  }));
+  return {
+    step,
+    planned,
+    fingerprint: fp,
+    issues,
+    findings,
+    openWarnings: findings.filter((f) => !f.blocking && !f.acknowledged).length,
+    blockers: findings.filter((f) => f.blocking).length,
+  };
+}
+
+/** The template state a person's draft follows: B's own text when they are in B and B differs, else A's. */
+export function templateFor(
+  ctx: CampaignContext,
+  step: SequenceStep,
+  variant: Variant | null,
+): TemplateState | undefined {
+  return variant === 'b' && variantDiffers(ctx.settings, step)
+    ? ctx.variantTemplates.get(step)
+    : ctx.templates.get(step);
 }
 
 /** Everything about the campaign that a plan approval covers, as one fingerprint. */
@@ -133,29 +185,15 @@ export async function loadContext(tx: Transaction, campaign: CampaignRow): Promi
   const senderIds = settings.senders.mailboxIds;
   const senders = senderIds.map((id) => byId.get(id) ?? null);
   const templates = new Map<SequenceStep, TemplateState>();
+  const variantTemplates = new Map<SequenceStep, TemplateState>();
   for (const step of ['initial', 'follow_up_1', 'follow_up_2'] as const) {
-    const t = stepTemplate(settings, step);
-    const fp = templateFingerprint(settings, step);
-    const ownSubject = step === 'initial' || t.subject.trim() !== '';
-    const issues = templateIssues({ subject: t.subject, body: t.body, signature: settings.sequence.signature });
-    const raw = checkMessage(
-      ownSubject ? withoutPlaceholders(t.subject) : '',
-      withoutPlaceholders(`${t.body}\n\n${settings.sequence.signature}`.trim()),
-    );
-    const findings = raw.map((f) => ({
-      ...f,
-      acknowledged: !f.blocking && ackKeys.has(ackKey(step, null, fp, f.code)),
-    }));
-    templates.set(step, {
-      step,
-      planned: steps.includes(step),
-      fingerprint: fp,
-      issues,
-      findings,
-      openWarnings: findings.filter((f) => !f.blocking && !f.acknowledged).length,
-      blockers: findings.filter((f) => f.blocking).length,
-    });
+    templates.set(step, templateState(settings, step, 'a', steps.includes(step), ackKeys));
+    if (variantDiffers(settings, step))
+      variantTemplates.set(step, templateState(settings, step, 'b', steps.includes(step), ackKeys));
   }
+  const assignments = settings.experiment
+    ? await variantAssignments(tx, campaign.workspaceId, campaign.id, settings.experiment.id)
+    : new Map<string, Variant>();
   const marks: CampaignMarks = campaign.marks;
   const planFingerprint = planFingerprintOf(campaign, settings, digest);
   const planApproved =
@@ -174,6 +212,8 @@ export async function loadContext(tx: Transaction, campaign: CampaignRow): Promi
     senderIds,
     senders,
     templates,
+    variantTemplates,
+    assignments,
     ackKeys,
     approval: { mode: campaign.approvalMode, resetSeq: marks.reset ?? 0, planApproved },
     planFingerprint,
@@ -275,11 +315,15 @@ export async function evaluate(
             domainHeld: sender?.domainHeld ?? false,
           },
     );
+    const experiment = ctx.settings.experiment;
+    const variant: Variant | null = experiment
+      ? (ctx.assignments.get(r.leadId) ?? assignVariant(experiment.id, r.leadId))
+      : null;
     const steps = ctx.steps.map((step): EvaluatedStep => {
       const rawEdit = editMap.get(`${r.leadId}|${step}`) ?? null;
       const edit = rawEdit && !rawEdit.reverted ? rawEdit : null;
-      const draft = renderDraft(ctx.settings, step, facts(r), senderFacts(sender), edit);
-      const template = ctx.templates.get(step);
+      const draft = renderDraft(ctx.settings, step, facts(r), senderFacts(sender), edit, variant ?? 'a');
+      const template = templateFor(ctx, step, variant);
       const delayDays = stepDelay(ctx.settings, step);
       const fp = sha256(
         draftFingerprintSource({
@@ -335,7 +379,7 @@ export async function evaluate(
         changedSeq,
       };
     });
-    return { row: r, senderIndex, sender, eligibility, steps };
+    return { row: r, variant, senderIndex, sender, eligibility, steps };
   });
 }
 
