@@ -52,13 +52,61 @@ sim.deliver(htmlBox, {
   html: '<p>Hi,</p><p>See <a href="https://example.com/brochure">our brochure</a>.</p><script>alert(1)</script><img src="https://tracker.example/open.gif">',
 });
 
+// S04 demonstration: delivery reports, automatic replies and a possible stop request, all synthetic.
+// Two extra mailboxes on domains whose names steer the fixture DNS and simulated blocklist answers:
+// nodmarc-demo.test publishes no DMARC record, listed-demo.test is reported on a blocklist.
+const S04_BOX = NINE_MAILBOXES[1]?.email ?? ''; // ben@alpha.test
+sim.addMailbox('google', 'outreach@nodmarc-demo.test', { displayName: 'outreach' });
+sim.addMailbox('google', 'team@listed-demo.test', { displayName: 'team' });
+leads.push(
+  { email: 'gone.lead@client-one.test', name: 'Gone Lead', company: 'Client One' },
+  { email: 'slow.lead@client-three.test', name: 'Slow Lead', company: 'Client Three' },
+  { email: 'away.lead@client-two.test', name: 'Away Lead', company: 'Client Two' },
+  { email: 'stop.lead@client-two.test', name: 'Stop Lead', company: 'Client Two' },
+);
+const back = new Date(Date.now() + 14 * 86_400_000).toISOString().slice(0, 10);
+sim.deliver(S04_BOX, {
+  from: { address: 'mailer-daemon@googlemail.com', name: 'Mail Delivery Subsystem' },
+  subject: 'Delivery Status Notification (Failure)',
+  text: "Address not found\nYour message wasn't delivered to gone.lead@client-one.test because the address couldn't be found.\n550 5.1.1 The email account that you tried to reach does not exist.",
+  headers: [{ name: 'X-Failed-Recipients', value: 'gone.lead@client-one.test' }],
+  date: new Date(),
+});
+sim.deliver(S04_BOX, {
+  from: { address: 'postmaster@client-three.test' },
+  subject: 'Delivery delayed: Introduction',
+  text: 'Delivery to slow.lead@client-three.test has been delayed. 4.4.1 The server will keep trying for 2 more days.',
+  date: new Date(),
+});
+sim.deliver(S04_BOX, {
+  from: { address: 'away.lead@client-two.test', name: 'Away Lead' },
+  subject: 'Automatic reply: Introduction',
+  text: `I am out of the office and will be back on ${back}. I have limited access to email.`,
+  headers: [{ name: 'Auto-Submitted', value: 'auto-replied' }],
+  date: new Date(),
+});
+sim.deliver(S04_BOX, {
+  from: { address: 'stop.lead@client-two.test', name: 'Stop Lead' },
+  subject: 'Re: Introduction',
+  text: 'Please remove me from your list and do not contact me again.',
+  date: new Date(),
+});
+sim.deliver('outreach@nodmarc-demo.test', {
+  from: { address: 'mailer-daemon@googlemail.com' },
+  subject: 'Message not delivered',
+  text: 'You have reached a limit for sending mail. Your message was not sent. 550 5.4.5 Daily user sending limit exceeded.',
+  date: new Date(),
+});
+
 const dir = resolve(import.meta.dirname, '..', 'test-results');
 mkdirSync(dir, { recursive: true });
 const csv = resolve(dir, 's03-demo-leads.csv');
 writeFileSync(csv, ['Email,Name,Company', ...leads.map((l) => `${l.email},${l.name},${l.company}`)].join('\n'));
 
 console.log(`Mail simulator listening on ${sim.url}`);
-console.log(`Mailboxes: ${NINE_MAILBOXES.map((m) => m.email).join(', ')}`);
+console.log(
+  `Mailboxes: ${NINE_MAILBOXES.map((m) => m.email).join(', ')}, outreach@nodmarc-demo.test, team@listed-demo.test`,
+);
 console.log(`Synthetic leads to import first: ${csv}`);
 console.log('Press Ctrl+C to stop.');
 const stop = () => {

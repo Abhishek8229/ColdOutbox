@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BLOCKLIST_QUEUE,
   DIAGNOSTIC_QUEUE,
+  SENDER_DOMAIN_QUEUE,
   DOMAIN_CHECK_QUEUE,
   LEAD_IMPORT_QUEUE,
   MAILBOX_SYNC_QUEUE,
@@ -13,13 +15,21 @@ import {
   recordHeartbeat,
   type PgBoss,
 } from '@coldoutbox/db';
-import { mailboxSettings, type Logger } from '@coldoutbox/runtime';
+import { blocklistSettings, mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
 import { createDomainCheckHandler } from './jobs/domain-checks.ts';
 import { createLeadImportHandler } from './jobs/lead-import.ts';
-import { createMailProviders, fixtureResolver, systemResolver } from '@coldoutbox/providers';
+import {
+  createMailProviders,
+  fixtureResolver,
+  hetrixToolsMonitor,
+  simulatedBlocklistMonitor,
+  systemResolver,
+} from '@coldoutbox/providers';
+import { createBlocklistHandler } from './jobs/blocklist-refresh.ts';
+import { createSenderDomainHandler } from './jobs/sender-domain-health.ts';
 import { createMailboxSyncHandler, startMailboxScheduler } from './jobs/mailbox-sync.ts';
 
 export interface RunningWorker {
@@ -127,6 +137,27 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         DOMAIN_CHECK_QUEUE,
         { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
         createDomainCheckHandler(db, boss, resolver, log),
+      );
+      // S04: SPF, DKIM, DMARC and MX of the sending domains, with the same DNS setting.
+      await boss.work(
+        SENDER_DOMAIN_QUEUE,
+        { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createSenderDomainHandler(db, resolver, log),
+      );
+    }
+    const blocklist = blocklistSettings(config);
+    if (config.APP_ENV === 'production' && blocklist.mode === 'simulated')
+      throw new Error('Simulated blocklist results cannot be used in production.');
+    if (blocklist.mode !== 'off') {
+      await boss.work(
+        BLOCKLIST_QUEUE,
+        { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createBlocklistHandler(
+          db,
+          blocklist,
+          blocklist.mode === 'simulated' ? simulatedBlocklistMonitor() : hetrixToolsMonitor(),
+          log,
+        ),
       );
     }
     const settings = mailboxSettings(config);

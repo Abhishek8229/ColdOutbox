@@ -577,11 +577,12 @@ export async function addManualSuppressions(
   return res.rows.map((r) => r.email_hash);
 }
 
-export type WithdrawResult = 'withdrawn' | 'not_suppressed' | 'imported_refusal';
+export type WithdrawResult = 'withdrawn' | 'not_suppressed' | 'imported_refusal' | 'recipient_request';
 
 /**
- * Withdraw a mistaken manual entry, with a reason. A refusal recorded in an
- * imported file stays: only a later stage with recipient history may review it.
+ * Withdraw a mistaken entry made by hand or from a delivery report, with a
+ * reason. A refusal recorded in an imported file and a recipient's own request
+ * to stop stay for good.
  */
 export async function withdrawManualSuppression(
   tx: Transaction,
@@ -593,7 +594,8 @@ export async function withdrawManualSuppression(
        for update`);
   const row = active.rows[0];
   if (!row) return 'not_suppressed';
-  if (row.reason !== 'manual') return 'imported_refusal';
+  if (row.reason === 'recipient_request') return 'recipient_request';
+  if (row.reason !== 'manual' && row.reason !== 'delivery_failure') return 'imported_refusal';
   // A file may have recorded a refusal while this manual entry already existed, in which case the import
   // added no entry of its own. The lead's history keeps the refusal, so it blocks the withdrawal too.
   const refused = await tx.execute(sql`

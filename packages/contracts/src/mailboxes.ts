@@ -185,6 +185,8 @@ export const conversationMessage = z.object({
   bodyState: z.enum(['stored', 'pending', 'not_kept', 'unreadable']),
   bodyTruncated: z.boolean(),
   removed: z.boolean(),
+  /** S04: an automated message, not a human reply. */
+  autoKind: z.enum(['delivery_report', 'out_of_office', 'auto_reply']).nullable(),
 });
 export type ConversationMessage = z.infer<typeof conversationMessage>;
 

@@ -299,6 +299,8 @@ export interface StoredMessageInput {
   unread: boolean;
   folder: 'inbox' | 'sent' | 'archive' | 'spam' | 'trash' | 'other';
   providerFolderId: string | null;
+  /** S04: an automated message (delivery report, absence or other automatic reply). */
+  autoKind?: 'delivery_report' | 'out_of_office' | 'auto_reply' | null;
 }
 
 export interface PersistItem {
@@ -374,12 +376,12 @@ export async function persistMessages(
         (workspace_id, mailbox_id, conversation_id, provider_message_id, provider_thread_id, provider_version,
          internet_message_id, in_reply_to, reference_ids, direction, from_address, from_name, to_addresses,
          cc_addresses, subject, sent_at, received_at, unread, folder, provider_folder_id, body_state, body_key_id,
-         body_sealed, body_truncated)
+         body_sealed, body_truncated, auto_kind)
       values (${workspaceId}, ${mailboxId}, ${conversationId}, ${m.providerMessageId}, ${m.providerThreadId},
               ${m.version}, ${m.internetMessageId}, ${m.inReplyTo}, ${sql.param(m.references)}::text[], ${m.direction},
               ${m.fromAddress}, ${m.fromName}, ${sql.param(m.to)}::text[], ${sql.param(m.cc)}::text[], ${m.subject},
               ${m.sentAt}, ${m.receivedAt}, ${m.unread}, ${m.folder}, ${m.providerFolderId}, ${body.state},
-              ${body.keyId}, ${body.sealed}, ${body.truncated})
+              ${body.keyId}, ${body.sealed}, ${body.truncated}, ${m.autoKind ?? null})
       on conflict (mailbox_id, provider_message_id) do update set
         conversation_id = coalesce(coldoutbox.mail_messages.conversation_id, excluded.conversation_id),
         -- A message held for review kept no recipients or reply headers; a kept one gets them now.
@@ -393,6 +395,7 @@ export async function persistMessages(
         folder = excluded.folder,
         provider_folder_id = excluded.provider_folder_id,
         removed_at = null,
+        auto_kind = coalesce(coldoutbox.mail_messages.auto_kind, excluded.auto_kind),
         body_state = case when coldoutbox.mail_messages.body_state = 'stored' then 'stored'
                           when excluded.conversation_id is null and coldoutbox.mail_messages.conversation_id is null then 'not_kept'
                           else excluded.body_state end,

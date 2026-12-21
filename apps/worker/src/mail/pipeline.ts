@@ -1,12 +1,17 @@
 import {
+  analyseMessage,
   counterparts,
   domainOf,
+  isDeliveryReportCandidate,
   isOutbound,
   matchMessage,
   sealingContext,
   subjectKey,
+  type AutoKind,
   type MatchContext,
   type MatchDecision,
+  type MessageSignal,
+  type SignalMessage,
 } from '@coldoutbox/core';
 import {
   conversationsByMessageIds,
@@ -18,6 +23,7 @@ import {
   leadsByAddress,
   mailboxAddresses,
   persistMessages,
+  recordSignal,
   saveCredential,
   saveSyncPosition,
   stillSyncing,
@@ -105,6 +111,20 @@ export interface Classified {
   meta: NormalizedMessage;
   decision: MatchDecision;
   stored: { bodyState: string } | undefined;
+  /** S04: looks like a delivery report; its text is read (never stored unless kept) to find the recipient. */
+  report: boolean;
+  /** S04: the lead who sent it, when the sender is one. */
+  fromLeadId: string | null;
+}
+
+/** The parts of a message the S04 signal rules read. */
+export function signalMessage(meta: NormalizedMessage, own: ReadonlySet<string>): SignalMessage {
+  return {
+    direction: isOutbound(meta, own) ? 'outbound' : 'inbound',
+    from: meta.from?.address ?? null,
+    subject: meta.subject,
+    headers: meta.autoHeaders ?? null,
+  };
 }
 
 /** Decide for a batch which messages are kept and where (core matching rules), in one read. */
@@ -142,6 +162,8 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
       meta,
       decision: matchMessage(meta.providerMessageId, meta, context),
       stored: stored.get(meta.providerMessageId),
+      report: isDeliveryReportCandidate(signalMessage(meta, own)),
+      fromLeadId: meta.from ? (context.leadByAddress.get(meta.from.address) ?? null) : null,
     }));
     // A thread or reply that starts in this same batch: later messages of it belong too.
     for (let pass = 0; pass < 3; pass += 1) {
@@ -177,7 +199,11 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
   });
 }
 
-export function storedInput(meta: NormalizedMessage, own: Set<string>): StoredMessageInput {
+export function storedInput(
+  meta: NormalizedMessage,
+  own: Set<string>,
+  autoKind: AutoKind | null = null,
+): StoredMessageInput {
   return {
     providerMessageId: meta.providerMessageId,
     providerThreadId: meta.providerThreadId,
@@ -198,6 +224,7 @@ export function storedInput(meta: NormalizedMessage, own: Set<string>): StoredMe
     unread: meta.unread,
     folder: meta.folder,
     providerFolderId: meta.providerFolderId,
+    autoKind,
   };
 }
 
@@ -241,6 +268,18 @@ export async function save(
   let kept = 0;
   await commit(ctx, async (tx) => {
     const own = await mailboxAddresses(tx, ctx.workspaceId, ctx.mailboxId);
+    // S04 signals first, so kept messages are labelled as automated in the same save.
+    const signals = new Map<string, MessageSignal>();
+    for (const c of classified) {
+      if (!signalApplies(c)) continue;
+      const body = bodies.get(c.meta.providerMessageId)?.text ?? null;
+      signals.set(
+        c.meta.providerMessageId,
+        analyseMessage({ ...signalMessage(c.meta, own), receivedAt: c.meta.receivedAt }, body, {
+          fromLead: c.fromLeadId !== null,
+        }),
+      );
+    }
     const items: PersistItem[] = [];
     for (const c of classified) {
       if (c.decision.kind === 'exclude') continue;
@@ -248,15 +287,21 @@ export async function save(
         ? seal(ctx, c.meta.providerMessageId, bodies.get(c.meta.providerMessageId) ?? null)
         : null;
       items.push({
-        message: c.decision.kind === 'review' ? heldInput(c.meta, own) : storedInput(c.meta, own),
+        message:
+          c.decision.kind === 'review'
+            ? heldInput(c.meta, own)
+            : storedInput(c.meta, own, autoKindOf(signals.get(c.meta.providerMessageId))),
         decision: c.decision,
         body: fetched,
       });
     }
     const result = await persistMessages(tx, ctx.workspaceId, ctx.mailboxId, items);
     kept = result.saved;
+    await recordSignals(ctx, tx, classified, signals, own);
     // Subject-only possibilities, including conversations this same batch just started: held for review.
-    const leftovers = classified.filter((c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work');
+    const leftovers = classified.filter(
+      (c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work' && !c.report,
+    );
     if (leftovers.length > 0) {
       const subjects = await conversationsBySubject(
         tx,
@@ -292,3 +337,77 @@ export async function save(
 
 /** Kept messages that still need their body (newly kept, or stored before a body could be read). */
 export const needsBody = (c: Classified): boolean => c.decision.kind === 'include' && c.stored?.bodyState !== 'stored';
+
+/**
+ * A delivery report outside any kept conversation: its text is read once to
+ * find the recipient and the reason, and never stored.
+ */
+export const needsReportBody = (c: Classified): boolean =>
+  c.report && c.decision.kind === 'exclude' && c.decision.reason === 'not_work';
+
+/** Signals are read from kept messages and from delivery reports outside a kept conversation. */
+const signalApplies = (c: Classified): boolean => c.decision.kind === 'include' || needsReportBody(c);
+
+function autoKindOf(signal: MessageSignal | undefined): AutoKind | null {
+  if (!signal) return null;
+  if (signal.kind === 'delivery_report') return 'delivery_report';
+  if (signal.kind === 'out_of_office') return 'out_of_office';
+  if (signal.kind === 'auto_reply') return 'auto_reply';
+  return null;
+}
+
+/**
+ * Record the protection each signal calls for (S04), in the saving
+ * transaction. A report is tied to its recipients by the report itself; when
+ * it names none, to the single lead of the conversation it arrived in.
+ */
+async function recordSignals(
+  ctx: SyncContext,
+  tx: Transaction,
+  classified: Classified[],
+  signals: Map<string, MessageSignal>,
+  own: ReadonlySet<string>,
+): Promise<void> {
+  for (const c of classified) {
+    const signal = signals.get(c.meta.providerMessageId);
+    if (!signal || signal.kind === 'none') continue;
+    const base = {
+      mailboxId: ctx.mailboxId,
+      mailboxEmail: ctx.mailboxEmail,
+      providerMessageId: c.meta.providerMessageId,
+      occurredAt: c.meta.receivedAt,
+    };
+    if (signal.kind === 'delivery_report') {
+      const recipients = signal.recipients.filter((r) => !own.has(r));
+      const single =
+        c.decision.kind === 'include' && c.decision.leadIds.length === 1 ? c.decision.leadIds[0] : undefined;
+      if (recipients.length === 0) {
+        await recordSignal(tx, ctx.workspaceId, {
+          ...base,
+          ...(single ? { leadId: single } : {}),
+          signal: { kind: 'delivery_failure', recipient: null, verdict: signal.verdict },
+        });
+        continue;
+      }
+      for (const recipient of recipients) {
+        await recordSignal(tx, ctx.workspaceId, {
+          ...base,
+          signal: { kind: 'delivery_failure', recipient, verdict: signal.verdict },
+        });
+      }
+      continue;
+    }
+    const sender = c.meta.from?.address;
+    if (!sender || own.has(sender) || c.decision.kind !== 'include') continue;
+    if (signal.kind === 'out_of_office') {
+      await recordSignal(tx, ctx.workspaceId, {
+        ...base,
+        signal: { kind: 'out_of_office', recipient: sender, returnOn: signal.returnOn },
+      });
+    } else if (signal.kind === 'auto_reply') {
+      await recordSignal(tx, ctx.workspaceId, { ...base, signal: { kind: 'auto_reply', recipient: sender } });
+    } else {
+      await recordSignal(tx, ctx.workspaceId, { ...base, signal: { kind: 'stop_request', recipient: sender } });
+    }
+  }
+}

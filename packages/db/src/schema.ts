@@ -295,7 +295,7 @@ export const activityEvents = appSchema.table(
     unique('activity_events_workspace_id_unique').on(table.workspaceId, table.id),
     check(
       'activity_events_subject_type_check',
-      sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view', 'mailbox', 'conversation')`,
+      sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view', 'mailbox', 'conversation', 'hold', 'company', 'domain', 'integration')`,
     ),
     check(
       'activity_events_text_check',
@@ -626,7 +626,9 @@ export const leadTags = appSchema.table(
   ],
 );
 
-export const SUPPRESSION_REASONS = ['manual', 'imported_refusal'] as const;
+export const SUPPRESSION_REASONS = ['manual', 'imported_refusal', 'recipient_request', 'delivery_failure'] as const;
+/** Reasons a person may withdraw (owners, with a reason). A recipient's own request and an imported refusal never. */
+export const WITHDRAWABLE_SUPPRESSIONS = ['manual', 'delivery_failure'] as const;
 
 /**
  * The workspace's do-not-contact list. Kept apart from leads, by a one-way
@@ -643,6 +645,8 @@ export const suppressions = appSchema.table(
     reason: text('reason').$type<(typeof SUPPRESSION_REASONS)[number]>().notNull(),
     note: text('note'),
     importId: uuid('import_id'),
+    /** S04: the delivery report that caused a delivery_failure entry. */
+    eventId: uuid('event_id'),
     createdBy: uuid('created_by'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
@@ -659,7 +663,7 @@ export const suppressions = appSchema.table(
     check('suppressions_note_check', sql`${table.note} is null or char_length(${table.note}) <= 300`),
     check(
       'suppressions_withdrawn_check',
-      sql`(${table.withdrawnAt} is null) = (${table.withdrawnBy} is null) and (${table.withdrawnAt} is null or ${table.reason} = 'manual')`,
+      sql`(${table.withdrawnAt} is null) = (${table.withdrawnBy} is null) and (${table.withdrawnAt} is null or ${table.reason} in ('manual', 'delivery_failure'))`,
     ),
   ],
 );
@@ -1160,6 +1164,7 @@ export const mailConversations = appSchema.table(
 export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
 export const MESSAGE_FOLDERS = ['inbox', 'sent', 'archive', 'spam', 'trash', 'other'] as const;
 export const BODY_STATES = ['stored', 'pending', 'not_kept'] as const;
+export const AUTO_KIND_VALUES = ['delivery_report', 'out_of_office', 'auto_reply'] as const;
 
 /**
  * One kept message. Unique by mailbox and provider message ID, so a repeated
@@ -1207,6 +1212,8 @@ export const mailMessages = appSchema.table(
     bodySealed: bytea('body_sealed'),
     bodyTruncated: boolean('body_truncated').notNull().default(false),
     removedAt: timestamp('removed_at', { withTimezone: true }),
+    /** S04: an automated message (delivery report, absence or other automatic reply), never a human reply. */
+    autoKind: text('auto_kind').$type<(typeof AUTO_KIND_VALUES)[number]>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -1231,6 +1238,7 @@ export const mailMessages = appSchema.table(
     check('mail_messages_direction_check', inList('direction', MESSAGE_DIRECTIONS)),
     check('mail_messages_folder_check', inList('folder', MESSAGE_FOLDERS)),
     check('mail_messages_body_state_check', inList('body_state', BODY_STATES)),
+    check('mail_messages_auto_kind_check', sql`${table.autoKind} is null or ${inList('auto_kind', AUTO_KIND_VALUES)}`),
     check(
       'mail_messages_body_check',
       sql`(${table.bodyState} = 'stored') = (${table.bodySealed} is not null) and (${table.bodySealed} is null) = (${table.bodyKeyId} is null)`,
@@ -1331,5 +1339,226 @@ export const mailDismissed = appSchema.table(
       foreignColumns: [mailboxes.workspaceId, mailboxes.id],
     }).onDelete('cascade'),
     check('mail_dismissed_hash_check', sha256Hex('message_hash')),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S04: domain health, protection and recipient history. Row security in
+// 0021_s04_protection_row_security.sql. Recipient events and holds are kept
+// apart from leads and mailboxes, keyed by what they protect (an address
+// hash, a company key, a mailbox address, a domain), so deleting, archiving,
+// re-importing, removing a mailbox or reconnecting never clears one.
+// ---------------------------------------------------------------------------
+
+export const RECIPIENT_EVENT_KINDS = ['delivery_failure', 'out_of_office', 'auto_reply', 'stop_request'] as const;
+export const FAILURE_CATEGORY_VALUES = ['permanent', 'temporary', 'sender_restriction', 'unclear'] as const;
+export const FAILURE_SCOPE_VALUES = ['recipient', 'recipient_domain', 'sender', 'sender_domain', 'unknown'] as const;
+
+/**
+ * Recipient history from mail (1.08, 1.09, 1.54): one row per delivery report
+ * or automatic reply and recipient. Unique by the message (a hash of mailbox
+ * and provider message ID) and recipient, so the same report seen twice, by a
+ * rebuild or a moved message, is recorded and acted on once. Append-only.
+ * Holds no message text: only fixed reason codes and the status code.
+ */
+export const recipientEvents = appSchema.table(
+  'recipient_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    /** The mailbox it arrived in. No foreign key: the history outlives a removed mailbox. */
+    mailboxId: uuid('mailbox_id').notNull(),
+    /** The sending mailbox's address at the time, for sender restrictions. */
+    mailboxEmail: text('mailbox_email').notNull(),
+    messageHash: text('message_hash').notNull(),
+    /** The recipient's address hash in this workspace (same as leads.email_hash), when known. */
+    recipientHash: text('recipient_hash'),
+    recipientDomain: text('recipient_domain'),
+    kind: text('kind').$type<(typeof RECIPIENT_EVENT_KINDS)[number]>().notNull(),
+    category: text('category').$type<(typeof FAILURE_CATEGORY_VALUES)[number]>(),
+    scope: text('scope').$type<(typeof FAILURE_SCOPE_VALUES)[number]>(),
+    reasonCode: text('reason_code'),
+    statusCode: text('status_code'),
+    returnOn: date('return_on', { mode: 'string' }),
+    occurredAt: timestamp('occurred_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('recipient_events_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({
+      name: 'recipient_events_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    uniqueIndex('recipient_events_once_unique').on(
+      table.workspaceId,
+      table.messageHash,
+      sql`coalesce(recipient_hash, '')`,
+    ),
+    index('recipient_events_recipient_idx').on(table.workspaceId, table.recipientHash, table.occurredAt.desc()),
+    index('recipient_events_recent_idx').on(table.workspaceId, table.occurredAt.desc()),
+    check('recipient_events_kind_check', inList('kind', RECIPIENT_EVENT_KINDS)),
+    check('recipient_events_hash_check', sha256Hex('message_hash')),
+    check(
+      'recipient_events_recipient_check',
+      sql`${table.recipientHash} is null or ${table.recipientHash} ~ '^[0-9a-f]{64}$'`,
+    ),
+    check(
+      'recipient_events_failure_check',
+      sql`(${table.kind} = 'delivery_failure') = (${table.category} is not null)
+      and (${table.category} is null or ${inList('category', FAILURE_CATEGORY_VALUES)})
+      and (${table.scope} is null or ${inList('scope', FAILURE_SCOPE_VALUES)})`,
+    ),
+    check(
+      'recipient_events_text_check',
+      sql`coalesce(char_length(${table.reasonCode}), 0) <= 40 and coalesce(char_length(${table.recipientDomain}), 0) <= 253
+      and (${table.statusCode} is null or ${table.statusCode} ~ '^[245][.][0-9]{1,3}[.][0-9]{1,3}$')
+      and char_length(${table.mailboxEmail}) <= 254`,
+    ),
+  ],
+);
+
+export const HOLD_SCOPE_VALUES = ['lead', 'company', 'mailbox', 'domain'] as const;
+export const HOLD_REASON_VALUES = [
+  'delivery_delayed',
+  'delivery_unclear',
+  'out_of_office',
+  'opt_out_review',
+  'provider_restriction',
+  'sender_authentication',
+  'sender_policy',
+  'blocklist_listing',
+  'manual',
+] as const;
+export const HOLD_SOURCE_VALUES = ['mail', 'blocklist', 'person'] as const;
+
+/**
+ * Holds on a recipient, a company, a sending mailbox or a sending domain
+ * (1.08, 1.17, 1.31, 1.54). At most one active hold per target and reason.
+ * Never deleted; released by a person with a reason (an out-of-office hold
+ * also stops applying after its return date). A trigger keeps everything but
+ * the release, the return date and the latest event fixed.
+ */
+export const protectionHolds = appSchema.table(
+  'protection_holds',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    scope: text('scope').$type<(typeof HOLD_SCOPE_VALUES)[number]>().notNull(),
+    /** lead: address hash; company: group key; mailbox: address; domain: domain name. */
+    targetKey: text('target_key').notNull(),
+    reason: text('reason').$type<(typeof HOLD_REASON_VALUES)[number]>().notNull(),
+    source: text('source').$type<(typeof HOLD_SOURCE_VALUES)[number]>().notNull(),
+    /** A status code or blocklist count; fixed vocabulary, never provider text. */
+    detail: text('detail'),
+    note: text('note'),
+    untilOn: date('until_on', { mode: 'string' }),
+    eventId: uuid('event_id'),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    releasedBy: uuid('released_by'),
+    releaseNote: text('release_note'),
+  },
+  (table) => [
+    unique('protection_holds_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({
+      name: 'protection_holds_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    uniqueIndex('protection_holds_active_unique')
+      .on(table.workspaceId, table.scope, table.targetKey, table.reason)
+      .where(sql`released_at is null`),
+    index('protection_holds_target_idx').on(table.workspaceId, table.scope, table.targetKey),
+    check('protection_holds_scope_check', inList('scope', HOLD_SCOPE_VALUES)),
+    check('protection_holds_reason_check', inList('reason', HOLD_REASON_VALUES)),
+    check('protection_holds_source_check', inList('source', HOLD_SOURCE_VALUES)),
+    check(
+      'protection_holds_target_check',
+      sql`char_length(${table.targetKey}) between 1 and 260 and (${table.scope} <> 'lead' or ${table.targetKey} ~ '^[0-9a-f]{64}$')`,
+    ),
+    check(
+      'protection_holds_released_check',
+      sql`(${table.releasedAt} is null) = (${table.releasedBy} is null) and (${table.releasedAt} is null) = (${table.releaseNote} is null)`,
+    ),
+    check(
+      'protection_holds_text_check',
+      sql`coalesce(char_length(${table.note}), 0) <= 300 and coalesce(char_length(${table.releaseNote}), 0) <= 300 and coalesce(char_length(${table.detail}), 0) <= 60`,
+    ),
+  ],
+);
+
+/**
+ * Domain health and blocklist results per workspace and sending domain (1.03,
+ * 2.05). Kept per workspace like lead domain checks, so nothing one customer
+ * learns is shown to another. DKIM selectors are the workspace's own additions
+ * to the providers' defaults.
+ */
+export const senderDomains = appSchema.table(
+  'sender_domains',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    domain: text('domain').notNull(),
+    dkimSelectors: text('dkim_selectors')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    health: jsonb('health').$type<Record<string, unknown>[]>(),
+    healthMethod: text('health_method').$type<'dns' | 'fixture' | 'none'>(),
+    healthCheckedAt: timestamp('health_checked_at', { withTimezone: true }),
+    healthRequestedAt: timestamp('health_requested_at', { withTimezone: true }),
+    blocklistState: text('blocklist_state'),
+    blocklistListed: jsonb('blocklist_listed').$type<string[]>().notNull().default([]),
+    blocklistCheckedAt: timestamp('blocklist_checked_at', { withTimezone: true }),
+    blocklistFetchedAt: timestamp('blocklist_fetched_at', { withTimezone: true }),
+    blocklistSimulated: boolean('blocklist_simulated').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'sender_domains_pkey', columns: [table.workspaceId, table.domain] }),
+    foreignKey({ name: 'sender_domains_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check(
+      'sender_domains_domain_check',
+      sql`char_length(${table.domain}) between 3 and 253 and ${table.domain} = lower(${table.domain})`,
+    ),
+    check(
+      'sender_domains_method_check',
+      sql`${table.healthMethod} is null or ${table.healthMethod} in ('dns', 'fixture', 'none')`,
+    ),
+    check('sender_domains_selectors_check', sql`cardinality(${table.dkimSelectors}) <= 10`),
+    check('sender_domains_health_check', sql`${table.health} is null or jsonb_typeof(${table.health}) = 'array'`),
+  ],
+);
+
+export const INTEGRATION_PROVIDERS = ['hetrixtools'] as const;
+
+/**
+ * A workspace's own account at an outside service (2.05: HetrixTools). The API
+ * key is sealed under the external keys (packages/runtime/src/sealed.ts), bound
+ * to the workspace, and never returned. One account is never shared between
+ * workspaces.
+ */
+export const workspaceIntegrations = appSchema.table(
+  'workspace_integrations',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    provider: text('provider').$type<(typeof INTEGRATION_PROVIDERS)[number]>().notNull(),
+    keyId: text('key_id').notNull(),
+    sealed: bytea('sealed').notNull(),
+    configuredBy: uuid('configured_by'),
+    configuredAt: timestamp('configured_at', { withTimezone: true }).notNull().defaultNow(),
+    lastStatus: text('last_status'),
+    lastCheckedAt: timestamp('last_checked_at', { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ name: 'workspace_integrations_pkey', columns: [table.workspaceId, table.provider] }),
+    foreignKey({
+      name: 'workspace_integrations_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check('workspace_integrations_provider_check', inList('provider', INTEGRATION_PROVIDERS)),
+    check('workspace_integrations_size_check', sql`octet_length(${table.sealed}) <= 4096`),
   ],
 );

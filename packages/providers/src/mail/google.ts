@@ -1,7 +1,9 @@
 import { gmail, type gmail_v1 } from '@googleapis/gmail';
 import { CodeChallengeMethod, OAuth2Client } from 'google-auth-library';
 import {
+  AUTO_HEADER_NAMES,
   addressKey,
+  autoHeadersFrom,
   cleanDisplayName,
   cleanSubject,
   normalizeMessageId,
@@ -69,7 +71,18 @@ interface GoogleCredential {
 }
 
 const REQUEST = { retry: false, timeout: 30_000 } as const;
-const METADATA_HEADERS = ['From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'In-Reply-To', 'References'];
+const METADATA_HEADERS = [
+  'From',
+  'To',
+  'Cc',
+  'Subject',
+  'Date',
+  'Message-ID',
+  'In-Reply-To',
+  'References',
+  // S04: automated mail (delivery reports, automatic replies).
+  ...AUTO_HEADER_NAMES,
+];
 /** A body larger than this (bytes as Gmail reports them) is not downloaded. */
 const MAX_BODY_BYTES = 2_000_000;
 
@@ -197,6 +210,7 @@ export function normalizeGmailMessage(message: gmail_v1.Schema$Message): Normali
     folder: folderOf(labels),
     providerFolderId: null,
     draft: labels.includes('DRAFT'),
+    autoHeaders: autoHeadersFrom((name) => header(headers, name)),
   };
 }
 

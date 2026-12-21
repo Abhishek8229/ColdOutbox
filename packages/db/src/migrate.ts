@@ -152,6 +152,9 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     `do $$ begin if to_regclass('${APP_SCHEMA}.suppressions') is not null then revoke delete, truncate on ${app}.suppressions from ${role}; end if; end $$`,
     // S02 cleanup: links from bulk changes to each lead are part of the history, so append-only too.
     `do $$ begin if to_regclass('${APP_SCHEMA}.lead_activity') is not null then revoke update, delete, truncate on ${app}.lead_activity from ${role}; end if; end $$`,
+    // S04: recipient history from mail is append-only, and holds are released, never deleted.
+    `do $$ begin if to_regclass('${APP_SCHEMA}.recipient_events') is not null then revoke update, delete, truncate on ${app}.recipient_events from ${role}; end if; end $$`,
+    `do $$ begin if to_regclass('${APP_SCHEMA}.protection_holds') is not null then revoke delete, truncate on ${app}.protection_holds from ${role}; end if; end $$`,
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
     // so the first searches do not run on empty statistics. It calls an owner-owned function for
     // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,

@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { PRIORITY_LABELS, type Priority } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { COMPANY_GROUP } from './company-group.ts';
 
 /**
  * Lead search, filters, sorting and counts. One filter builder serves the
@@ -36,6 +37,7 @@ export const ATTENTION_FILTERS = [
   'no_company',
   'domain_problem',
   'domain_unchecked',
+  'on_hold',
 ] as const;
 export type AttentionFilter = (typeof ATTENTION_FILTERS)[number];
 
@@ -79,6 +81,12 @@ const textArray = (values: readonly string[]): SQL => sql`${sql.param(values)}::
 const uuidArray = (values: readonly string[]): SQL => sql`${sql.param(values)}::uuid[]`;
 const intArray = (values: readonly number[]): SQL => sql`${sql.param(values)}::int[]`;
 
+/** An active hold on the lead or on its company group (an expired out-of-office hold no longer applies). */
+export const ON_HOLD_SQL = sql`exists (select 1 from coldoutbox.protection_holds h
+    where h.workspace_id = l.workspace_id and h.released_at is null
+      and (h.reason <> 'out_of_office' or h.until_on is null or h.until_on >= current_date)
+      and ((h.scope = 'lead' and h.target_key = l.email_hash) or (h.scope = 'company' and h.target_key = ${COMPANY_GROUP})))`;
+
 const ATTENTION_SQL: Record<AttentionFilter, SQL> = {
   do_not_contact: sql`exists (select 1 from coldoutbox.suppressions s
     where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null)`,
@@ -104,6 +112,8 @@ const ATTENTION_SQL: Record<AttentionFilter, SQL> = {
       and (d.domain_state = 'not_found' or d.mail_route in ('null_mx', 'none')))`,
   domain_unchecked: sql`not exists (select 1 from coldoutbox.domain_checks d
     where d.workspace_id = l.workspace_id and d.domain = l.email_domain and d.failure is null)`,
+  // S04: an active hold on the person (delivery, absence, possible stop request) or their company.
+  on_hold: ON_HOLD_SQL,
 };
 
 /** The WHERE clause for a filter, always limited to one workspace. */
@@ -229,6 +239,7 @@ export interface LeadListRow {
   updated_at: string;
   version: number;
   suppressed: boolean;
+  on_hold: boolean;
   tags: string[] | null;
   sources: string[] | null;
   supplier: string | null;
@@ -254,6 +265,7 @@ export const LIST_COLUMNS = sql`
   l.archived_at::text as archived_at, l.created_at::text as created_at, l.updated_at::text as updated_at, l.version,
   exists (select 1 from coldoutbox.suppressions s
     where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null) as suppressed,
+  ${ON_HOLD_SQL} as on_hold,
   (select array_agg(t.name order by t.name_key) from coldoutbox.lead_tags lt
      join coldoutbox.tags t on t.workspace_id = lt.workspace_id and t.id = lt.tag_id
     where lt.workspace_id = l.workspace_id and lt.lead_id = l.id) as tags,

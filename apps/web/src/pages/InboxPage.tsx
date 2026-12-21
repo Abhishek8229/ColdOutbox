@@ -12,6 +12,7 @@ import {
 } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { AUTO_KIND_LABELS } from '@coldoutbox/core';
 import { Badge, n, plural } from '../components/leads.tsx';
 import { FOLDER_LABEL, STATUS_LABEL, ago, providerLabel } from '../mail-text.ts';
 
@@ -450,6 +451,14 @@ function MessageItem({ message: m }: { message: ConversationMessage }) {
           <Badge tone="muted">{FOLDER_LABEL[m.folder] ?? m.folder}</Badge>
         ) : null}
         {m.removed ? <Badge tone="muted">No longer in the mailbox</Badge> : null}
+        {m.autoKind ? (
+          <Badge
+            tone={m.autoKind === 'delivery_report' ? 'down' : 'info'}
+            title="Automated. Not counted as a human reply."
+          >
+            {AUTO_KIND_LABELS[m.autoKind]}
+          </Badge>
+        ) : null}
       </p>
       {m.body !== null ? (
         // Plain text only: React escapes it, and nothing in it is a link, image or markup.

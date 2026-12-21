@@ -7,11 +7,13 @@ export function MailGate({
   permission,
   children,
 }: {
-  permission: 'mailboxes.view' | 'inbox.read';
+  permission: 'mailboxes.view' | 'inbox.read' | 'deliverability.view';
   children: ReactNode;
 }) {
   const { workspace } = useWorkspaceOutlet();
-  useDocumentTitle(`${permission === 'inbox.read' ? 'Inbox' : 'Mailboxes'} · ${workspace.name}`);
+  useDocumentTitle(
+    `${permission === 'inbox.read' ? 'Inbox' : permission === 'deliverability.view' ? 'Deliverability' : 'Mailboxes'} · ${workspace.name}`,
+  );
   if (workspace.permissions.includes(permission)) return children;
   return (
     <section className="empty-state" aria-labelledby="no-mail-access">

@@ -10,7 +10,15 @@ import {
   SUPPLIER_CLASS_LABELS,
   TARGETS,
 } from '@coldoutbox/core';
-import { getLead, getLeadConversations, markDoNotContact, withdrawDoNotContact } from '../api.ts';
+import {
+  confirmOptOut,
+  getLead,
+  getLeadConversations,
+  holdLead,
+  markDoNotContact,
+  withdrawDoNotContact,
+} from '../api.ts';
+import { EventList, HoldItem, HoldList, RequiredNote, SUPPRESSION_REASON_TEXT } from '../components/protection.tsx';
 import { workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
@@ -179,6 +187,7 @@ export function LeadDrawer({
             </p>
           ) : null}
           <SuppressionActions lead={d} workspaceId={workspaceId} permissions={permissions} onChanged={onChanged} />
+          <LeadProtection lead={d} workspaceId={workspaceId} permissions={permissions} onChanged={onChanged} />
           {extras.renderActions?.(d)}
           {extras.renderLists?.(d)}
 
@@ -326,7 +335,7 @@ export function LeadDrawer({
               <ul className="plain-list">
                 {d.suppressions.map((s) => (
                   <li key={s.id}>
-                    {s.reason === 'imported_refusal' ? 'Refusal recorded in an imported file' : 'Marked by hand'}
+                    {SUPPRESSION_REASON_TEXT[s.reason].label}
                     {s.createdBy ? ` by ${s.createdBy}` : ''} · {formatDateTime(s.createdAt)}
                     {s.note ? ` · “${s.note}”` : ''}
                     {s.withdrawnAt
@@ -396,7 +405,9 @@ function SuppressionActions({
   const canMark = permissions.includes('leads.suppress') && !lead.suppressed;
   // A refusal a file recorded keeps the block even when a manual entry came first (the server refuses too).
   const canWithdraw =
-    permissions.includes('leads.unsuppress') && active?.reason === 'manual' && lead.prior.state !== 'not_interested';
+    permissions.includes('leads.unsuppress') &&
+    (active?.reason === 'manual' || active?.reason === 'delivery_failure') &&
+    lead.prior.state !== 'not_interested';
   if (!canMark && !canWithdraw) return null;
   return (
     <div className="actions">
@@ -515,5 +526,166 @@ function LeadConversations({ workspaceId, leadId }: { workspaceId: string; leadI
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * Holds and recipient history for this person (S04): delivery reports,
+ * automatic replies, a possible stop request to confirm, holds on the person
+ * and their company, and a link to the company profile.
+ */
+function LeadProtection({
+  lead,
+  workspaceId,
+  permissions,
+  onChanged,
+}: {
+  lead: LeadDetail;
+  workspaceId: string;
+  permissions: readonly string[];
+  onChanged: (() => void) | undefined;
+}) {
+  const client = useQueryClient();
+  const [open, setOpen] = useState<'hold' | 'opt_out' | null>(null);
+  const [note, setNote] = useState('');
+  const p = lead.protection;
+  const refresh = async () => {
+    await client.invalidateQueries({ queryKey: leadKey(workspaceId, lead.id) });
+    onChanged?.();
+  };
+  const action = useMutation({
+    mutationFn: () =>
+      open === 'opt_out'
+        ? confirmOptOut(workspaceId, lead.id, note.trim() || undefined)
+        : holdLead(workspaceId, lead.id, note),
+    onSuccess: (next) => {
+      client.setQueryData(leadKey(workspaceId, lead.id), next);
+      setOpen(null);
+      setNote('');
+      onChanged?.();
+    },
+  });
+  const active = p.holds.filter((h) => !h.releasedAt);
+  const released = p.holds.filter((h) => h.releasedAt);
+  const review = active.find((h) => h.reason === 'opt_out_review');
+  const canHold =
+    permissions.includes('holds.manage') && !active.some((h) => h.scope === 'lead' && h.reason === 'manual');
+  const canOptOut = permissions.includes('leads.suppress');
+  return (
+    <Section title="Holds and recipient history">
+      {active.some((h) => h.applies) ? (
+        <p className="notice notice--warn">
+          On hold. Nothing goes out to this person until each hold below is resolved.
+        </p>
+      ) : null}
+      {review && canOptOut ? (
+        <div className="notice notice--warn">
+          <p>A reply from this person may ask you to stop. Read it, then decide.</p>
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--danger btn--small"
+              onClick={() => {
+                action.reset();
+                setOpen('opt_out');
+              }}
+            >
+              Confirm opt-out
+            </button>
+          </div>
+        </div>
+      ) : null}
+      {active.length > 0 ? (
+        <ul className="hold-list" aria-label="Holds on this person and company">
+          {active.map((h) => (
+            <HoldItem key={h.id} workspaceId={workspaceId} hold={h} onChanged={() => void refresh()} />
+          ))}
+        </ul>
+      ) : (
+        <p className="faint">No hold on this person or their company.</p>
+      )}
+      {released.length > 0 ? (
+        <details>
+          <summary>Released holds ({released.length})</summary>
+          <HoldList
+            workspaceId={workspaceId}
+            holds={released}
+            onChanged={() => void refresh()}
+            label="Released holds"
+            empty=""
+          />
+        </details>
+      ) : null}
+      <EventList
+        workspaceId={workspaceId}
+        events={p.events}
+        showLead={false}
+        label="Recipient history from mail"
+        empty="No delivery reports or automatic replies from this person."
+      />
+      <div className="actions">
+        {p.companyGroup ? (
+          <Link
+            className="btn btn--secondary btn--small"
+            to={`/w/${workspaceId}/companies?key=${encodeURIComponent(p.companyGroup)}`}
+          >
+            Company profile
+          </Link>
+        ) : null}
+        {canHold ? (
+          <button
+            type="button"
+            className="btn btn--secondary btn--small"
+            onClick={() => {
+              action.reset();
+              setOpen('hold');
+            }}
+          >
+            Hold this person
+          </button>
+        ) : null}
+      </div>
+      <ConfirmDialog
+        open={open !== null}
+        title={open === 'opt_out' ? 'Confirm this person asked to stop?' : 'Hold this person?'}
+        confirmLabel={open === 'opt_out' ? 'Confirm opt-out' : 'Hold'}
+        tone={open === 'opt_out' ? 'danger' : 'primary'}
+        busy={action.isPending}
+        confirmDisabled={open === 'hold' && !isFilled(note)}
+        error={action.isError ? errorText(action.error) : null}
+        onConfirm={() => {
+          action.mutate();
+        }}
+        onClose={() => {
+          setOpen(null);
+        }}
+      >
+        {open === 'opt_out' ? (
+          <>
+            <p>
+              The address goes on the do-not-contact list as the person’s own request. It can never be withdrawn and
+              survives archiving, re-imports and mailbox changes.
+            </p>
+            <div className="field">
+              <label htmlFor={`${lead.id}-optout-note`}>Note (optional)</label>
+              <input
+                id={`${lead.id}-optout-note`}
+                className="input"
+                value={note}
+                maxLength={300}
+                onChange={(e) => {
+                  setNote(e.target.value);
+                }}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <p>Nothing goes out to this person until someone releases the hold. Releasing needs a reason too.</p>
+            <RequiredNote label="Why hold this person?" value={note} onChange={setNote} />
+          </>
+        )}
+      </ConfirmDialog>
+    </Section>
   );
 }

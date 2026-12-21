@@ -1,14 +1,37 @@
 # ColdOutbox coding-agent rules
 
-Read [PRD.md](PRD.md) for product decisions and [ARCHITECTURE.md](ARCHITECTURE.md) for design, build order and release checks. These rules apply throughout the repository. Use one source of truth. If your tool does not load this file automatically, read it explicitly before working. Check for overlapping instructions in the current directory and its parents. Avoid copying the same rules into other agent files.
+## Stage workflow
 
-## Start every task
+**From S04 onward, build the whole requested stage, run minimal checks on the changes, push once, open the pull request, report and stop.** The owner monitors GitHub Actions and decides what happens next. This replaces the milestone process recorded for S00–S03.
 
-1. Read the owner’s latest request. Respect the requested mode. Discussion, documentation, local coding, pushing, merging, deploying, spending and sending real mail are distinct actions. A local-only request stays local.
-2. Verify the repository root, current branch, `git status --short --branch`, pending changes, latest commit and any outstanding CI runs. Preserve other people’s work. Never discard, reset or overwrite unrelated changes.
-3. Find the relevant requirement IDs and the first unfinished [build stage](ARCHITECTURE.md#build-sequence). Identify the smallest useful change, affected permissions, failure cases and proof of success. When resuming, verify actual files and test evidence before trusting a progress note.
-4. Inspect installed scripts, lockfile and workflows. The three project documents describe planned behavior. Do not claim a command exists, a stack has been approved, a feature works or CI passed without evidence.
-5. Keep a brief plan. Explain material conflicts or changes in plain language. Fix routine issues independently. Ask only when a decision genuinely changes scope, cost, access, safety or irreversible state.
+These rules apply throughout the repository. Follow the owner's latest request. Ask only when a real blocker requires the owner's decision. Discussion, planning, local edits, stage delivery, fixes, merging, deployment and live operations are separate tasks. Keep local-only work local. Never start another stage automatically.
+
+1. **Set the scope.** Check the repository, branch, working tree and latest commit. Read the current entry in [PROGRESS.md](PROGRESS.md), the requested stage in the [build sequence](ARCHITECTURE.md#build-sequence) and its [requirements](PRD.md). Inspect only the code and configuration needed for that work. Preserve unrelated edits.
+2. **Implement first.** Use one short-lived branch from `main`. Finish the stage across all affected components, including necessary migrations and documentation. Carry any owner-supplied documentation changes for this stage on the same branch. Local commits are fine. Keep them local until the stage is built. No milestone pushes or interim pull requests.
+3. **Check the changes.** After implementation, use the [minimal local checks](#minimal-local-checks) below. Update the affected docs and record the actual status in [PROGRESS.md](PROGRESS.md). Report any genuine blocker. Never publish a partial stage as complete.
+4. **Publish once.** For an authorized stage delivery, stage only intended files. Check the staged changes for secrets, private data and unrelated files. Run `git diff --cached --check` before committing. Confirm the remote and branch, finish committing and record `git rev-parse HEAD`. Push the stage branch once and open one pull request against protected `main`. Opening the PR triggers the full GitHub checks. If the PR already exists, use it.
+5. **Report and stop immediately.** Give the stage, what changed, the local checks and their results, any limits, the commit ID and PR link. Include a short manual check only when useful. Say that the owner will check CI. End the task here.
+
+After the push, do not poll or watch CI, wait for jobs, start background monitors, fetch reports, retry runs, fix failures on your own, enable auto-merge or merge. Do not start a second push to add a PR number, CI link or status update. If publication fails, state exactly what succeeded and what remains.
+
+## Minimal local checks
+
+- Pick the smallest reliable check for the changed behavior. Prefer one existing focused test, a single relevant test file or a direct example. For documentation alone, check the edited text and links. Avoid running a broad command when a narrow check is available.
+- Where a change affects a safety rule, cover that specific risk with synthetic data. For example, check that reimporting an opted-out address keeps it blocked. For a changed workspace boundary, check that another workspace is denied. Add a focused regression case only where coverage is missing.
+- If a check exposes a defect in the change, fix it and rerun only that check. Report unrelated failures or unavailable checks honestly. Never claim a check passed without evidence.
+- Skip local `pnpm verify`, full suites, repository-wide builds or audits, code review passes, reviewer agents, repeated screenshot rounds and unrelated cleanup during stage work. Do not recreate the full suite by running its parts separately. Comprehensive testing or review is a separate task only when the owner requests it.
+
+## Follow-up requests
+
+- **Status or interruption.** Check the local branch, commits and working tree. If publication is uncertain, confirm the remote branch and PR once to avoid a duplicate push. Resume only unfinished authorized work. If the push succeeded and the PR is missing, open it without another push. If both exist, report and stop. Never resume an old CI wait.
+- **Owner requests a fix.** Use the reported failure or relevant log. Fix only its cause, run the smallest relevant check, push the correction once to the same branch, report and stop. The owner checks CI again.
+- **Owner requests a merge.** A passing CI result still requires the owner's explicit instruction to merge. Only on an explicit merge request, check the current PR head, base, applicable test merge result and required checks once. Merge only if all required jobs and branch protections are satisfied for that revision. If any result is missing, pending, stale or unsuccessful, report it and stop. After a successful merge, report the merge commit and stop. The owner monitors any run on `main`.
+
+## GitHub checks and branch protection
+
+Keep full CI on pull requests to `main` and on merged `main`. Preserve all seven jobs — `docs`, `quality`, `unit`, `integration`, `browser`, `build-smoke` and `gate`. The final gate must run even when a dependency fails. Missing, empty or failed required reports and skipped, neutral, cancelled or timed-out jobs cannot count as success.
+
+Never push directly to `main`, force-push, bypass protection, weaken tests, lower thresholds, remove jobs or hide failures. Preserve least-privilege workflow permissions, immutable action revisions or a reviewed workflow lockfile, and isolation of untrusted PR code from privileged credentials.
 
 ## Non-negotiable product behavior
 
@@ -23,60 +46,14 @@ Read [PRD.md](PRD.md) for product decisions and [ARCHITECTURE.md](ARCHITECTURE.m
 
 ## Working safely
 
-Use synthetic records and local provider doubles. No real mail, customer files, live model calls, paid checkout, production database writes, DNS or AWS changes without explicit authorization for that action. Never expose the founder’s addresses, exports, writing samples, cloud details, session cookies, tokens, keys or payment records in the public repository, logs, screenshots, issue comments, traces or test artifacts. Use placeholders and reserved example domains.
+Use isolated test data, synthetic records and local provider doubles. Preserve development data, imported leads, `.env`, authentication settings and unrelated Docker projects. Never read or change the old Tracker project as part of routine development. Real mail, live mailbox access or consent, customer files, live model calls, paid services, production writes, DNS changes and cloud operations each require explicit authorization.
 
-Stay inside the agreed module. Prefer a small reviewed dependency over a custom security mechanism. Check maintenance, license, compatibility, cost and data exposure first. Pin the resolved version. Apply permission checks on the server. Keep database changes backward compatible, include a recovery plan and test both fresh install and upgrade. Do not rewrite applied migrations.
+Never expose personal addresses, exports, writing samples, cloud details, cookies, tokens, keys or payment records in the public repository, logs, screenshots, issue comments, traces or test artifacts. Use placeholders and reserved example domains. Distinguish simulated results from live verification.
 
-If multiple agents are involved, assign non-overlapping ownership. One lead integrates, reviews, runs the full checks and owns pushes. No agent may start the next milestone while the current milestone’s CI is pending. Never have two agents independently edit the same migration or workflow.
+Keep permissions on the server. When adding a dependency, check maintenance, license, compatibility, cost and data exposure, and pin the resolved version. Prefer maintained libraries for security-sensitive operations. Keep migrations backward compatible, preserve recovery options and cover the changed migration's fresh-install and upgrade paths in CI. Never rewrite applied migrations.
 
-## Local proof before a development push
+## Repository
 
-These are the **target root scripts** for S00, not an installed toolchain. Establish and document them during bootstrap. Before that, validate Markdown, references and scope directly. Never create placeholder scripts or empty green jobs to satisfy a checklist.
-
-| Command                                            | Required result                                                                                                           |
-| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm install --frozen-lockfile`                   | Reproduce the locked dependency set. On first bootstrap, generate and review the lockfile before testing a clean install. |
-| `pnpm format:check`, `pnpm lint`, `pnpm typecheck` | Formatting, style and type safety pass across affected packages.                                                          |
-| `pnpm test`, `pnpm test:integration`               | Business rules, permissions, database locks, migrations and worker behavior pass.                                         |
-| `pnpm build`, `pnpm test:e2e`                      | Build the production bundle and exercise it in a browser with fake providers.                                             |
-| `pnpm test:smoke`                                  | Prove isolated startup, web readiness, worker heartbeat, database access and shutdown.                                    |
-| `pnpm verify`                                      | Run the complete applicable suite from a clean checkout. Report actual test counts and failures.                          |
-
-For every change, reproduce the issue or define the acceptance example, implement, run tests, inspect the result, fix and rerun. For UI changes open the actual feature on desktop and phone sizes. Check keyboard access, loading, empty, error and recovery states. Use synthetic screenshots only. For non-UI changes inspect the observable API, persisted state and logs. Add a regression test for each defect.
-
-**High-risk changes need direct evidence.** Exercise two workspaces, concurrent approvals, stale sessions, opt-out during scheduling, a reply before handoff, an interrupted send, raw outbound content, duplicate credit events and restore behavior as applicable. Never replace an untested live integration with a claim based on mocks.
-
-## GitHub progress rule
-
-During authorized development, **push every meaningful milestone and wait for every expected test to pass before continuing**. A milestone is a working, reviewable change with tests and updated documentation. Use a short-lived branch and a pull request to protected `main`. Do not flood history with cosmetic commits. Never force-push, hide failed checks or merge a failing change.
-
-1. Check the diff, staged files and secrets. Stage explicit files, run `git diff --cached --check`, commit with a meaningful message and record the full commit ID with `git rev-parse HEAD`. Verify the intended remote and branch. Only the lead pushes. For an authorized development task, push the reviewed commit to the intended branch and record its remote URL.
-2. Before pushing, ensure no preceding project milestone run is still queued or running. After pushing, verify the remote branch points to that exact ID. Freeze further feature work and pushes. Wait for all expected runs, including delayed ones.
-3. Compare the workflow and job list with the committed CI contract. Use `gh run list --commit <sha>`, `gh run watch <run-id> --exit-status`, `gh run view <run-id> --json headSha,event,conclusion,jobs,url` and `gh pr checks <pr> --watch` as applicable. Substitute actual IDs. Check each expected job and test report. One green run is insufficient.
-4. Verify the exact pushed head. For pull requests also verify the current GitHub test merge result for that head and base when applicable. Recheck if either changes. Require **success** from every expected test job. Missing, pending, skipped, neutral, cancelled, timed-out, stale and zero-test results are not passes. A green GitHub merge button alone is insufficient.
-5. If anything fails, inspect the failing logs and reproduce it locally. Wait for the remaining runs to finish before another push. Fix the cause, add regression coverage, rerun locally, push the correction and repeat the full gate on its new ID. A genuine infrastructure outage may justify a documented rerun on the same commit. Do not retry repeatedly until a flaky test happens to pass.
-6. If the agent cannot see the results or a required workflow never starts, diagnose permissions and triggers. Report a blocker if unresolved. Never assume success. Merge only when authorized and all checks pass. After a merge verify the actual new `main` commit and wait again before moving forward.
-
-### What to do after interruption
-
-Fetch current run evidence before resuming. Compare the local commit, remote branch head, open pull request and any test merge commit. If the last push is still running, resume waiting. If it failed, resume diagnosis. If another contributor changed the branch, inspect the changes and preserve them. Do not reuse an earlier green result or publish an unreviewed merge.
-
-### CI contract to establish at S00
-
-Use stable jobs for **quality**, **unit**, **integration**, **browser**, **build-smoke** and **gate**. Run the required suite on milestone pushes, pull requests and merged main. A documentation-only repository can start with a real **docs** check for parsing, links and scope IDs. Replace that bootstrap gate with the full suite when executable code lands and retain document checks. Do not require jobs that have no implementation. A missing workflow is never a successful run.
-
-The final gate runs even when a dependency fails. It must explicitly reject required jobs that did not succeed and missing test reports. Avoid path filters that silently skip required checks. Use minimum token permissions, immutable action revisions or a reviewed workflow lockfile, no live keys in tests and no execution of untrusted pull-request code with privileged credentials. Never weaken a test, lower a threshold, remove a job or use `continue-on-error` to make a change pass./
-
-References — [GitHub check behavior](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks), [workflow security](https://docs.github.com/en/actions/reference/security/secure-use), [run monitoring](https://cli.github.com/manual/gh_run_watch), [pull request checks](https://cli.github.com/manual/gh_pr_checks).
-
-- Repository: Abhishek8229/ColdOutbox
-- Remote: https://github.com/Abhishek8229/ColdOutbox.git
-- Default branch: main
-- Local directory: D:\ColdOutbox
-- Git operations: Fetch, pull, commit and push with appropriate authentication.
-
-## Finish and hand over
-
-Update the affected requirement, architecture decision or setup instructions when behavior changes. Record progress in the existing project tracker or pull request. Do not invent a second feature list. For a local-only task, report directly to the owner.
-
-Report the stage and requirement IDs, what changed, tests actually run, observed results, known gaps, commit ID and CI links if applicable, and the next unfinished step. Distinguish local proof, simulated provider proof, real provider proof and deployment. A milestone with unresolved failures stays open. Never describe draft documentation as a completed build.
+- [Abhishek8229/ColdOutbox](https://github.com/Abhishek8229/ColdOutbox) uses protected `main`.
+- Confirm the repository root and the intended remote, `https://github.com/Abhishek8229/ColdOutbox.git` or its SSH equivalent.
+- Maintain these instructions here. The [architecture](ARCHITECTURE.md) defines design and release criteria, and the [progress log](PROGRESS.md) records evidence. Historical procedures in that log do not define the current workflow.

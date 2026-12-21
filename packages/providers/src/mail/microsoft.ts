@@ -10,6 +10,7 @@ import {
 import {
   MICROSOFT_CONSUMER_TENANT,
   addressKey,
+  autoHeadersFrom,
   cleanDisplayName,
   cleanSubject,
   normalizeMessageId,
@@ -436,6 +437,7 @@ export function openGraphSession(client: MicrosoftClient, endpoints: MicrosoftEn
         return {
           inReplyTo: parseMessageIds(value('In-Reply-To'), 1)[0] ?? null,
           references: parseMessageIds(value('References')),
+          autoHeaders: autoHeadersFrom(value),
           body: options.body ? safeBody(html ? { html: content } : { text: content }) : null,
           ...(options.body
             ? {

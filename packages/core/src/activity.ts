@@ -53,6 +53,15 @@ export const ACTIVITY_ACTIONS = [
   'mailbox.access_removed',
   'conversation.match_linked',
   'conversation.match_dismissed',
+  'delivery.failure_recorded',
+  'lead.auto_reply_recorded',
+  'lead.opt_out_confirmed',
+  'hold.created',
+  'hold.released',
+  'domain.selectors_changed',
+  'integration.connected',
+  'integration.removed',
+  'blocklist.listing_found',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -70,6 +79,10 @@ export const ACTIVITY_SUBJECTS = [
   'view',
   'mailbox',
   'conversation',
+  'hold',
+  'company',
+  'domain',
+  'integration',
 ] as const;
 export type ActivitySubject = (typeof ACTIVITY_SUBJECTS)[number];
 
@@ -119,6 +132,15 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'mailbox.access_removed': 'Message access removed',
   'conversation.match_linked': 'Possible match linked',
   'conversation.match_dismissed': 'Possible match dismissed',
+  'delivery.failure_recorded': 'Delivery report recorded',
+  'lead.auto_reply_recorded': 'Automatic reply recorded',
+  'lead.opt_out_confirmed': 'Opt-out confirmed',
+  'hold.created': 'Hold added',
+  'hold.released': 'Hold released',
+  'domain.selectors_changed': 'DKIM selectors changed',
+  'integration.connected': 'Blocklist monitoring connected',
+  'integration.removed': 'Blocklist monitoring removed',
+  'blocklist.listing_found': 'Blocklist listing found',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -178,6 +200,22 @@ export const activityReason = {
   accessRemoved: (name: string) => `${name} can no longer read this mailbox's conversations.`,
   matchLinked: () => 'A person confirmed a possible match. The message joined the lead’s conversations.',
   matchDismissed: () => 'A person said a possible match was not related. Its details were deleted.',
+  deliveryFailure: (category: string, reason: string, effect: string) => `${category}: ${reason}. ${effect}`,
+  autoReply: (outOfOffice: boolean, returnOn: string | null) =>
+    outOfOffice
+      ? `An automatic absence reply arrived${returnOn ? `, back on ${returnOn}` : ' with no clear return date'}. Reminders are held; it is not counted as a human reply.`
+      : 'An automatic reply arrived. It is not counted as a human reply.',
+  optOutConfirmed: () =>
+    'A person confirmed the recipient asked to stop contact. The address is on the do-not-contact list for good.',
+  holdCreated: (scope: string, reason: string) => `${scope} put on hold: ${reason}.`,
+  holdCreatedAutomatically: (scope: string, reason: string) =>
+    `${scope} put on hold automatically: ${reason}. A person must release it.`,
+  holdReleased: (scope: string, reason: string) => `${scope} hold released (${reason}), with a reason.`,
+  selectorsChanged: (n: number) => `DKIM selectors to check set to ${counted(n, 'selector')}.`,
+  integrationConnected: () =>
+    'An owner connected this workspace’s own HetrixTools account to read blacklist monitor results. The key is stored encrypted.',
+  integrationRemoved: () => 'An owner removed the HetrixTools key. Earlier results stay, marked with their date.',
+  listingFound: (n: number) => `HetrixTools reported the domain on ${counted(n, 'blocklist')}. The domain is on hold.`,
 };
 
 function count(n: number): string {

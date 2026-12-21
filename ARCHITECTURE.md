@@ -1,6 +1,6 @@
 # ColdOutbox — How we will build it
 
-**Engineering proposal, 19 December 2026.** [Product requirements](PRD.md) define what must work. [Agent rules](AGENTS.md) define how changes are made. This document selects a starting design for review. No application, external account, provider approval or deployment is assumed to exist.
+**Engineering design.** [Product requirements](PRD.md) define the intended behavior. [Progress](PROGRESS.md) records what has shipped to the repository and what remains unverified. The [stage workflow](AGENTS.md#stage-workflow) governs implementation and handoff from S04 onward.
 
 **Start with one application, one background worker and one database.** The browser shows the user what is happening. The server checks permissions and records decisions. The worker continues scheduled work when the browser closes. Both use the same rules. PostgreSQL remembers what happened even after a restart.
 
@@ -25,7 +25,7 @@ For example, when a user approves a reminder, the server saves the approval and 
 
 ### Stack to validate at the first milestone
 
-These are engineering recommendations, not a prior owner selection. At S00 verify compatible maintained releases, pin exact versions and commit the lockfile. Record any material substitution with its reason, alternative, impact and test.
+This table records the original recommendations. The validated stack below and the lockfile identify what the project actually uses. Record a material substitution with its reason, impact and evidence.
 
 | Part | Choice | Why |
 |---|---|---|
@@ -44,9 +44,11 @@ A React dashboard and one server fit this workload without needing a separate fr
 
 ## Build sequence
 
-Complete a vertical slice at a time. Each stage ends with a working demonstration, tests, documentation and the exact-commit checks in [AGENTS.md](AGENTS.md). A stage may need several small pushes. No stage is permission to carry out a live action.
+From S04 onward, implement the entire requested stage on one branch. After implementation, check only the affected behavior locally. Push once, open one pull request, report the result and stop. The owner watches GitHub Actions and requests any fix or merge separately. See the [stage workflow](AGENTS.md#stage-workflow).
 
-| Stage | Deliverable | Evidence required before calling the stage complete |
+The table defines what each stage must deliver. Evidence can come from focused checks, the full GitHub suite and separately authorized demonstrations. Opening a pull request hands the stage to the owner. Record it as merged only after confirmation. No stage authorizes a live action.
+
+| Stage | Deliverable | Acceptance evidence |
 |---|---|---|
 | S00 | Reproducible project and CI | Fresh Windows instructions and Linux CI install locked dependencies, start the web shell, worker and database, run a synthetic job and stop cleanly. A deliberately failing test blocks progress in a controlled rehearsal. |
 | S01 | Google-only login, teams, data isolation and provider feasibility | Two accounts cannot access each other. Role revocation takes effect. Record scope, review and cost risks before relying on live APIs. Test with a fake identity provider in isolated tests only. |
@@ -164,9 +166,9 @@ Match these headings case-insensitively after trimming whitespace. Allow a user 
 
 ## Provider connections
 
-**What to establish first.** The S01 research record, with permissions, policies, verification, costs, revocation and open risks for Google sign-in, Gmail and Microsoft mail, is [docs/provider-feasibility.md](docs/provider-feasibility.md). Recheck it before S03. Test provider capabilities in a development project with synthetic data or specifically authorized accounts. Separate development and production registrations. Every self-host supplies its own registered client IDs, secrets and redirect addresses. Never ship the public operator’s credentials. Record access eligibility, data flows, privacy disclosures, revocation and costs.
+**What to establish first.** The S01 research record, with permissions, policies, verification, costs, revocation and open risks for Google sign-in, Gmail and Microsoft mail, is [docs/provider-feasibility.md](docs/provider-feasibility.md). Recheck the relevant provider requirements before enabling live access. Test provider capabilities in a development project with synthetic data or specifically authorized accounts. Separate development and production registrations. Every self-host supplies its own registered client IDs, secrets and redirect addresses. Never ship the public operator’s credentials. Record access eligibility, data flows, privacy disclosures, revocation and costs.
 
-| Provider | Permission and synchronization | Required recovery |
+| Provider | Planned permissions and synchronization through S06 | Required recovery |
 |---|---|---|
 | Google Workspace | Request `gmail.send` and `gmail.readonly` only when connecting a mailbox for these features. Read metadata first and fetch content only for permitted matching conversations. Start from a baseline and persist the Gmail history position. | On [expired history](https://developers.google.com/workspace/gmail/api/guides/sync), pause affected outreach, rebuild the baseline, reconcile pending conversations and catch up before resuming. [Notifications may be missed](https://developers.google.com/workspace/gmail/api/guides/push). |
 | Outlook and Microsoft 365 | Delegated Graph `Mail.Read`, `Mail.Send` and necessary identity/offline permissions. No organization-wide app password. Store [incremental changes per folder](https://learn.microsoft.com/en-us/graph/delta-query-messages). Request [stable message IDs](https://learn.microsoft.com/en-us/graph/outlook-immutable-id) consistently. | Enumerate relevant folders including sent mail, routes created by rules and junk. Reconcile moves, invalid positions and missed messages. Hold follow-ups when coverage is incomplete. |
@@ -224,6 +226,8 @@ Show evidence by domain and mailbox with source, last attempt, last success and 
 
 For [HetrixTools Free](https://hetrixtools.com/pricing/blacklist-monitor/), use operator- or workspace-owned monitoring of verified domains only. The free plan lists 32 monitors, daily checks and a 90-day login requirement. Read existing results within [documented limits](https://docs.hetrixtools.com/understanding-our-apis/). Test the exact read endpoint and terms before enabling it. Never pool one free account across all public users. Missing credentials, monitor exhaustion and stale data are distinct from “no listing found.” Notify on a listing and hold the affected route for review. Do not guess Gmail’s private rating from a public blocklist.
 
+**S04 as built.** Domain health reads SPF, DKIM (provider default selectors plus owner-added ones), DMARC and MX from DNS per workspace and sending domain, and shows message authentication results separately as not yet observed. Mailbox sync recognises delivery reports, absence and other automatic replies, and possible stop requests with deterministic rules before any classification; each report is recorded once per message and recipient in an append-only history that stores codes, never text. Permanent address failures join the do-not-contact list; delays, unclear reports, absences and stop requests hold the recipient; provider limits hold the sending mailbox and authentication or spam refusals and blocklist listings hold the sending domain. Holds are keyed by address hash, company key, mailbox address or domain, so deleting, restoring, re-importing or reconnecting never clears them; only an owner releases a sending hold, always with a reason. HetrixTools results are read from each workspace's own account (off, simulated or live). Mailbox readiness lists evidence and unknowns without a score. Details are in [docs/deliverability.md](docs/deliverability.md).
+
 **Last feature, S10.** Use the read-only [Postmaster v2 domain statistics query](https://developers.google.com/workspace/gmail/postmaster/reference/rest/v2/domains.domainStats/query) after separate consent and domain verification. Show dates and available aggregate Gmail signals. [Low volume and privacy limits](https://support.google.com/mail/answer/14668346?hl=en) can produce empty reports. Never turn missing data into zero complaints, a mailbox score or proof of Primary placement.
 
 ## AI and credits
@@ -259,9 +263,9 @@ Use a hosted checkout behind a payment adapter. Razorpay is a candidate for the 
 
 ### Local development and self-hosting contract
 
-The following commands are **interfaces to create during S00–S09**. They are not runnable in a documentation-only repository. Keep the root scripts consistent with [AGENTS.md](AGENTS.md). Publish a Windows PowerShell quick start and a Linux operator guide with the working release.
+Use the [local development instructions](README.md#local-development) for the current checkout. The demo seed and operator commands below describe the planned release. Publish a Windows PowerShell quick start and a Linux operator guide with the working release.
 
-1. **Local development.** Use a supported Node installation, pinned pnpm and Docker Desktop with Linux containers. From the repository root run `pnpm install --frozen-lockfile`, `pnpm setup:local`, `pnpm db:migrate`, `pnpm dev` once those scripts exist. Setup creates missing local settings without touching existing secrets, checks port conflicts and starts isolated PostgreSQL and test endpoints. Local mode has no live provider credentials.
+1. **Local development.** Use a supported Node installation, pinned pnpm and Docker Desktop with Linux containers. For a first run, use `pnpm install --frozen-lockfile`, `pnpm setup:local`, `pnpm db:migrate` and `pnpm dev`. Keep existing settings and data. Mailbox connections stay disabled until configured. The [mailbox simulator](README.md#mailboxes) supports local work without a live mailbox.
 2. **Safe demo.** `pnpm demo:seed` loads synthetic data only into the marked demo database. A test identity provider belongs only in that isolated build. Production must refuse mock identity, example secrets, insecure callback origins and default signing keys. Never leave a login bypass in the public build.
 3. **Operator installation.** Ship a tagged Compose release, checksummed images, supported platforms, environment example with no secrets, required Google identity setup and optional connector instructions. `pnpm ops:doctor` is a maintainer preflight. Provide a container equivalent so operators do not need Node. Validate public URL, TLS, storage, client registrations, keys, mail mode, backup target and reachable dependencies.
 4. **First start.** Set an independent project name and database. Configure the owner and a verified domain. Run migrations once, start compatible web and worker images with mail disabled, inspect health and test an isolated signup. The root admin is configured explicitly. The first public visitor cannot claim the installation.
@@ -300,6 +304,8 @@ For a local demonstration, use encrypted [PostgreSQL dumps](https://www.postgres
 Restore to an isolated database with all external effects disabled. Check migration version, tenant boundaries, record counts, opt-outs and payment balances. A backup can predate a refusal, payment or successful send. Reconcile against independent durable suppression and dispatch records, provider Sent folders and the payment provider. Quarantine every uncertain interval. Rebuild runnable jobs from reconciled state rather than replaying old queues. Test before first public use, after major changes and on a recurring schedule. A backup without a successful restore is insufficient.
 
 ## Release checks
+
+Use this checklist for the planned release rehearsal and release decisions. It does not add local verification or review steps to normal stage delivery. Keep live provider checks, spending, deployment and sending separately authorized. Record any unverified item as open.
 
 | Boundary | Required proof | If unavailable |
 |---|---|---|

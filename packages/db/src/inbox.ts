@@ -159,6 +159,7 @@ export interface ConversationMessageRow {
   bodySealed: Buffer | null;
   bodyTruncated: boolean;
   removed: boolean;
+  autoKind: 'delivery_report' | 'out_of_office' | 'auto_reply' | null;
 }
 
 /** Most messages one thread view returns; the newest are kept when a conversation is longer. */
@@ -201,9 +202,10 @@ export async function getConversation(
     body_sealed: Buffer | null;
     body_truncated: boolean;
     removed_at: Date | null;
+    auto_kind: 'delivery_report' | 'out_of_office' | 'auto_reply' | null;
   }>(sql`
     select id, provider_message_id, direction, from_address, from_name, to_addresses, cc_addresses, subject, sent_at, received_at,
-           unread, folder, body_state, body_key_id, body_sealed, body_truncated, removed_at
+           unread, folder, body_state, body_key_id, body_sealed, body_truncated, removed_at, auto_kind
       from coldoutbox.mail_messages
      where workspace_id = ${workspaceId} and conversation_id = ${conversationId}
      order by received_at desc, id desc
@@ -229,6 +231,7 @@ export async function getConversation(
       bodySealed: r.body_sealed,
       bodyTruncated: r.body_truncated,
       removed: r.removed_at !== null,
+      autoKind: r.auto_kind,
     })),
   };
 }

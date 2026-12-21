@@ -1,5 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
+import { companyKeyOfLead } from './companies.ts';
+import { listHolds, listRecipientEvents, type HoldRow, type RecipientEventRow } from './protection.ts';
+import { ON_HOLD_SQL } from './lead-queries.ts';
 import { leads } from './schema.ts';
 
 /**
@@ -47,6 +50,10 @@ export interface LeadDetailData {
   history: { id: string; occurredAt: string; actor: string; action: string; reason: string }[];
   domain: DomainCheckView | null;
   lists: { id: string; name: string }[];
+  /** S04: the lead's company group, its own and its company's holds, and its recipient history from mail. */
+  companyGroup: string | null;
+  holds: HoldRow[];
+  events: RecipientEventRow[];
 }
 
 export interface DomainCheckView {
@@ -136,8 +143,20 @@ export async function getLeadDetail(
     select domain_state as "domainState", mail_route as "mailRoute", mx_hosts as "mxHosts", failure, method,
            checked_at::text as "checkedAt", expires_at::text as "expiresAt"
       from coldoutbox.domain_checks where workspace_id = ${workspaceId} and domain = ${lead.emailDomain}`);
+  const companyGroup = await companyKeyOfLead(tx, workspaceId, leadId);
+  const holds = await listHolds(tx, workspaceId, {
+    targets: [
+      { scope: 'lead', keys: [lead.emailHash] },
+      { scope: 'company', keys: companyGroup ? [companyGroup] : [] },
+    ],
+    limit: 50,
+  });
+  const events = await listRecipientEvents(tx, workspaceId, { recipientHashes: [lead.emailHash], limit: 30 });
   return {
     lead,
+    companyGroup,
+    holds,
+    events,
     domain: domain.rows[0] ?? null,
     lists: (
       await tx.execute<{ id: string; name: string }>(sql`
@@ -184,7 +203,8 @@ export async function leadFacets(tx: Transaction, workspaceId: string): Promise<
              count(*) filter (where archived_at is null and full_name is null and first_name is null and last_name is null)::int as no_name,
              count(*) filter (where archived_at is null and company is null and company_domain is null)::int as no_company,
              count(*) filter (where archived_at is null and exists (select 1 from coldoutbox.suppressions s
-               where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null))::int as do_not_contact
+               where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null))::int as do_not_contact,
+             count(*) filter (where archived_at is null and ${ON_HOLD_SQL})::int as on_hold
         from coldoutbox.leads l where l.workspace_id = ${workspaceId}`)
   ).rows;
   const [domains] = (
@@ -271,6 +291,7 @@ export async function leadFacets(tx: Transaction, workspaceId: string): Promise<
     no_company: base?.no_company ?? 0,
     domain_problem: domains?.problem ?? 0,
     domain_unchecked: domains?.unchecked ?? 0,
+    on_hold: base?.on_hold ?? 0,
   };
   return {
     active: base?.active ?? 0,

@@ -1,0 +1,170 @@
+/* Domain health, protection, companies and the recycle bin (S04). Same tokens as the rest of the app. */
+
+.filters-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-sm) var(--space-md);
+}
+
+.filters-row .field {
+  min-width: min(100%, 220px);
+}
+
+.filters-row .field:has(input[type='search']) {
+  flex: 1 1 280px;
+}
+
+.form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: var(--space-sm) var(--space-md);
+}
+
+.hold-list,
+.event-list,
+.readiness__items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.hold,
+.event {
+  display: grid;
+  gap: var(--space-2xs);
+  padding-block: var(--space-sm);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+
+.hold {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-xs) var(--space-md);
+  align-items: start;
+}
+
+.hold p,
+.event p {
+  margin: 0;
+}
+
+.hold__main {
+  display: grid;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+
+.hold__title {
+  overflow-wrap: anywhere;
+}
+
+.hold__action {
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+
+.hold__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+  justify-content: flex-end;
+}
+
+.hold[data-active='false'] .hold__title {
+  color: var(--color-ink-2);
+}
+
+.readiness-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+  gap: var(--space-md);
+}
+
+.readiness .card__title {
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+}
+
+.readiness__item {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: var(--space-xs);
+  align-items: start;
+  padding-block: var(--space-xs);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+
+.readiness__item .badge {
+  justify-self: start;
+}
+
+.readiness__item p {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.health-table th[scope='row'] {
+  white-space: nowrap;
+}
+
+.health-table th[scope='row'] .cell-sub {
+  white-space: normal;
+  max-width: 18rem;
+}
+
+.health-table td {
+  vertical-align: top;
+  min-width: 12rem;
+}
+
+.records summary,
+.selector-editor summary {
+  cursor: pointer;
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+}
+
+.records li {
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs);
+}
+
+.evidence-split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: var(--space-md) var(--space-xl);
+  padding-block: var(--space-sm);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+
+.evidence-split p {
+  margin: 0 0 var(--space-2xs);
+}
+
+.selector-editor {
+  border-top: var(--rule-hair) solid var(--color-rule);
+  padding-top: var(--space-sm);
+}
+
+.selector-editor .input {
+  min-width: min(100%, 280px);
+}
+
+@media (max-width: 720px) {
+  .hold {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hold__actions {
+    justify-content: flex-start;
+  }
+
+  .readiness__item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .health-table th[scope='row'] {
+    white-space: normal;
+  }
+}

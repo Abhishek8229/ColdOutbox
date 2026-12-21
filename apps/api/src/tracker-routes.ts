@@ -645,7 +645,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
           }
           const data = await getLeadDetail(tx, access.workspaceId, request.params.leadId);
           if (!data) throw leadNotFound();
-          return detailView(data);
+          return detailView(data, access.role);
         }),
       );
     },
@@ -695,7 +695,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
           }
           const data = await getLeadDetail(tx, access.workspaceId, request.params.leadId);
           if (!data) throw leadNotFound();
-          return detailView(data);
+          return detailView(data, access.role);
         }),
     });
   }
@@ -739,7 +739,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
         });
         const data = await getLeadDetail(tx, access.workspaceId, result.id);
         if (!data) throw leadNotFound();
-        return detailView(data);
+        return detailView(data, access.role);
       });
       return reply.status(201).send(detail);
     },

@@ -45,9 +45,11 @@ import {
 } from '@coldoutbox/db';
 import { activityReason } from '@coldoutbox/core';
 import { createGoogleIdTokenVerifier, createMailProviders, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
-import { AppError, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
+import { AppError, blocklistSettings, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import { registerAuthRoutes } from './auth-routes.ts';
+import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
+import { registerProtectionRoutes } from './protection-routes.ts';
 import {
   diagnosticsEnabled,
   isLoopbackHost,
@@ -443,6 +445,11 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     throw new Error('Simulated mailbox providers cannot be used in production.');
   registerMailboxRoutes(app, { config, db, boss, tools, mail });
   registerInboxRoutes(app, { tools, keyring: mail.settings.keyring });
+  const blocklist = blocklistSettings(config);
+  if (production && blocklist.mode === 'simulated')
+    throw new Error('Simulated blocklist results cannot be used in production.');
+  registerDeliverabilityRoutes(app, { tools, config, boss, blocklist });
+  registerProtectionRoutes(app, { tools });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

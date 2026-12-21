@@ -35,6 +35,7 @@ export const ATTENTION_LABELS: Record<string, string> = {
   no_company: 'No company',
   domain_problem: 'Domain cannot receive mail',
   domain_unchecked: 'Domain not checked yet',
+  on_hold: 'On hold',
 };
 
 export const ATTENTION_HELP: Record<string, string> = {
@@ -51,6 +52,8 @@ export const ATTENTION_HELP: Record<string, string> = {
   no_company: 'No company name or domain.',
   domain_problem: 'The email domain does not exist, refuses mail (null MX) or has no mail route.',
   domain_unchecked: 'No domain result yet, or the last lookup did not finish.',
+  on_hold:
+    'An active hold on the person or their company: a delayed or unclear delivery, an out-of-office reply, a possible stop request or a hold by hand.',
 };
 
 export type Tone = 'ok' | 'warn' | 'down' | 'muted' | 'info';
@@ -98,13 +101,17 @@ export function CheckBadges({
   lead,
 }: {
   lead: {
-    checks: Omit<LeadListItem['checks'], 'domain'> & { domain?: LeadListItem['checks']['domain'] };
+    checks: Omit<LeadListItem['checks'], 'domain' | 'onHold'> & {
+      domain?: LeadListItem['checks']['domain'];
+      onHold?: boolean;
+    };
     prior: LeadListItem['prior'];
   };
 }) {
   const items: { tone: Tone; text: string; title: string }[] = [];
   if (lead.checks.suppressed)
     items.push({ tone: 'down', text: 'Do not contact', title: ATTENTION_HELP.do_not_contact ?? '' });
+  if (lead.checks.onHold) items.push({ tone: 'warn', text: 'On hold', title: ATTENTION_HELP.on_hold ?? '' });
   if (lead.prior.state !== 'none' && lead.prior.state !== 'not_interested')
     items.push({ tone: 'warn', text: 'Contacted before', title: PRIOR_STATE_LABELS[lead.prior.state as PriorState] });
   const d = lead.checks.domain ?? null;

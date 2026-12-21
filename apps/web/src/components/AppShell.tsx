@@ -67,7 +67,7 @@ export function AppShell() {
     client.removeQueries({ queryKey: ['workspace', workspaceId] });
     const section = location.pathname.split('/')[3] ?? '';
     void navigate(
-      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox'].includes(section) ? `/${section}` : ''}`,
+      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability'].includes(section) ? `/${section}` : ''}`,
     );
   };
 
@@ -133,8 +133,14 @@ export function AppShell() {
                 <NavLink to={`/w/${workspaceId}/leads`} className="tab">
                   Leads
                 </NavLink>
+                <NavLink to={`/w/${workspaceId}/companies`} className="tab">
+                  Companies
+                </NavLink>
                 <NavLink to={`/w/${workspaceId}/imports`} className="tab">
                   Imports
+                </NavLink>
+                <NavLink to={`/w/${workspaceId}/recycle-bin`} className="tab">
+                  Recycle bin
                 </NavLink>
               </>
             ) : null}
@@ -146,6 +152,16 @@ export function AppShell() {
             {permissions.has('mailboxes.view') ? (
               <NavLink to={`/w/${workspaceId}/mailboxes`} className="tab">
                 Mailboxes
+              </NavLink>
+            ) : null}
+            {permissions.has('deliverability.view') ? (
+              <NavLink to={`/w/${workspaceId}/deliverability`} className="tab">
+                Deliverability
+              </NavLink>
+            ) : null}
+            {permissions.has('leads.view') ? (
+              <NavLink to={`/w/${workspaceId}/protection`} className="tab">
+                Protection
               </NavLink>
             ) : null}
             <NavLink to={`/w/${workspaceId}/team`} className="tab">

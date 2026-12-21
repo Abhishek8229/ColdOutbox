@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { isPlausibleGoogleClientId } from '@coldoutbox/providers';
 import {
+  blocklistConfigProblems,
+  blocklistEnvShape,
   commonEnvShape,
   databaseUrlRules,
   mailboxConfigProblems,
@@ -68,6 +70,8 @@ export const apiEnvShape = {
   DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
   /** Mailbox connections (S03): off, live or simulated, client registrations and token keys. Same as the worker's. */
   ...mailboxEnvShape,
+  /** Blocklist monitoring (S04): off, simulated or live (each workspace's own HetrixTools key). Same as the worker's. */
+  ...blocklistEnvShape,
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;
@@ -123,6 +127,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
     refine: (c) => {
       const problems = databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL });
       problems.push(...mailboxConfigProblems(c, c.APP_ENV));
+      problems.push(...blocklistConfigProblems(c, c.APP_ENV));
       if (c.WEB_DIST_DIR !== undefined && !existsSync(c.WEB_DIST_DIR))
         problems.push('WEB_DIST_DIR: directory does not exist');
       if (c.AUTH_TEST_IDP_KEYS !== undefined) {

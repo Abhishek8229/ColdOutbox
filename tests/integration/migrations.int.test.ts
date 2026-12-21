@@ -91,13 +91,17 @@ describe('migrations on a fresh database', () => {
       'mailbox_sync_state',
       'mailboxes',
       'memberships',
+      'protection_holds',
+      'recipient_events',
       'saved_views',
+      'sender_domains',
       'service_heartbeats',
       'sessions',
       'sources',
       'suppressions',
       'tags',
       'users',
+      'workspace_integrations',
       'workspaces',
     ]);
 

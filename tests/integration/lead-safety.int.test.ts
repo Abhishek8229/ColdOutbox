@@ -161,6 +161,10 @@ describe('domain checks (1.19, 1.20)', () => {
         calls.push(domain);
         return Promise.reject(new Error('no lookups allowed'));
       },
+      txt: (name) => {
+        calls.push(name);
+        return Promise.reject(new Error('no lookups allowed'));
+      },
     };
     // Run the real handler directly against a fresh workspace with a resolver that must not be called.
     await adminQuery(cluster.adminUrl, database.name, 'delete from coldoutbox.domain_checks where workspace_id = $1', [

@@ -1,4 +1,4 @@
-import type { MailAddress, MailProvider } from '@coldoutbox/core';
+import type { AutoHeaders, MailAddress, MailProvider } from '@coldoutbox/core';
 
 /**
  * Normalized mailbox provider contract (S03). Google Workspace (Gmail API)
@@ -115,6 +115,12 @@ export interface NormalizedMessage {
   folder: MessageFolder;
   providerFolderId: string | null;
   draft: boolean;
+  /**
+   * S04: headers that mark automated mail (Auto-Submitted, report Content-Type,
+   * X-Failed-Recipients). Gmail reports them with the metadata; Graph only
+   * with a message's details, so they are null until those are read.
+   */
+  autoHeaders?: AutoHeaders | null;
 }
 
 export interface MessageBody {
@@ -174,6 +180,8 @@ export interface GraphSession extends CredentialHolder {
     inReplyTo: string | null;
     references: string[];
     body: MessageBody | null;
+    /** S04: automation headers from the internet message headers. */
+    autoHeaders?: AutoHeaders | null;
     /** With the body only: recipients and Message-ID, for a message held for review and then linked. */
     headers?: { to: string[]; cc: string[]; internetMessageId: string | null };
   } | null>;

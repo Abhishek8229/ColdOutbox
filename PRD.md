@@ -2,13 +2,13 @@
 
 *Cold email made simple. Built for inboxes. No cost to start. Low cost to run.*
 
-**Planned product, 19 December 2026**
+**Product decisions of 19 December 2026**
 
 [How it works and build order](ARCHITECTURE.md) · [Instructions for coding agents](AGENTS.md)
 
 ColdOutbox lets someone bring their own contacts, connect mailboxes, prepare a campaign and handle replies in one place. A person can do the entire job without AI. The most important result is knowing **who will receive what, why it is allowed, and when sending will stop**.
 
-This is the product contract for the public service and the self-hosted edition. All features below still need implementation and testing. The numbers below come from the approved feature document. Later decisions about public access and AI payments are listed separately so the original 110 decisions remain traceable.
+This is the product contract for the public service and the self-hosted edition. See [PROGRESS.md](PROGRESS.md) for implementation status, including the distinction between simulated and live mailbox checks. The numbers below come from the approved feature document. Later decisions about public access and AI payments are listed separately so the original 110 decisions remain traceable.
 
 | Original decision | Count | Meaning |
 |---|---:|---|
@@ -113,7 +113,7 @@ The quality checker uses ordinary rules initially. Example warning — “The su
 
 ## 5. Feature register and acceptance checks
 
-Every row is a planned requirement. The last column names the first stage that must prove it, as defined in [the build sequence](ARCHITECTURE.md#build-sequence). Provider tests start with simulated accounts. Real connections have an additional release check.
+Each row describes a product requirement. The last column identifies its first [build stage](ARCHITECTURE.md#build-sequence). For S04 onward, use the [stage workflow](AGENTS.md#stage-workflow). After the stage is built, local checks cover only the changed behavior. GitHub Actions runs the full suite on the pull request. The owner monitors CI and separately authorizes any merge. Provider checks start with simulations. Live connections need separate authorization and evidence before release.
 
 ### Accounts and protection
 
@@ -236,6 +236,8 @@ Every row is a planned requirement. The last column names the first stage that m
 | 4.15, 4.16, 4.17 | No recurring subscriptions, marketing suite for the operator or agency management. One-time AI usage purchases and normal team roles remain in scope. |
 
 ## 7. How to judge success
+
+These are release criteria. Use them for the release rehearsal. During ordinary stage work, select only the examples directly affected by the change.
 
 | Measure | Definition and release test |
 |---|---|

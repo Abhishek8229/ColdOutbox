@@ -141,6 +141,20 @@
       "when": 1797854544689,
       "tag": "0019_s03_review_fixes",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797863701829,
+      "tag": "0020_s04_protection",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797863714670,
+      "tag": "0021_s04_protection_row_security",
+      "breakpoints": true
     }
   ]
 }

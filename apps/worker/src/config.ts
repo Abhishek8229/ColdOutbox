@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import {
+  blocklistConfigProblems,
+  blocklistEnvShape,
   commonEnvShape,
   databaseUrlRules,
   mailboxConfigProblems,
@@ -20,7 +22,8 @@ export const workerEnvShape = {
   /**
    * Domain checks for lead addresses (existence and mail routing, never one
    * mailbox): `dns` uses this machine's DNS servers, `off` skips them and
-   * `fixture` gives fixed answers for automated tests. Default: `dns`, except
+   * `fixture` gives fixed answers for automated tests and for local
+   * demonstrations with simulated mailboxes (never production). Default: `dns`, except
    * `off` when APP_ENV is test, so tests never send DNS queries by accident.
    */
   DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
@@ -28,6 +31,8 @@ export const workerEnvShape = {
   ...mailboxEnvShape,
   /** How often the scheduler looks for mailboxes due for sync. */
   MAILBOX_SCHEDULER_SECONDS: positiveInt(15, 600),
+  /** Blocklist monitoring (S04). Same settings as the API's. */
+  ...blocklistEnvShape,
 };
 
 export type WorkerConfig = ReturnType<typeof loadWorkerConfig>;
@@ -37,8 +42,13 @@ export function loadWorkerConfig(env: Record<string, string | undefined>) {
     refine: (c) => [
       ...databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
       ...mailboxConfigProblems(c, c.APP_ENV),
-      ...(c.DOMAIN_CHECKS === 'fixture' && c.APP_ENV !== 'test'
-        ? ['DOMAIN_CHECKS=fixture is only for automated tests (APP_ENV=test).']
+      ...blocklistConfigProblems(c, c.APP_ENV),
+      ...(c.DOMAIN_CHECKS === 'fixture' &&
+      c.APP_ENV !== 'test' &&
+      !(c.APP_ENV === 'development' && c.MAILBOX_PROVIDERS === 'simulated')
+        ? [
+            'DOMAIN_CHECKS=fixture is only for automated tests (APP_ENV=test) and local demonstrations with simulated mailboxes.',
+          ]
         : []),
     ],
   });
