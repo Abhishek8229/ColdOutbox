@@ -17,6 +17,7 @@ import {
   activityReason,
   type DomainState,
   type MailRoute,
+  type Role,
   type SupplierClass,
 } from '@coldoutbox/core';
 import {
@@ -37,6 +38,7 @@ import {
 } from '@coldoutbox/db';
 import { AppError } from '@coldoutbox/runtime';
 import type { ApiApp } from './app.ts';
+import { toEventView, toHoldView } from './protection-views.ts';
 import { domainChecksEnabled, type ApiConfig } from './config.ts';
 import type { SessionTools } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
@@ -102,6 +104,7 @@ export function listItem(row: LeadListRow): LeadListItem {
       disposable: row.is_disposable,
       companyMatch: row.company_match as LeadListItem['checks']['companyMatch'],
       suppressed: row.suppressed,
+      onHold: row.on_hold,
       domain:
         row.domain_state && row.mail_route && row.domain_checked_at
           ? {
@@ -121,12 +124,13 @@ export function listItem(row: LeadListRow): LeadListItem {
     stage: row.stage_id && row.stage ? { id: row.stage_id, name: row.stage } : null,
     lists: row.lists ?? [],
     archived: row.archived_at !== null,
+    archivedAt: isoText(row.archived_at),
     createdAt: isoText(row.created_at) ?? '',
     updatedAt: isoText(row.updated_at) ?? '',
   };
 }
 
-export function detailView(data: LeadDetailData): LeadDetail {
+export function detailView(data: LeadDetailData, role: Role | null = null): LeadDetail {
   const { lead } = data;
   const fields = Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, lead[f]])) as LeadDetail['fields'];
   return {
@@ -157,7 +161,7 @@ export function detailView(data: LeadDetailData): LeadDetail {
     suppressed: data.suppressions.some((s) => s.withdrawnAt === null),
     suppressions: data.suppressions.map((s) => ({
       id: s.id,
-      reason: s.reason as 'manual' | 'imported_refusal',
+      reason: s.reason as LeadDetail['suppressions'][number]['reason'],
       note: s.note,
       createdAt: isoText(s.createdAt) ?? '',
       createdBy: s.createdByName,
@@ -192,6 +196,11 @@ export function detailView(data: LeadDetailData): LeadDetail {
     createdAt: lead.createdAt.toISOString(),
     updatedAt: lead.updatedAt.toISOString(),
     version: lead.version,
+    protection: {
+      companyGroup: data.companyGroup,
+      holds: data.holds.map((h) => toHoldView(h, role)),
+      events: data.events.map(toEventView),
+    },
   };
 }
 
@@ -271,7 +280,7 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
       tools.inWorkspace(request, request.params.workspaceId, 'leads.view', async (tx, access) => {
         const data = await getLeadDetail(tx, access.workspaceId, request.params.leadId);
         if (!data) throw leadNotFound();
-        return detailView(data);
+        return detailView(data, access.role);
       }),
   );
 
@@ -352,7 +361,7 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
         }
         const data = await getLeadDetail(tx, access.workspaceId, lead.id);
         if (!data) throw leadNotFound();
-        return detailView(data);
+        return detailView(data, access.role);
       });
     },
   );
@@ -391,6 +400,13 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
             409,
           );
         }
+        if (result === 'recipient_request') {
+          throw new AppError(
+            'recipient_request',
+            'The recipient asked to stop contact. Their request cannot be withdrawn and stays on the do-not-contact list.',
+            409,
+          );
+        }
         await recordActivity(tx, {
           workspaceId: access.workspaceId,
           actorUserId: access.userId,
@@ -404,7 +420,7 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
         });
         const data = await getLeadDetail(tx, access.workspaceId, lead.id);
         if (!data) throw leadNotFound();
-        return detailView(data);
+        return detailView(data, access.role);
       });
     },
   );

@@ -47,6 +47,14 @@ import {
   mailboxOverview,
   matchReviewList,
   type MailProviderValue,
+  addressCheckResponse,
+  companyDetail,
+  companyPage,
+  deliverabilityOverview,
+  holdView,
+  protectionOverview,
+  queuedResponse,
+  suppressionPage,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -449,3 +457,71 @@ export const resolveMatchReview = (workspaceId: string, reviewId: string, decisi
   });
 export const getLeadConversations = (workspaceId: string, leadId: string) =>
   request(`/workspaces/${workspaceId}/leads/${leadId}/conversations`, leadConversations);
+
+// Domain health, protection and recipient history (S04)
+export const getDeliverability = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/deliverability`, deliverabilityOverview);
+export const checkDomainsNow = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/deliverability/check`, queuedResponse, { method: 'POST' });
+export const refreshBlocklist = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/deliverability/blocklist/refresh`, queuedResponse, { method: 'POST' });
+export const setDkimSelectors = (workspaceId: string, domain: string, selectors: string[]) =>
+  request(`/workspaces/${workspaceId}/deliverability/domains/${encodeURIComponent(domain)}/selectors`, queuedResponse, {
+    method: 'PUT',
+    body: json({ selectors }),
+  });
+export const saveHetrixToolsKey = (workspaceId: string, apiKey: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/deliverability/hetrixtools`, { method: 'PUT', body: json({ apiKey }) });
+export const removeHetrixToolsKey = (workspaceId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/deliverability/hetrixtools`, { method: 'DELETE' });
+export const releaseHold = (workspaceId: string, holdId: string, note: string) =>
+  request(`/workspaces/${workspaceId}/holds/${holdId}/release`, holdView, { method: 'POST', body: json({ note }) });
+export const getProtection = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/protection`, protectionOverview);
+export interface SuppressionFilter {
+  state?: 'active' | 'withdrawn';
+  reason?: string;
+  q?: string;
+  page?: number;
+}
+export function suppressionQuery(filter: SuppressionFilter): string {
+  const params = new URLSearchParams();
+  if (filter.state && filter.state !== 'active') params.set('state', filter.state);
+  if (filter.reason) params.set('reason', filter.reason);
+  if (filter.q) params.set('q', filter.q);
+  if (filter.page && filter.page > 1) params.set('page', String(filter.page));
+  const text = params.toString();
+  return text ? `?${text}` : '';
+}
+export const getDoNotContact = (workspaceId: string, filter: SuppressionFilter) =>
+  request(`/workspaces/${workspaceId}/do-not-contact${suppressionQuery(filter)}`, suppressionPage);
+export const checkAddress = (workspaceId: string, email: string) =>
+  request(`/workspaces/${workspaceId}/do-not-contact/check`, addressCheckResponse, {
+    method: 'POST',
+    body: json({ email }),
+  });
+export const addDoNotContact = (
+  workspaceId: string,
+  input: { email: string; reason: 'manual' | 'recipient_request'; note?: string },
+) => request(`/workspaces/${workspaceId}/do-not-contact`, addressCheckResponse, { method: 'POST', body: json(input) });
+export const confirmOptOut = (workspaceId: string, leadId: string, note?: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/opt-out`, leadDetail, {
+    method: 'POST',
+    body: json(note ? { note } : {}),
+  });
+export const holdLead = (workspaceId: string, leadId: string, note: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/holds`, leadDetail, { method: 'POST', body: json({ note }) });
+export function companiesQuery(filter: { q?: string; held?: boolean; page?: number }): string {
+  const params = new URLSearchParams();
+  if (filter.q) params.set('q', filter.q);
+  if (filter.held) params.set('held', '1');
+  if (filter.page && filter.page > 1) params.set('page', String(filter.page));
+  const text = params.toString();
+  return text ? `?${text}` : '';
+}
+export const getCompanies = (workspaceId: string, filter: { q?: string; held?: boolean; page?: number }) =>
+  request(`/workspaces/${workspaceId}/companies${companiesQuery(filter)}`, companyPage);
+export const getCompany = (workspaceId: string, key: string) =>
+  request(`/workspaces/${workspaceId}/company?key=${encodeURIComponent(key)}`, companyDetail);
+export const holdCompany = (workspaceId: string, key: string, note: string) =>
+  request(`/workspaces/${workspaceId}/company/holds`, companyDetail, { method: 'POST', body: json({ key, note }) });

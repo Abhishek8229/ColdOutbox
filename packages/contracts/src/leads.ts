@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { holdView, recipientEventView } from './protection.ts';
 import {
   DOMAIN_STATES,
   IMPORT_TARGETS,
@@ -33,6 +34,7 @@ export const ATTENTION = [
   'no_company',
   'domain_problem',
   'domain_unchecked',
+  'on_hold',
 ] as const;
 export type Attention = (typeof ATTENTION)[number];
 
@@ -283,11 +285,14 @@ export const leadListItem = z.object({
     companyMatch: z.enum(['match', 'mismatch', 'personal', 'unknown']),
     suppressed: z.boolean(),
     domain: domainCheckBrief.nullable(),
+    /** S04: an active hold on the person or their company. */
+    onHold: z.boolean(),
   }),
   prior: priorView,
   stage: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   lists: z.array(z.string()),
   archived: z.boolean(),
+  archivedAt: isoDateTime.nullable(),
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
 });
@@ -359,7 +364,7 @@ export const leadDetail = z.object({
   suppressions: z.array(
     z.object({
       id: z.uuid(),
-      reason: z.enum(['manual', 'imported_refusal']),
+      reason: z.enum(['manual', 'imported_refusal', 'recipient_request', 'delivery_failure']),
       note: z.string().nullable(),
       createdAt: isoDateTime,
       createdBy: z.string().nullable(),
@@ -418,6 +423,12 @@ export const leadDetail = z.object({
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
   version: z.number().int(),
+  /** S04: the company group, holds on the person and their company, and recipient history from mail. */
+  protection: z.object({
+    companyGroup: z.string().nullable(),
+    holds: z.array(holdView),
+    events: z.array(recipientEventView),
+  }),
 });
 export type LeadDetail = z.infer<typeof leadDetail>;
 

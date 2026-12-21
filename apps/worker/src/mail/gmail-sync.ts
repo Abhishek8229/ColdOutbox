@@ -1,7 +1,17 @@
 import { knownMessages, markDeleted, recordActivity, saveSyncPosition, withDbContext } from '@coldoutbox/db';
 import { activityReason } from '@coldoutbox/core';
 import { MailProviderError, type GmailSession, type MessageBody, type NormalizedMessage } from '@coldoutbox/providers';
-import { check, classify, commit, mapLimit, needsBody, save, timeLeft, type SyncContext } from './pipeline.ts';
+import {
+  check,
+  classify,
+  commit,
+  mapLimit,
+  needsBody,
+  needsReportBody,
+  save,
+  timeLeft,
+  type SyncContext,
+} from './pipeline.ts';
 
 /**
  * Gmail sync (developers.google.com/workspace/gmail/api/guides/sync).
@@ -75,7 +85,7 @@ export async function syncGmail(
       const classified = await classify(ctx, metas);
       const bodies = await bodiesFor(
         session,
-        classified.filter(needsBody).map((c) => c.meta.providerMessageId),
+        classified.filter((c) => needsBody(c) || needsReportBody(c)).map((c) => c.meta.providerMessageId),
       );
       const examined = baseline.examined + ids.length;
       const capped =
@@ -142,7 +152,7 @@ export async function syncGmail(
     const classified = await classify(ctx, metas);
     const bodies = await bodiesFor(
       session,
-      classified.filter(needsBody).map((c) => c.meta.providerMessageId),
+      classified.filter((c) => needsBody(c) || needsReportBody(c)).map((c) => c.meta.providerMessageId),
     );
     const next: GmailCursor = page.nextPageToken
       ? { historyId, pageToken: page.nextPageToken }

@@ -244,6 +244,7 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
               bodyState: m.bodyState === 'stored' && body === null ? 'unreadable' : m.bodyState,
               bodyTruncated: m.bodyTruncated,
               removed: m.removed,
+              autoKind: m.autoKind,
             };
           }),
         };

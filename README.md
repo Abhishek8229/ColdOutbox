@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development. Not usable for email yet.** Stages S00 (engineering foundation), S01 (Continue with Google, private workspaces, teams with roles, data isolation and an activity history) and S02 (spreadsheet import with column matching and a preview, field and domain checks, duplicate handling, a do-not-contact list and the lead tracker with stages, lists, saved views, bulk changes and export) are complete. S03 (Google Workspace and Microsoft 365 mailbox connections, background sync and a read-only unified inbox with lead conversation history) is complete against a local provider double; no real mailbox has been connected yet, so both adapters count as simulated. There is still no campaign or sending, and importing never schedules email. Signing in never gives ColdOutbox access to your email.
+**Early development through S04 (awaiting merge).** You can sign in with Google, manage a private workspace and team, import leads and track their history. The read-only inbox and mailbox sync have been tested with simulated Google Workspace and Microsoft 365 accounts. S04 adds domain health, delivery reports, automatic replies, holds, the workspace do-not-contact list, company profiles, the recycle bin, HetrixTools blocklist results and mailbox readiness, all checked with simulated providers. Live mailbox connections remain unverified. Signing in grants no mailbox access. The app cannot send or schedule email yet.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -15,14 +15,12 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Planned core features
 
-These are planned, not available. See the PRD for the full register of 72 confirmed features.
+The [product requirements](PRD.md) list all 72 confirmed features. Here are the main capabilities still planned.
 
-- Google sign-in, private workspaces and team roles.
-- Google Workspace and Microsoft mailboxes connected with separate consent.
-- Spreadsheet import with field checks, duplicate handling and a lead tracker.
+- Checks for sending domains, recipient protection and company history.
 - Campaigns with individual, batch or campaign approval, simulation and a per-campaign choice of zero, one or two follow-ups.
 - A worker that rechecks approval, stop state, opt-outs and limits before every send, and holds anything uncertain.
-- A unified inbox for human replies, opt-outs that last, and honest results.
+- Manual replies from the connected mailbox and campaign results based on recorded events.
 - Optional AI drafting. Every manual path works without AI or payment.
 
 ## Privacy and deliverability principles
@@ -42,7 +40,7 @@ These are planned, not available. See the PRD for the full register of 72 confir
 - pnpm through Corepack or any pnpm 10+. The repository pins pnpm 12.30.1 in `package.json`, and pnpm switches to it automatically.
 - [Docker Desktop](https://www.docker.com/products/docker-desktop/) with Linux containers (Docker Compose v2).
 
-No email, AI, payment or cloud account is needed. To sign in you need your own Google OAuth web client ID (below). Everything else, including every automated test, works without one.
+Local automated tests use synthetic data. Interactive sign-in needs your own Google OAuth web client ID. You can try mailbox sync using the simulator without a paid mailbox. Real mailbox access requires separate configuration and consent.
 
 ### First run
 
@@ -112,7 +110,13 @@ Any owner or operator can mark an address **Do not contact** from the lead panel
 
 ### Mailboxes
 
-Mailbox connections are off until configured. To try them without any real account, run the local provider double with `pnpm mail:simulator` and follow [docs/mailboxes.md](docs/mailboxes.md#trying-it-locally-with-the-provider-double). The same guide lists every setting, the key rotation procedure (`pnpm mailbox:rotate-keys`) and the steps to register real Google Workspace and Microsoft 365 apps.
+If **Mailboxes** says connections are not set up and **Inbox** shows zero conversations, check the mailbox configuration first. Google sign-in alone leaves mailbox access off. A workspace owner connects a work mailbox separately. The read-only inbox shows lead conversations from mailboxes the user has permission to read.
+
+To try this without a real mailbox, follow [the simulator setup](docs/mailboxes.md#trying-it-locally-with-the-provider-double) and run `pnpm mail:simulator` in a separate terminal. The guide also covers encryption keys, key rotation (`pnpm mailbox:rotate-keys`) and live Google Workspace and Microsoft 365 registration. Personal Gmail and Outlook.com mailboxes are unsupported.
+
+### Deliverability and protection
+
+**Deliverability** shows each sending domain's SPF, DKIM, DMARC and MX records, HetrixTools blocklist results and each mailbox's readiness, kept apart from proof that a real message passed. **Protection** holds the workspace do-not-contact list, holds on people and companies, and recipient history from mail. **Companies** groups leads by company, and **Recycle bin** restores archived leads without clearing a block. See [docs/deliverability.md](docs/deliverability.md), including how to try it locally with simulated providers (`BLOCKLIST_MONITOR=simulated`, `DOMAIN_CHECKS=fixture`).
 
 ### Development status page
 
@@ -131,6 +135,10 @@ If it reports that an applied migration does not match its file, someone edited 
 The development status page and synthetic jobs are only available when `APP_ENV` is `development` or `test` and the API listens on a loopback address. They also refuse requests whose `Host` is not a loopback name. The worker's heartbeat interval (`WORKER_HEARTBEAT_SECONDS`, default 10) must stay well below the API's stale threshold (`WORKER_STALE_AFTER_SECONDS`, default 30).
 
 ## Testing
+
+**Stage work from S04 onward.** Build the entire stage first. Run only the smallest checks that cover the changes locally. Push once and open one pull request. The agent reports the commit and PR link, then stops. The owner monitors full GitHub CI and requests any fixes or merge separately. See the [stage workflow](AGENTS.md#stage-workflow).
+
+The commands below are a reference. Local `pnpm verify` is optional and outside the routine stage workflow.
 
 | Command                          | What it runs                                                                                                                                                                                                                                                                                          |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -155,13 +163,13 @@ All tests use synthetic data and local processes only. Sign-in tests use a signi
 ```text
 apps/
   api/        Fastify API. Serves the built web app, health checks and development diagnostics. src/imports reads CSV and XLSX files.
-  web/        React and Vite app: sign-in, workspaces, team, activity, imports and the lead tracker, plus the development status page.
-  worker/     Background worker. Runs imports and other queued jobs. No public listener.
+  web/        React and Vite app with sign-in, workspaces, teams, activity, imports, leads, mailboxes, the read-only inbox and the development status page.
+  worker/     Background worker for imports, domain checks, mailbox sync and other queued jobs. No public listener.
 packages/
   contracts/  Request and response schemas shared by the API and the web app.
   core/       Pure business rules: roles, permissions, membership, lead fields, address checks, merging and follow-up options.
   db/         Schema, migrations, row security, transactions, the pg-boss job queue and query functions.
-  providers/  Provider adapters. S01: Google ID token verification.
+  providers/  Google ID token verification and adapters for Google Workspace and Microsoft 365 mailboxes.
   runtime/    Configuration validation, logging with redaction and graceful shutdown.
 ops/local/    Docker Compose file for the local database.
 scripts/      Setup, verification, documentation and CI gate scripts.
@@ -174,7 +182,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 
 ## Current limitations
 
-- Sign-in, workspaces, teams, imports and the lead tracker exist. Mailboxes, campaigns and sending are still planned.
+- Mailbox connections and sync have been checked with the simulator only. Live consent, sync, renewal and revocation remain unverified. Campaigns, sending and manual replies are still planned.
+- Delivery reports, automatic replies, DNS results and HetrixTools results (S04) have been checked with synthetic data and simulated providers only.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.

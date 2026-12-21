@@ -20,10 +20,15 @@ export type MxResult =
 export type AddressResult =
   { kind: 'found' } | { kind: 'no_records' } | { kind: 'not_found' } | { kind: 'failed'; code: string };
 
+export type TxtResult =
+  { kind: 'found'; records: string[] } | { kind: 'none' } | { kind: 'not_found' } | { kind: 'failed'; code: string };
+
 export interface DomainResolver {
   readonly mode: 'system' | 'fixture';
   mx(domain: string): Promise<MxResult>;
   address(domain: string): Promise<AddressResult>;
+  /** TXT records at a name (S04: SPF at the domain, DMARC at _dmarc, DKIM at <selector>._domainkey). */
+  txt(name: string): Promise<TxtResult>;
 }
 
 const NOT_FOUND = new Set(['ENOTFOUND', 'NXDOMAIN']);
@@ -74,12 +79,26 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
       }
       return last;
     },
+    async txt(name) {
+      try {
+        const records = await resolver.resolveTxt(name);
+        // A TXT record arrives in 255-byte chunks; joined, as receivers read it.
+        const joined = records.map((chunks) => chunks.join('')).slice(0, 30);
+        return joined.length === 0 ? { kind: 'none' } : { kind: 'found', records: joined };
+      } catch (error) {
+        const c = code(error);
+        if (NOT_FOUND.has(c)) return { kind: 'not_found' };
+        if (NO_RECORDS.has(c)) return { kind: 'none' };
+        return { kind: 'failed', code: c };
+      }
+    },
   };
 }
 
 /**
  * Deterministic answers for automated tests, decided by the name alone, so no
- * test ever sends a DNS query. Refused outside APP_ENV=test by the worker.
+ * test ever sends a DNS query. The worker refuses it outside APP_ENV=test,
+ * except for a local demonstration with simulated mailboxes in development.
  *
  * - "nxdomain" in the name: the domain does not exist
  * - "nullmx": an explicit null MX
@@ -87,6 +106,11 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
  * - "nomail": no MX and no address
  * - "timeout": the lookup fails
  * - anything else: one MX host
+ *
+ * TXT (S04), for sender domains:
+ * - "nospf", "nodmarc", "nodkim": that record is absent
+ * - "badspf": two SPF records; "p-none": DMARC in monitoring mode
+ * - anything else: SPF for Google and Microsoft with ~all, DMARC p=quarantine, a DKIM key
  */
 export function fixtureResolver(): DomainResolver {
   return {
@@ -102,6 +126,24 @@ export function fixtureResolver(): DomainResolver {
       if (domain.includes('nxdomain')) return Promise.resolve({ kind: 'not_found' });
       if (domain.includes('nomail')) return Promise.resolve({ kind: 'no_records' });
       return Promise.resolve({ kind: 'found' });
+    },
+    txt(name) {
+      const found = (records: string[]): Promise<TxtResult> => Promise.resolve({ kind: 'found', records });
+      if (name.includes('nxdomain')) return Promise.resolve({ kind: 'not_found' });
+      if (name.includes('timeout')) return Promise.resolve({ kind: 'failed', code: 'ETIMEOUT' });
+      if (name.startsWith('_dmarc.')) {
+        if (name.includes('nodmarc')) return Promise.resolve({ kind: 'none' });
+        return found([
+          name.includes('p-none') ? 'v=DMARC1; p=none' : 'v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com',
+        ]);
+      }
+      if (name.includes('._domainkey.')) {
+        if (name.includes('nodkim')) return Promise.resolve({ kind: 'not_found' });
+        return found(['v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAfixture']);
+      }
+      if (name.includes('nospf')) return found(['google-site-verification=fixture']);
+      if (name.includes('badspf')) return found(['v=spf1 include:_spf.google.com ~all', 'v=spf1 -all']);
+      return found(['v=spf1 include:_spf.google.com include:spf.protection.outlook.com ~all']);
     },
   };
 }

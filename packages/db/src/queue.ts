@@ -40,6 +40,16 @@ export interface MailboxSyncJobData {
   mailboxId: string;
 }
 
+/** Checks one workspace's sending domains: SPF, DKIM, DMARC and MX (S04, 1.03). */
+export const SENDER_DOMAIN_QUEUE = 'sender-domain-health';
+
+/** Reads one workspace's HetrixTools blacklist monitor results (S04, 2.05). */
+export const BLOCKLIST_QUEUE = 'blocklist-refresh';
+
+export interface WorkspaceJobData {
+  workspaceId: string;
+}
+
 /** Every queue the application uses. Created and updated by db:migrate. */
 export const QUEUE_DEFINITIONS: readonly Queue[] = [
   {
@@ -61,6 +71,26 @@ export const QUEUE_DEFINITIONS: readonly Queue[] = [
     policy: 'stately',
     retryLimit: 3,
     retryDelay: 30,
+    retryBackoff: true,
+    expireInSeconds: 300,
+    heartbeatSeconds: 30,
+  },
+  {
+    name: SENDER_DOMAIN_QUEUE,
+    // One waiting and one running check per workspace (singletonKey = workspace ID).
+    policy: 'stately',
+    retryLimit: 2,
+    retryDelay: 30,
+    retryBackoff: true,
+    expireInSeconds: 300,
+    heartbeatSeconds: 30,
+  },
+  {
+    name: BLOCKLIST_QUEUE,
+    // One waiting and one running read per workspace. HetrixTools limits API calls per minute.
+    policy: 'stately',
+    retryLimit: 2,
+    retryDelay: 120,
     retryBackoff: true,
     expireInSeconds: 300,
     heartbeatSeconds: 30,

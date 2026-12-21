@@ -53,6 +53,20 @@ export const PERMISSIONS = {
    * person who connected it.
    */
   'inbox.read': ['owner', 'operator'],
+  /**
+   * S04: see domain health, blocklist results, mailbox readiness, sending
+   * holds and delivery reports. Message content is never part of it.
+   */
+  'deliverability.view': ['owner', 'operator'],
+  /** Run domain health checks and read blocklist results now. */
+  'deliverability.check': ['owner', 'operator'],
+  /**
+   * Connect blocklist monitoring, set DKIM selectors and release holds on a
+   * sending mailbox or domain. A provider restriction is an owner's decision.
+   */
+  'deliverability.manage': ['owner'],
+  /** Put a company on hold and release recipient and company holds, with a reason. */
+  'holds.manage': ['owner', 'operator'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;

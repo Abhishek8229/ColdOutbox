@@ -47,6 +47,8 @@ export interface SimMessage {
   references?: string[] | undefined;
   text?: string | undefined;
   html?: string | undefined;
+  /** Extra headers (S04: Auto-Submitted, report Content-Type, X-Failed-Recipients). */
+  headers?: { name: string; value: string }[] | undefined;
   unread: boolean;
   /** Gmail labels. */
   labels: string[];
@@ -286,6 +288,7 @@ export class MailSimulator {
       unread?: boolean;
       folder?: string;
       draft?: boolean;
+      headers?: { name: string; value: string }[];
     },
   ): SimMessage {
     const mb = this.mailbox(email);
@@ -320,6 +323,7 @@ export class MailSimulator {
       references: message.references,
       text: message.text,
       html: message.html,
+      headers: message.headers,
       unread,
       labels,
       folderId,
@@ -794,6 +798,7 @@ export class MailSimulator {
         { name: 'Message-ID', value: m.messageIdHeader },
         ...(m.inReplyTo ? [{ name: 'In-Reply-To', value: m.inReplyTo }] : []),
         ...(m.references?.length ? [{ name: 'References', value: m.references.join(' ') }] : []),
+        ...(m.headers ?? []),
       ];
       const base = {
         id: m.id,
@@ -1052,6 +1057,7 @@ export class MailSimulator {
         { name: 'Message-ID', value: m.messageIdHeader },
         ...(m.inReplyTo ? [{ name: 'In-Reply-To', value: m.inReplyTo }] : []),
         ...(m.references?.length ? [{ name: 'References', value: m.references.join(' ') }] : []),
+        ...(m.headers ?? []),
       ];
       send(res, 200, {
         id: idOf(m),

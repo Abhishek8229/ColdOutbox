@@ -14,7 +14,17 @@ import {
   type MessageBody,
   type NormalizedMessage,
 } from '@coldoutbox/providers';
-import { check, classify, commit, mapLimit, needsBody, save, timeLeft, type SyncContext } from './pipeline.ts';
+import {
+  check,
+  classify,
+  commit,
+  mapLimit,
+  needsBody,
+  needsReportBody,
+  save,
+  timeLeft,
+  type SyncContext,
+} from './pipeline.ts';
 
 /**
  * Microsoft Graph sync, one delta round per folder
@@ -99,10 +109,13 @@ export async function syncGraph(
       const classified = await classify(ctx, details.metas);
       const bodies = new Map<string, MessageBody | null>();
       for (const c of classified) {
-        if (needsBody(c)) bodies.set(c.meta.providerMessageId, details.bodies.get(c.meta.providerMessageId) ?? null);
+        if (needsBody(c) || needsReportBody(c))
+          bodies.set(c.meta.providerMessageId, details.bodies.get(c.meta.providerMessageId) ?? null);
       }
       // Bodies of messages that turned out to be kept only after the headers were read.
-      const missing = classified.filter((c) => needsBody(c) && !details.bodies.has(c.meta.providerMessageId));
+      const missing = classified.filter(
+        (c) => (needsBody(c) || needsReportBody(c)) && !details.bodies.has(c.meta.providerMessageId),
+      );
       for (const [id, body] of await fetchBodies(
         session,
         missing.map((c) => c.meta.providerMessageId),
@@ -148,14 +161,20 @@ async function detailsFor(
   const bodies = new Map<string, MessageBody | null>();
   const detailed = new Map<string, NormalizedMessage>();
   await mapLimit(
-    first.filter((c) => c.decision.kind !== 'exclude'),
+    // S04: delivery reports outside kept conversations are read too, to find their recipient (never stored).
+    first.filter((c) => c.decision.kind !== 'exclude' || needsReportBody(c)),
     DETAIL_PARALLEL,
     async (c) => {
-      const withBody = c.decision.kind === 'include' && c.stored?.bodyState !== 'stored';
+      const withBody = (c.decision.kind === 'include' && c.stored?.bodyState !== 'stored') || needsReportBody(c);
       const d = await session.details(c.meta.providerMessageId, { body: withBody });
       if (!d) return;
       if (withBody) bodies.set(c.meta.providerMessageId, d.body);
-      detailed.set(c.meta.providerMessageId, { ...c.meta, inReplyTo: d.inReplyTo, references: d.references });
+      detailed.set(c.meta.providerMessageId, {
+        ...c.meta,
+        inReplyTo: d.inReplyTo,
+        references: d.references,
+        autoHeaders: d.autoHeaders ?? null,
+      });
     },
   );
   return { metas: messages.map((m) => detailed.get(m.providerMessageId) ?? m), bodies };

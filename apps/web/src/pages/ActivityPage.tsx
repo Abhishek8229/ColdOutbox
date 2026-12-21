@@ -18,6 +18,10 @@ const SUBJECT_LABELS: Record<ActivityEntry['subjectType'], string> = {
   view: 'Saved view',
   mailbox: 'Mailbox',
   conversation: 'Conversation',
+  hold: 'Hold',
+  company: 'Company',
+  domain: 'Sending domain',
+  integration: 'Integration',
 };
 
 export const activityKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'activity'] as const;

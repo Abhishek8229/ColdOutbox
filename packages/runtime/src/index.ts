@@ -5,3 +5,4 @@ export * from './mailbox-config.ts';
 export * from './redact.ts';
 export * from './sealed.ts';
 export * from './shutdown.ts';
+export * from './blocklist-config.ts';

@@ -5,6 +5,7 @@ import './styles/app.css';
 import './styles/product.css';
 import './styles/leads.css';
 import './styles/mail.css';
+import './styles/protection.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

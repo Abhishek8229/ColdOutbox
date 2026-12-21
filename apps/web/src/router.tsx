@@ -3,6 +3,10 @@ import { Link, Navigate, createBrowserRouter, useRouteError } from 'react-router
 import { AppShell } from './components/AppShell.tsx';
 import { ErrorNotice, Splash, useDocumentTitle } from './components/common.tsx';
 import { ActivityPage } from './pages/ActivityPage.tsx';
+import { CompaniesPage } from './pages/CompaniesPage.tsx';
+import { DeliverabilityPage } from './pages/DeliverabilityPage.tsx';
+import { ProtectionPage } from './pages/ProtectionPage.tsx';
+import { RecycleBinPage } from './pages/RecycleBinPage.tsx';
 import { DevStatusPage } from './pages/DevStatusPage.tsx';
 import { ImportPage, NewImportPage } from './pages/ImportPage.tsx';
 import { ImportsPage } from './pages/ImportsPage.tsx';
@@ -135,6 +139,38 @@ export const router = createBrowserRouter([
             element: (
               <MailGate permission="inbox.read">
                 <InboxPage />
+              </MailGate>
+            ),
+          },
+          {
+            path: 'companies',
+            element: (
+              <LeadsGate permission="leads.view">
+                <CompaniesPage />
+              </LeadsGate>
+            ),
+          },
+          {
+            path: 'recycle-bin',
+            element: (
+              <LeadsGate permission="leads.view">
+                <RecycleBinPage />
+              </LeadsGate>
+            ),
+          },
+          {
+            path: 'protection',
+            element: (
+              <LeadsGate permission="leads.view">
+                <ProtectionPage />
+              </LeadsGate>
+            ),
+          },
+          {
+            path: 'deliverability',
+            element: (
+              <MailGate permission="deliverability.view">
+                <DeliverabilityPage />
               </MailGate>
             ),
           },

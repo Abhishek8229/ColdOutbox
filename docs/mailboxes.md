@@ -83,6 +83,8 @@ Consent attempts in flight (10 minutes) are not re-sealed; finish or restart the
 2. Start the double in its own terminal: `pnpm mail:simulator`. It creates nine synthetic mailboxes on `alpha.test`, `beta.test` (Google) and `gamma.test` (Microsoft), and writes the matching synthetic leads to `test-results/s03-demo-leads.csv`.
 3. Start ColdOutbox as usual (`pnpm dev`), sign in, import that CSV, then open **Mailboxes** and connect the mailboxes. The double's consent screen lists the accounts.
 
+The double also holds synthetic delivery reports, automatic replies and a stop request for S04. See [trying S04 locally](deliverability.md#trying-it-locally).
+
 Remove the four lines again (or set `MAILBOX_PROVIDERS=off`) to go back to a server without mailbox connections.
 
 ## Setting up real Google Workspace mailboxes

@@ -32,7 +32,11 @@ export interface ActivityEntry {
     | 'stage'
     | 'view'
     | 'mailbox'
-    | 'conversation';
+    | 'conversation'
+    | 'hold'
+    | 'company'
+    | 'domain'
+    | 'integration';
   subjectId: string;
   subjectLabel: string;
   details?: Record<string, string>;
