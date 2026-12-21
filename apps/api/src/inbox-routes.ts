@@ -154,7 +154,8 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
           readable,
           mailboxId: q.mailbox ?? null,
           domain: q.domain ?? null,
-          sender: q.sender ? (sender ?? '\u0000') : null,
+          // An unusable address matches nobody (no stored participant is a bare @).
+          sender: q.sender ? (sender ?? '@') : null,
           search,
           unreadOnly: q.unread === '1',
           leadId: q.lead ?? null,

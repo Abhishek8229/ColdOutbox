@@ -24,6 +24,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { cleanBodyText, htmlToText } from '../../packages/core/src/mail/content.ts';
 import { SIMULATED_GOOGLE_CLIENT, SIMULATED_MICROSOFT_CLIENT } from '../../packages/runtime/src/mailbox-config.ts';
 
 export type SimProvider = 'google' | 'microsoft';
@@ -1059,7 +1060,7 @@ export class MailSimulator {
           ? {
               body:
                 text || m.html === undefined
-                  ? { contentType: 'text', content: m.text ?? (m.html ?? '').replace(/<[^>]*>/g, '') }
+                  ? { contentType: 'text', content: m.text ?? cleanBodyText(htmlToText(m.html ?? '')) }
                   : { contentType: 'html', content: m.html },
             }
           : {}),

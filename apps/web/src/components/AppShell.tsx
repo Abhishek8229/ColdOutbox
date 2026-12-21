@@ -138,6 +138,11 @@ export function AppShell() {
                 </NavLink>
               </>
             ) : null}
+            {permissions.has('inbox.read') ? (
+              <NavLink to={`/w/${workspaceId}/inbox`} className="tab">
+                Inbox
+              </NavLink>
+            ) : null}
             {permissions.has('mailboxes.view') ? (
               <NavLink to={`/w/${workspaceId}/mailboxes`} className="tab">
                 Mailboxes

@@ -1,0 +1,529 @@
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { Link, useSearchParams } from 'react-router';
+import type { ConversationMessage, ConversationPage, ConversationSummary, MatchReview } from '@coldoutbox/contracts';
+import {
+  getConversation,
+  getConversations,
+  getInboxSenders,
+  getMatchReviews,
+  resolveMatchReview,
+  type InboxFilter,
+} from '../api.ts';
+import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
+import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { Badge, n, plural } from '../components/leads.tsx';
+import { FOLDER_LABEL, STATUS_LABEL, ago, providerLabel } from '../mail-text.ts';
+
+export const inboxKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'inbox'] as const;
+
+function filterFrom(params: URLSearchParams): InboxFilter {
+  return {
+    ...(params.get('mailbox') ? { mailbox: params.get('mailbox') ?? '' } : {}),
+    ...(params.get('sender') ? { sender: params.get('sender') ?? '' } : {}),
+    ...(params.get('q') ? { q: params.get('q') ?? '' } : {}),
+    ...(params.get('unread') === '1' ? { unread: true } : {}),
+  };
+}
+
+/** The other side of a conversation: its leads by name, or the latest correspondent. */
+function counterpartOf(c: ConversationSummary): string {
+  const lead = c.leads[0];
+  if (lead)
+    return c.leads.length > 1
+      ? `${lead.name ?? lead.email} and ${String(c.leads.length - 1)} more`
+      : (lead.name ?? lead.email);
+  return c.participants[0] ?? 'Unknown';
+}
+
+/**
+ * The unified inbox (1.51): work conversations with leads from every mailbox
+ * the person may read, newest first. Read-only. Message text arrives as
+ * plain text and is shown as text; nothing in a message is ever loaded.
+ */
+export function InboxPage() {
+  const { workspace } = useWorkspaceOutlet();
+  useDocumentTitle(`Inbox · ${workspace.name}`);
+  const [params, setParams] = useSearchParams();
+  const filter = filterFrom(params);
+  const selected = params.get('c');
+  const showReviews = params.get('view') === 'reviews';
+  const searchId = useId();
+  const mailboxId = useId();
+  const senderId = useId();
+  const unreadId = useId();
+  const [search, setSearch] = useState(filter.q ?? '');
+  // Mirrors the URL at once; the router applies the new URL in a transition.
+  const urlUnread = filter.unread ?? false;
+  const [unread, setUnread] = useState({ url: urlUnread, value: urlUnread });
+  if (unread.url !== urlUnread) setUnread({ url: urlUnread, value: urlUnread });
+  const unreadOnly = unread.value;
+  const setUnreadOnly = (value: boolean) => {
+    setUnread({ url: urlUnread, value });
+  };
+  const threadRef = useRef<HTMLElement>(null);
+
+  // Functional updates: the router applies URLs in a transition, so the params seen here can be one step old.
+  const setParam = (key: string, value: string | null) => {
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (value) next.set(key, value);
+      else next.delete(key);
+      if (key !== 'c') next.delete('c');
+      return next;
+    });
+  };
+
+  const list = useInfiniteQuery({
+    queryKey: [...inboxKey(workspace.id), 'list', filter],
+    queryFn: ({ pageParam }) => getConversations(workspace.id, filter, pageParam),
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last: ConversationPage) => last.nextCursor ?? undefined,
+    // Keep the filters and the current list on screen while another filter loads.
+    placeholderData: keepPreviousData,
+    refetchInterval: 30_000,
+  });
+  const senders = useQuery({
+    queryKey: [...inboxKey(workspace.id), 'senders'],
+    queryFn: () => getInboxSenders(workspace.id),
+  });
+
+  useEffect(() => {
+    if (selected) threadRef.current?.focus();
+  }, [selected]);
+
+  const first = list.data?.pages[0];
+  const conversations = list.data?.pages.flatMap((p) => p.conversations) ?? [];
+  const filtered = Boolean(filter.mailbox ?? filter.sender ?? filter.q ?? filter.unread);
+  const attention = (first?.readableMailboxes ?? []).filter((m) => m.status !== 'connected');
+  const partial = (first?.readableMailboxes ?? []).filter((m) => m.status === 'connected' && m.coverage !== 'complete');
+
+  const submitSearch = (event: SyntheticEvent) => {
+    event.preventDefault();
+    setParam('q', search.trim() || null);
+  };
+
+  return (
+    <div className="stack stack--tight">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Inbox</h1>
+          <p className="tool-head__lead">
+            Conversations with your leads from the mailboxes you can read. Read-only: replying comes in a later stage.
+          </p>
+        </div>
+        {first ? (
+          <p className="tally" aria-label="Inbox summary">
+            <span className="tally__item">{plural(first.counts.conversations, 'conversation')}</span>
+            <span className="tally__item">{n(first.counts.unread)} unread</span>
+            {first.counts.openReviews > 0 ? (
+              <span className="tally__item">
+                {plural(first.counts.openReviews, 'possible match', 'possible matches')}
+              </span>
+            ) : null}
+          </p>
+        ) : null}
+      </header>
+
+      {list.isPending ? (
+        <SkeletonRows rows={6} label="Loading conversations" />
+      ) : list.isError ? (
+        <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
+      ) : first && first.readableMailboxes.length === 0 ? (
+        <section className="empty-state" aria-labelledby="no-readable">
+          <h2 id="no-readable">No mailbox you can read yet.</h2>
+          <p>
+            {first.hiddenMailboxes > 0
+              ? `This workspace has ${plural(first.hiddenMailboxes, 'mailbox', 'mailboxes')}, but nobody has given you access to read them. Ask the person who connected them.`
+              : 'Connect a work mailbox first. Only conversations with your leads appear here.'}
+          </p>
+          <Link className="btn btn--primary" to={`/w/${workspace.id}/mailboxes`}>
+            Go to Mailboxes
+          </Link>
+        </section>
+      ) : first ? (
+        <>
+          {attention.length > 0 ? (
+            <div className="notice notice--warn" role="status">
+              <p>
+                {attention.map((m) => `${m.email} (${STATUS_LABEL[m.status].toLowerCase()})`).join(', ')}: newer mail
+                from {attention.length === 1 ? 'this mailbox' : 'these mailboxes'} is not shown until{' '}
+                {attention.length === 1 ? 'it is' : 'they are'} reconnected.{' '}
+                <Link to={`/w/${workspace.id}/mailboxes`}>Open Mailboxes</Link>
+              </p>
+            </div>
+          ) : null}
+          {partial.length > 0 ? (
+            <div className="notice" role="status">
+              <p>Still checking {partial.map((m) => m.email).join(', ')}. More conversations may appear.</p>
+            </div>
+          ) : null}
+          {first.hiddenMailboxes > 0 ? (
+            <p className="faint">
+              {plural(first.hiddenMailboxes, 'mailbox', 'mailboxes')} in this workspace{' '}
+              {first.hiddenMailboxes === 1 ? 'is' : 'are'} not shown: you have no message access.
+            </p>
+          ) : null}
+
+          <form
+            className="toolbar inbox-filters"
+            onSubmit={submitSearch}
+            role="search"
+            aria-label="Filter conversations"
+          >
+            <div className="field">
+              <label htmlFor={searchId}>Search subject, address or lead</label>
+              <div className="form--inline">
+                <input
+                  id={searchId}
+                  className="input"
+                  type="search"
+                  value={search}
+                  maxLength={200}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                  }}
+                />
+                <button type="submit" className="btn btn--secondary">
+                  Search
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor={mailboxId}>Mailbox</label>
+              <select
+                id={mailboxId}
+                className="select"
+                value={filter.mailbox ?? ''}
+                onChange={(e) => {
+                  setParam('mailbox', e.target.value || null);
+                }}
+              >
+                <option value="">All mailboxes you can read</option>
+                {[...new Set(first.readableMailboxes.map((m) => m.domain))].map((domain) => (
+                  <optgroup key={domain} label={domain}>
+                    {first.readableMailboxes
+                      .filter((m) => m.domain === domain)
+                      .map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.email}
+                        </option>
+                      ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={senderId}>Sender or recipient</label>
+              <select
+                id={senderId}
+                className="select"
+                value={filter.sender ?? ''}
+                onChange={(e) => {
+                  setParam('sender', e.target.value || null);
+                }}
+              >
+                <option value="">Everyone</option>
+                {(senders.data?.senders ?? []).map((s) => (
+                  <option key={s.address} value={s.address}>
+                    {s.address} ({n(s.conversations)})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <label className="check" htmlFor={unreadId}>
+              <input
+                id={unreadId}
+                type="checkbox"
+                checked={unreadOnly}
+                onChange={(e) => {
+                  setUnreadOnly(e.target.checked);
+                  setParam('unread', e.target.checked ? '1' : null);
+                }}
+              />{' '}
+              Unread only
+            </label>
+            {filtered ? (
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                onClick={() => {
+                  setSearch('');
+                  setParams({});
+                }}
+              >
+                Clear filters
+              </button>
+            ) : null}
+            {first.counts.openReviews > 0 ? (
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                aria-pressed={showReviews}
+                onClick={() => {
+                  setParam('view', showReviews ? null : 'reviews');
+                }}
+              >
+                Possible matches ({n(first.counts.openReviews)})
+              </button>
+            ) : null}
+          </form>
+
+          {showReviews ? <ReviewList workspaceId={workspace.id} /> : null}
+
+          <div className={`inbox${selected ? ' inbox--reading' : ''}`}>
+            <section className="inbox__list" aria-labelledby="conversations-title">
+              <h2 id="conversations-title" className="visually-hidden">
+                Conversations
+              </h2>
+              {conversations.length === 0 ? (
+                <div className="empty-state empty-state--inline">
+                  <p>
+                    {filtered
+                      ? 'No conversation matches these filters.'
+                      : 'No conversations with leads yet. They appear here after the next sync finds one.'}
+                  </p>
+                </div>
+              ) : (
+                <ul className="conversation-list" aria-label="Conversations">
+                  {conversations.map((c) => (
+                    <li key={c.id}>
+                      <Link
+                        className="conversation"
+                        aria-current={c.id === selected ? 'true' : undefined}
+                        to={`?${(() => {
+                          const next = new URLSearchParams(params);
+                          next.set('c', c.id);
+                          return next.toString();
+                        })()}`}
+                      >
+                        <span className="conversation__top">
+                          <span className="conversation__who">{counterpartOf(c)}</span>
+                          <time
+                            className="conversation__when"
+                            dateTime={c.lastMessageAt}
+                            title={formatDateTime(c.lastMessageAt)}
+                          >
+                            {ago(c.lastMessageAt)}
+                          </time>
+                        </span>
+                        <span className="conversation__subject">
+                          {c.unreadCount > 0 ? <Badge tone="warn">{n(c.unreadCount)} unread</Badge> : null}{' '}
+                          {c.subject || '(no subject)'}
+                        </span>
+                        {c.preview ? <span className="conversation__preview">{c.preview}</span> : null}
+                        <span className="conversation__meta">
+                          {c.mailbox.email} · {plural(c.messageCount, 'message')}
+                        </span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {list.hasNextPage ? (
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  aria-busy={list.isFetchingNextPage}
+                  onClick={() => {
+                    if (!list.isFetchingNextPage) void list.fetchNextPage();
+                  }}
+                >
+                  {list.isFetchingNextPage ? 'Loading…' : 'Show older conversations'}
+                </button>
+              ) : null}
+            </section>
+            <section ref={threadRef} tabIndex={-1} className="inbox__thread" aria-label="Conversation">
+              {selected ? (
+                <Thread
+                  workspaceId={workspace.id}
+                  conversationId={selected}
+                  onBack={() => {
+                    setParam('c', null);
+                  }}
+                />
+              ) : (
+                <p className="faint inbox__hint">Choose a conversation to read it.</p>
+              )}
+            </section>
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function Thread({
+  workspaceId,
+  conversationId,
+  onBack,
+}: {
+  workspaceId: string;
+  conversationId: string;
+  onBack: () => void;
+}) {
+  const detail = useQuery({
+    queryKey: [...inboxKey(workspaceId), 'conversation', conversationId],
+    queryFn: () => getConversation(workspaceId, conversationId),
+  });
+  const titleId = useId();
+  return (
+    <article className="thread" aria-labelledby={titleId}>
+      <button type="button" className="btn btn--secondary btn--small thread__back" onClick={onBack}>
+        Back to conversations
+      </button>
+      {detail.isPending ? (
+        <SkeletonRows rows={4} label="Loading the conversation" />
+      ) : detail.isError ? (
+        <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />
+      ) : (
+        <>
+          <header className="thread__head">
+            <h2 id={titleId} className="thread__title">
+              {detail.data.conversation.subject || '(no subject)'}
+            </h2>
+            <p className="faint">
+              In mailbox <span className="cell-mono">{detail.data.conversation.mailbox.email}</span> (
+              {providerLabel(detail.data.conversation.mailbox.provider)}) ·{' '}
+              {plural(detail.data.conversation.messageCount, 'message')}
+            </p>
+            {detail.data.conversation.leads.length > 0 ? (
+              <p className="badges">
+                {detail.data.conversation.leads.map((l) => (
+                  <Link key={l.id} className="tag tag--list" to={`/w/${workspaceId}/leads?lead=${l.id}`}>
+                    Lead: {l.name ?? l.email}
+                  </Link>
+                ))}
+              </p>
+            ) : null}
+          </header>
+          <ol className="thread__messages" aria-label="Messages, oldest first">
+            {detail.data.messages.map((m) => (
+              <MessageItem key={m.id} message={m} />
+            ))}
+          </ol>
+        </>
+      )}
+    </article>
+  );
+}
+
+function MessageItem({ message: m }: { message: ConversationMessage }) {
+  return (
+    <li className="message" data-direction={m.direction}>
+      <div className="message__head">
+        <p className="message__from">
+          {m.from ? (
+            <>
+              <strong>{m.from.name ?? m.from.address}</strong>{' '}
+              {m.from.name ? <span className="faint">{m.from.address}</span> : null}
+            </>
+          ) : (
+            <strong>Unknown sender</strong>
+          )}
+          {m.direction === 'outbound' ? <span className="visually-hidden"> (sent from this mailbox)</span> : null}
+        </p>
+        <time className="faint" dateTime={m.receivedAt}>
+          {formatDateTime(m.receivedAt)}
+        </time>
+      </div>
+      <p className="faint message__to">
+        To {m.to.join(', ') || 'nobody listed'}
+        {m.cc.length > 0 ? ` · Cc ${m.cc.join(', ')}` : ''}
+      </p>
+      <p className="badges">
+        {m.direction === 'outbound' ? <Badge tone="info">Sent</Badge> : null}
+        {m.unread ? <Badge tone="warn">Unread</Badge> : null}
+        {m.folder !== 'inbox' && m.folder !== 'sent' ? (
+          <Badge tone="muted">{FOLDER_LABEL[m.folder] ?? m.folder}</Badge>
+        ) : null}
+        {m.removed ? <Badge tone="muted">No longer in the mailbox</Badge> : null}
+      </p>
+      {m.body !== null ? (
+        // Plain text only: React escapes it, and nothing in it is a link, image or markup.
+        <div className="message__body">{m.body}</div>
+      ) : (
+        <p className="faint">
+          {m.bodyState === 'pending'
+            ? 'The text arrives with the next sync.'
+            : m.bodyState === 'unreadable'
+              ? 'The text cannot be read with this server’s keys. Reconnecting the mailbox fetches it again.'
+              : 'No text was kept for this message.'}
+        </p>
+      )}
+      {m.bodyTruncated ? <p className="faint">Long message: only the beginning was kept.</p> : null}
+    </li>
+  );
+}
+
+/** Messages linked only by subject, held for a person to decide. Never matched automatically. */
+function ReviewList({ workspaceId }: { workspaceId: string }) {
+  const client = useQueryClient();
+  const reviews = useQuery({
+    queryKey: [...inboxKey(workspaceId), 'reviews'],
+    queryFn: () => getMatchReviews(workspaceId),
+  });
+  const resolve = useMutation({
+    mutationFn: ({ review, decision }: { review: MatchReview; decision: 'link' | 'dismiss' }) =>
+      resolveMatchReview(workspaceId, review.id, decision),
+    onSuccess: () => client.invalidateQueries({ queryKey: inboxKey(workspaceId) }),
+  });
+  return (
+    <section className="card" aria-labelledby="reviews-title">
+      <h2 id="reviews-title" className="card__title">
+        Possible matches
+      </h2>
+      <p className="faint">
+        These messages share a subject with a lead conversation and come from the lead’s domain, but nothing else links
+        them. ColdOutbox kept only the sender, subject and date. Link one to show it with the lead, or say it is not
+        related to delete those details.
+      </p>
+      {reviews.isPending ? (
+        <SkeletonRows rows={2} label="Loading possible matches" />
+      ) : reviews.isError ? (
+        <ErrorNotice error={reviews.error} onRetry={() => void reviews.refetch()} />
+      ) : reviews.data.reviews.length === 0 ? (
+        <p>Nothing to review.</p>
+      ) : (
+        <ul className="plain-list review-list" aria-label="Possible matches">
+          {reviews.data.reviews.map((r) => (
+            <li key={r.id} className="review">
+              <p>
+                <strong>{r.subject || '(no subject)'}</strong> from{' '}
+                <span className="cell-mono">{r.from?.address ?? 'unknown sender'}</span>{' '}
+                <span className="faint">
+                  · {formatDateTime(r.receivedAt)} · {r.mailbox.email}
+                </span>
+              </p>
+              <p className="faint">
+                Might belong with “{r.candidate.subject}” with{' '}
+                {r.candidate.leads.map((l) => l.name ?? l.email).join(', ') || 'a lead'}.
+              </p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--small"
+                  onClick={() => {
+                    if (!resolve.isPending) resolve.mutate({ review: r, decision: 'link' });
+                  }}
+                >
+                  Link to the lead
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--small"
+                  onClick={() => {
+                    if (!resolve.isPending) resolve.mutate({ review: r, decision: 'dismiss' });
+                  }}
+                >
+                  Not related
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {resolve.isError ? <p className="mailbox__problem">{errorText(resolve.error)}</p> : null}
+    </section>
+  );
+}

@@ -419,11 +419,18 @@ export async function persistMessages(
   return { saved, skippedOlder, conversations: touched };
 }
 
-/** Recount conversations from their messages, so totals never drift whatever order events arrive in. */
+/**
+ * Recount conversations from their messages, so totals never drift whatever
+ * order events arrive in. The subject is the earliest message's, whichever
+ * message was saved first (the subject key, without reply prefixes, is the same).
+ */
 export async function refreshConversations(tx: Transaction, workspaceId: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   await tx.execute(sql`
     update coldoutbox.mail_conversations c set
+      subject = coalesce((
+        select m.subject from coldoutbox.mail_messages m
+         where m.conversation_id = c.id order by m.received_at, m.id limit 1), c.subject),
       (message_count, unread_count, first_message_at, last_message_at, last_inbound_at) = (
         select count(*)::int,
                (count(*) filter (where m.unread and m.direction = 'inbound'))::int,

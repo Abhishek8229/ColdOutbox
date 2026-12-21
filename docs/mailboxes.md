@@ -16,6 +16,12 @@ This guide is for operators and self-hosters. It explains what ColdOutbox does w
 - **Disconnecting.** Disconnect stops all work at once and deletes the stored authorization; for Google ColdOutbox also revokes it. Microsoft offers no per-app revocation, so the screen asks the person to remove ColdOutbox at <https://myapps.microsoft.com>. Kept conversations stay until the mailbox is removed; Remove deletes the mailbox's conversations too.
 - **Lost access.** When the provider refuses the authorization (revoked by the person or an administrator, expired, password change, missing permission), the worker marks the mailbox "Reconnect needed", deletes the stored authorization, stops scheduling it and records the event in the activity history.
 
+## The inbox and lead profiles
+
+- **Inbox** combines the kept conversations of every mailbox you may read, newest first, and names the mailbox each belongs to. Filter by mailbox, by sender or recipient, or to unread conversations, and search subjects, addresses and lead names. It is read-only in S03: replying arrives with S06.
+- **Possible matches** lists messages that share a subject with a lead conversation and come from that lead's domain, with nothing else linking them. Only their sender, subject and date are kept. **Link to the lead** gives the message its own conversation with that lead and fetches its text on the next sync. **Not related** deletes those details and remembers only a hash of the provider's message ID, so later syncs skip it.
+- A **lead's panel** on the Leads screen lists that lead's conversations from the mailboxes you may read, and opens them in the inbox.
+
 ## How sync works
 
 - The worker's scheduler looks every `MAILBOX_SCHEDULER_SECONDS` (default 15) for mailboxes due, and queues one job per mailbox (`mailbox-sync`, at most one waiting and one running per mailbox). A lease in `mailbox_sync_state` also keeps two workers from syncing one mailbox at once. Mailboxes sync every `MAILBOX_SYNC_MINUTES` (default 5); **Sync now** runs one straight away.

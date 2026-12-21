@@ -10,6 +10,7 @@ import { LeadsGate, LeadsRoute } from './pages/LeadsRoute.tsx';
 import { LeadSettingsPage } from './pages/LeadSettingsPage.tsx';
 import { MailboxConnectionResultPage, MailboxesPage } from './pages/MailboxesPage.tsx';
 import { MailGate } from './pages/MailGate.tsx';
+import { InboxPage } from './pages/InboxPage.tsx';
 import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
 import { SignInPage } from './pages/SignInPage.tsx';
@@ -126,6 +127,14 @@ export const router = createBrowserRouter([
             element: (
               <MailGate permission="mailboxes.view">
                 <MailboxesPage />
+              </MailGate>
+            ),
+          },
+          {
+            path: 'inbox',
+            element: (
+              <MailGate permission="inbox.read">
+                <InboxPage />
               </MailGate>
             ),
           },
