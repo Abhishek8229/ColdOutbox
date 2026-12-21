@@ -314,9 +314,10 @@ describe('12,000 synthetic rows', () => {
     });
     expect([third.statusCode, errorBody.parse(third.json()).error.code]).toEqual([429, 'export_busy']);
     await new Promise((r) => setTimeout(r, 3_500));
-    for (const s of stalled) s.destroy();
+    const outcomes = await Promise.all(stalled.map((s) => s.finish()));
     expect((await facets(a.browser, a.ws)).active).toBe(file.distinct);
-    expect(await exportedEntries()).toBe(before);
+    // Only a download the server wrote completely is recorded; one it gave up on leaves no entry.
+    expect(await exportedEntries()).toBe(before + outcomes.filter((o) => o === 'complete').length);
     const after = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
       payload: { selection },
     });
@@ -451,7 +452,16 @@ async function abortedExport(url: URL, browser: TestBrowser, body: object): Prom
 }
 
 /** Start an export over HTTP, take the first chunk, then stop reading without hanging up. */
-async function stalledExport(url: URL, browser: TestBrowser, body: object): Promise<{ destroy: () => void }> {
+/**
+ * A download that reads its first chunk and then stops reading. `finish()` resumes after the stall
+ * limit and reports whether the server had already written the whole file (kernel socket buffers
+ * can hold a 3 MB export on some machines, so the server finishes normally) or gave up on it.
+ */
+async function stalledExport(
+  url: URL,
+  browser: TestBrowser,
+  body: object,
+): Promise<{ finish: () => Promise<'complete' | 'aborted'> }> {
   const payload = JSON.stringify(body);
   return new Promise((resolve, reject) => {
     const req = httpRequest(
@@ -469,11 +479,24 @@ async function stalledExport(url: URL, browser: TestBrowser, body: object): Prom
         },
       },
       (res) => {
+        // Listen from the start: the server may give up on the download before finish() is called.
+        const outcome = new Promise<'complete' | 'aborted'>((done) => {
+          res.on('end', () => {
+            done(res.complete ? 'complete' : 'aborted');
+          });
+          res.on('aborted', () => {
+            done('aborted');
+          });
+          res.on('close', () => {
+            if (!res.complete) done('aborted');
+          });
+        });
         res.once('data', () => {
           res.pause();
           resolve({
-            destroy: () => {
-              req.destroy();
+            finish: () => {
+              res.resume();
+              return outcome;
             },
           });
         });
