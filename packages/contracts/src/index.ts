@@ -126,3 +126,4 @@ export * from './accounts.ts';
 export * from './leads.ts';
 export * from './mailboxes.ts';
 export * from './protection.ts';
+export * from './campaigns.ts';

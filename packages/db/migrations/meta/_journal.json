@@ -155,6 +155,20 @@
       "when": 1797863714670,
       "tag": "0021_s04_protection_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797873123334,
+      "tag": "0022_s05_campaigns",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797873132901,
+      "tag": "0023_s05_campaigns_row_security",
+      "breakpoints": true
     }
   ]
 }

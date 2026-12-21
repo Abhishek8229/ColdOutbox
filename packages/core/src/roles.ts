@@ -67,6 +67,14 @@ export const PERMISSIONS = {
   'deliverability.manage': ['owner'],
   /** Put a company on hold and release recipient and company holds, with a reason. */
   'holds.manage': ['owner', 'operator'],
+  /** S05: see campaigns, their drafts, checks and forecasts. */
+  'campaigns.view': ['owner', 'operator', 'reviewer'],
+  /** Create, edit and archive campaigns, edit drafts and change the approval mode. Never sends in S05. */
+  'campaigns.edit': ['owner', 'operator'],
+  /** Approve or reject exact drafts or a frozen plan, and acknowledge quality warnings. */
+  'campaigns.approve': ['owner', 'operator', 'reviewer'],
+  /** Record or withdraw a person's permission evidence (basis and reference). */
+  'permissions.record': ['owner', 'operator'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -96,7 +104,8 @@ export const ROLE_LABELS: Record<Role, string> = {
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   owner: 'Manages the team, ownership and mailbox connections, and can do everything an operator can.',
   operator:
-    'Runs the workspace day to day: leads, imports and exports, the inbox of mailboxes they were given access to, and the activity history.',
-  reviewer: 'Reviews and approves work and can see leads. Cannot import, export, launch, spend or manage the team.',
+    'Runs the workspace day to day: leads, imports and exports, campaigns and approvals, the inbox of mailboxes they were given access to, and the activity history.',
+  reviewer:
+    'Reviews and approves campaign drafts and can see leads. Cannot edit campaigns, import, export, launch, spend or manage the team.',
   viewer: 'Can see the workspace and its results only.',
 };

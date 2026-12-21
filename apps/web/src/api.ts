@@ -55,6 +55,23 @@ import {
   protectionOverview,
   queuedResponse,
   suppressionPage,
+  acknowledgedResponse as acknowledged,
+  approvalQueue,
+  approvalsOverview,
+  audiencePage,
+  audienceSearch,
+  audienceUpdateResult,
+  batchApprovalResult,
+  campaignChecks,
+  campaignDetail,
+  campaignList,
+  draftView,
+  planView,
+  recipientPage,
+  recordPermissionResult,
+  simulationResult,
+  type AudienceUpdateRequest,
+  type SaveCampaignRequest,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -525,3 +542,132 @@ export const getCompany = (workspaceId: string, key: string) =>
   request(`/workspaces/${workspaceId}/company?key=${encodeURIComponent(key)}`, companyDetail);
 export const holdCompany = (workspaceId: string, key: string, note: string) =>
   request(`/workspaces/${workspaceId}/company/holds`, companyDetail, { method: 'POST', body: json({ key, note }) });
+
+// Campaigns, approvals and simulation (S05). Nothing here sends.
+export const listCampaigns = (workspaceId: string) => request(`/workspaces/${workspaceId}/campaigns`, campaignList);
+export const createCampaign = (workspaceId: string, name: string, timeZone?: string) =>
+  request(`/workspaces/${workspaceId}/campaigns`, campaignDetail, {
+    method: 'POST',
+    body: json({ name, ...(timeZone ? { timeZone } : {}) }),
+  });
+export const getCampaign = (workspaceId: string, campaignId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}`, campaignDetail);
+export const saveCampaign = (workspaceId: string, campaignId: string, input: SaveCampaignRequest) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}`, campaignDetail, { method: 'PUT', body: json(input) });
+export const setApprovalMode = (workspaceId: string, campaignId: string, expectedRevision: number, mode: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/mode`, campaignDetail, {
+    method: 'POST',
+    body: json({ expectedRevision, mode }),
+  });
+export const setCampaignArchived = (
+  workspaceId: string,
+  campaignId: string,
+  expectedRevision: number,
+  archived: boolean,
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/${archived ? 'archive' : 'restore'}`, campaignDetail, {
+    method: 'POST',
+    body: json({ expectedRevision }),
+  });
+const campaignQuery = (params: Record<string, string | number | undefined>) => {
+  const p = new URLSearchParams();
+  for (const [k, v] of Object.entries(params))
+    if (v !== undefined && v !== '' && !(k === 'page' && v === 1)) p.set(k, String(v));
+  const text = p.toString();
+  return text ? `?${text}` : '';
+};
+export const getAudience = (
+  workspaceId: string,
+  campaignId: string,
+  params: { page?: number; q?: string; flag?: string },
+) => request(`/workspaces/${workspaceId}/campaigns/${campaignId}/audience${campaignQuery(params)}`, audiencePage);
+export const searchAudienceLeads = (workspaceId: string, campaignId: string, q: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/lead-search${campaignQuery({ q })}`, audienceSearch);
+export const updateAudience = (workspaceId: string, campaignId: string, input: AudienceUpdateRequest) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/audience`, audienceUpdateResult, {
+    method: 'POST',
+    body: json(input),
+  });
+export const getCampaignChecks = (workspaceId: string, campaignId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/checks`, campaignChecks);
+export const getRecipients = (
+  workspaceId: string,
+  campaignId: string,
+  params: { page?: number; q?: string; status?: string; reason?: string },
+) => request(`/workspaces/${workspaceId}/campaigns/${campaignId}/recipients${campaignQuery(params)}`, recipientPage);
+export const getDraft = (workspaceId: string, campaignId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}`, draftView);
+export const editDraft = (
+  workspaceId: string,
+  campaignId: string,
+  leadId: string,
+  step: string,
+  input: { fingerprint: string; subject?: string; body?: string; revert?: boolean },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/edit`, draftView, {
+    method: 'POST',
+    body: json(input),
+  });
+export const decideDraft = (
+  workspaceId: string,
+  campaignId: string,
+  leadId: string,
+  step: string,
+  input: { decision: 'approved' | 'rejected'; fingerprint: string; note?: string },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/decision`, draftView, {
+    method: 'POST',
+    body: json(input),
+  });
+export const acknowledgeWarning = (
+  workspaceId: string,
+  campaignId: string,
+  input: { step: string; leadId: string | null; fingerprint: string; code: string },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/acknowledgments`, acknowledged, {
+    method: 'POST',
+    body: json(input),
+  });
+export const getApprovalQueue = (
+  workspaceId: string,
+  campaignId: string,
+  params: { page?: number; q?: string; state?: string; step?: string },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/approval-queue${campaignQuery(params)}`, approvalQueue);
+export const approveBatch = (
+  workspaceId: string,
+  campaignId: string,
+  items: { leadId: string; step: string; fingerprint: string }[],
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/batch-approvals`, batchApprovalResult, {
+    method: 'POST',
+    body: json({ items }),
+  });
+export const getPlan = (workspaceId: string, campaignId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/plan`, planView);
+export const approvePlan = (workspaceId: string, campaignId: string, fingerprint: string, revision: number) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/plan-approval`, planView, {
+    method: 'POST',
+    body: json({ fingerprint, revision }),
+  });
+export const recordPermission = (
+  workspaceId: string,
+  campaignId: string,
+  input: { leadIds?: string[]; allMissing?: boolean; basis: string; reference: string },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/permissions`, recordPermissionResult, {
+    method: 'POST',
+    body: json(input),
+  });
+export const withdrawPermission = (workspaceId: string, campaignId: string, leadId: string, note: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/permission/withdraw`, draftView, {
+    method: 'POST',
+    body: json({ note }),
+  });
+export const simulateCampaign = (workspaceId: string, campaignId: string, scope: 'eligible' | 'approved') =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/simulate`, simulationResult, {
+    method: 'POST',
+    body: json({ scope }),
+  });
+export const getApprovalsOverview = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/approvals`, approvalsOverview);

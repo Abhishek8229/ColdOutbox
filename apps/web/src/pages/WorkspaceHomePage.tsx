@@ -57,6 +57,21 @@ export function WorkspaceHomePage() {
           </p>
           <p className="tile__meta">Workspace created {formatDate(workspace.createdAt)}.</p>
         </section>
+
+        {workspace.permissions.includes('campaigns.view') ? (
+          <section className="card tile" aria-labelledby="campaigns-tile">
+            <h2 id="campaigns-tile" className="card__title">
+              Campaigns
+            </h2>
+            <p className="tile__text">
+              Prepare campaigns, review and approve the exact drafts, and simulate the workload. Sending arrives in a
+              later stage; nothing is sent from here.
+            </p>
+            <Link className="btn btn--secondary" to={`/w/${workspace.id}/campaigns`}>
+              Open campaigns
+            </Link>
+          </section>
+        ) : null}
       </div>
 
       {canSeeActivity ? <RecentActivity workspaceId={workspace.id} /> : null}

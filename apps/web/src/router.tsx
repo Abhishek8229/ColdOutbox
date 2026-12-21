@@ -3,6 +3,9 @@ import { Link, Navigate, createBrowserRouter, useRouteError } from 'react-router
 import { AppShell } from './components/AppShell.tsx';
 import { ErrorNotice, Splash, useDocumentTitle } from './components/common.tsx';
 import { ActivityPage } from './pages/ActivityPage.tsx';
+import { ApprovalsPage } from './pages/ApprovalsPage.tsx';
+import { CampaignBuilderPage } from './pages/CampaignBuilderPage.tsx';
+import { CampaignGate, CampaignsPage } from './pages/CampaignsPage.tsx';
 import { CompaniesPage } from './pages/CompaniesPage.tsx';
 import { DeliverabilityPage } from './pages/DeliverabilityPage.tsx';
 import { ProtectionPage } from './pages/ProtectionPage.tsx';
@@ -172,6 +175,30 @@ export const router = createBrowserRouter([
               <MailGate permission="deliverability.view">
                 <DeliverabilityPage />
               </MailGate>
+            ),
+          },
+          {
+            path: 'campaigns',
+            element: (
+              <CampaignGate>
+                <CampaignsPage />
+              </CampaignGate>
+            ),
+          },
+          {
+            path: 'campaigns/:campaignId',
+            element: (
+              <CampaignGate>
+                <CampaignBuilderPage />
+              </CampaignGate>
+            ),
+          },
+          {
+            path: 'approvals',
+            element: (
+              <CampaignGate>
+                <ApprovalsPage />
+              </CampaignGate>
             ),
           },
           { path: 'team', element: <TeamPage /> },

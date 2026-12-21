@@ -62,6 +62,21 @@ export const ACTIVITY_ACTIONS = [
   'integration.connected',
   'integration.removed',
   'blocklist.listing_found',
+  'campaign.created',
+  'campaign.saved',
+  'campaign.audience_changed',
+  'campaign.mode_changed',
+  'campaign.archived',
+  'campaign.restored',
+  'draft.edited',
+  'draft.reverted',
+  'approval.approved',
+  'approval.rejected',
+  'approval.batch_approved',
+  'approval.plan_approved',
+  'warning.acknowledged',
+  'permission.recorded',
+  'permission.withdrawn',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -83,6 +98,7 @@ export const ACTIVITY_SUBJECTS = [
   'company',
   'domain',
   'integration',
+  'campaign',
 ] as const;
 export type ActivitySubject = (typeof ACTIVITY_SUBJECTS)[number];
 
@@ -141,6 +157,21 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'integration.connected': 'Blocklist monitoring connected',
   'integration.removed': 'Blocklist monitoring removed',
   'blocklist.listing_found': 'Blocklist listing found',
+  'campaign.created': 'Campaign created',
+  'campaign.saved': 'Campaign changed',
+  'campaign.audience_changed': 'Campaign audience changed',
+  'campaign.mode_changed': 'Approval mode changed',
+  'campaign.archived': 'Campaign archived',
+  'campaign.restored': 'Campaign restored',
+  'draft.edited': 'Draft edited',
+  'draft.reverted': 'Draft returned to the template',
+  'approval.approved': 'Draft approved',
+  'approval.rejected': 'Draft rejected',
+  'approval.batch_approved': 'Drafts approved in a batch',
+  'approval.plan_approved': 'Campaign plan approved',
+  'warning.acknowledged': 'Quality warning acknowledged',
+  'permission.recorded': 'Permission evidence recorded',
+  'permission.withdrawn': 'Permission evidence withdrawn',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -216,6 +247,29 @@ export const activityReason = {
     'An owner connected this workspace’s own HetrixTools account to read blacklist monitor results. The key is stored encrypted.',
   integrationRemoved: () => 'An owner removed the HetrixTools key. Earlier results stay, marked with their date.',
   listingFound: (n: number) => `HetrixTools reported the domain on ${counted(n, 'blocklist')}. The domain is on hold.`,
+  campaignCreated: () => 'Campaign draft created. Nothing is scheduled or sent.',
+  campaignSaved: (revision: number, sections: readonly string[]) =>
+    `Saved as revision ${String(revision)}${sections.length > 0 ? `. Changed: ${sections.join(', ')}` : ''}. Affected approvals no longer count.`,
+  audienceChanged: (added: number, removed: number, total: number) =>
+    `${counted(added, 'person', 'people')} added and ${count(removed)} removed; ${counted(total, 'person', 'people')} in the audience. New people need their own approval.`,
+  modeChanged: (from: string, to: string) =>
+    `Approval mode changed from ${from} to ${to}. Earlier approvals stay in the history but no longer count.`,
+  campaignArchived: () => 'Archived. Its drafts, revisions and approval history are kept.',
+  campaignRestored: () =>
+    'Restored from the archive as a draft. Earlier approvals still need to match the current drafts.',
+  draftEdited: (step: string) => `${step} edited by hand for one person. The edited version needs its own approval.`,
+  draftReverted: (step: string) => `${step} returned to the campaign template for one person.`,
+  approved: (step: string, mode: string) => `${step} approved for one person (${mode}).`,
+  rejected: (step: string) => `${step} rejected for one person, with a reason.`,
+  batchApproved: (n: number, excluded: number) =>
+    `${counted(n, 'exact draft version')} approved together. ${counted(excluded, 'draft')} awaiting approval were left out.`,
+  planApproved: (revision: number, people: number) =>
+    `The frozen plan of revision ${String(revision)} for ${counted(people, 'person', 'people')} approved. Any change returns it for approval.`,
+  warningAcknowledged: (label: string, step: string) =>
+    `"${label}" reviewed for this version of the ${step}. Safety rules are unchanged.`,
+  permissionRecorded: (n: number, basis: string) =>
+    `Permission evidence recorded for ${counted(n, 'address', 'addresses')}: ${basis}.`,
+  permissionWithdrawn: () => 'Permission evidence withdrawn, with a reason.',
 };
 
 function count(n: number): string {

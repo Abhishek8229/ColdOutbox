@@ -47,6 +47,10 @@ describe('permissions', () => {
         'deliverability.check',
         'deliverability.manage',
         'holds.manage',
+        'campaigns.view',
+        'campaigns.edit',
+        'campaigns.approve',
+        'permissions.record',
       ],
       operator: [
         'workspace.view',
@@ -62,8 +66,12 @@ describe('permissions', () => {
         'deliverability.view',
         'deliverability.check',
         'holds.manage',
+        'campaigns.view',
+        'campaigns.edit',
+        'campaigns.approve',
+        'permissions.record',
       ],
-      reviewer: ['workspace.view', 'members.view', 'leads.view'],
+      reviewer: ['workspace.view', 'members.view', 'leads.view', 'campaigns.view', 'campaigns.approve'],
       viewer: ['workspace.view', 'members.view'],
     });
   });

@@ -1,0 +1,1805 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import {
+  API_PREFIX,
+  acknowledgeRequest,
+  acknowledgedResponse,
+  approvalQueue,
+  approvalsOverview,
+  audiencePage,
+  audienceSearch,
+  audienceUpdateRequest,
+  audienceUpdateResult,
+  batchApprovalRequest,
+  batchApprovalResult,
+  campaignChecks,
+  campaignDetail,
+  campaignList,
+  createCampaignRequest,
+  decisionRequest,
+  draftView,
+  editDraftRequest,
+  errorBody,
+  modeRequest,
+  planApprovalRequest,
+  planView,
+  recipientPage,
+  recordPermissionRequest,
+  recordPermissionResult,
+  revisionRequest,
+  saveCampaignRequest,
+  simulateRequest,
+  simulationResult,
+  type CampaignChecks,
+  type CampaignDetail,
+  type DecisionView,
+  type DraftView,
+  type PlanView,
+  type SimulationResult,
+} from '@coldoutbox/contracts';
+import {
+  APPROVAL_MODE_TEXT,
+  BLOCK_REASONS,
+  ELIGIBILITY_TEXT,
+  HOLD_REASONS_FOR_RECIPIENT,
+  LIMITING_TEXT,
+  MAX_AUDIENCE,
+  MISSING_LABEL,
+  PERMISSION_BASIS_TEXT,
+  PERMISSION_REVIEW_DAYS,
+  PLACEHOLDER_LABELS,
+  QUALITY_TEXT,
+  RECIPIENT_WARNINGS,
+  STEP_LABELS,
+  WEEKDAY_LABELS,
+  activityReason,
+  addDays,
+  can,
+  changedSections,
+  changedSteps,
+  cleanLine,
+  cleanNote,
+  defaultSettings,
+  forecastCampaign,
+  isPersonalGoogleAddress,
+  normalizeSettings,
+  plannedSteps,
+  settingsProblems,
+  todayIn,
+  todayUtc,
+  type CampaignSettings,
+  type DraftApprovalState,
+  type EligibilityReason,
+  type SequenceStep,
+} from '@coldoutbox/core';
+import {
+  activeEnrollments,
+  bumpChangeSeq,
+  campaignRecipients,
+  countEnrolled,
+  countSearch,
+  decisionHistory,
+  enroll,
+  existingLeadIds,
+  existingListIds,
+  getCampaign,
+  insertAcknowledgment,
+  insertCampaign,
+  insertDecisions,
+  insertEdit,
+  listCampaigns,
+  listMemberIds,
+  listRevisions,
+  listsWithCounts,
+  memberSignInEmails,
+  pendingListMembers,
+  permissionsFor,
+  readOnlyFromHere,
+  recordActivity,
+  recordPermissions,
+  saveRevision,
+  searchLeadIds,
+  searchLeadsForAudience,
+  senderMailboxes,
+  setCampaignStatus,
+  unenroll,
+  withdrawPermission,
+  type CampaignMarks,
+  type CampaignRow,
+  type DecisionRow,
+  type Transaction,
+} from '@coldoutbox/db';
+import { AppError } from '@coldoutbox/runtime';
+import type { FastifyRequest } from 'fastify';
+import type { ApiApp } from './app.ts';
+import {
+  approvalCheck,
+  evaluate,
+  findingText,
+  fullyApproved,
+  isCurrent,
+  issueText,
+  loadContext,
+  type CampaignContext,
+  type EvaluatedRecipient,
+  type EvaluatedStep,
+} from './campaigns/evaluate.ts';
+import { isoText } from './lead-routes.ts';
+import type { SessionTools, WorkspaceAccess } from './session.ts';
+import { workspaceParams } from './workspace-routes.ts';
+
+/**
+ * S05 campaign routes: drafts, audiences, exact drafts, approvals, warning
+ * acknowledgments, permission evidence, pre-launch checks and the forecast.
+ * Every route checks the role on the server and runs in one row security
+ * transaction. Changes lock the campaign row, so a change and an approval
+ * cannot interleave. Nothing here schedules, reserves or sends anything.
+ */
+
+const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
+const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
+const errorSchema = json(errorBody);
+const errors = { 401: errorSchema, 403: errorSchema, 404: errorSchema, 409: errorSchema, 422: errorSchema };
+
+const campaignParams = {
+  type: 'object',
+  properties: { workspaceId: { type: 'string', format: 'uuid' }, campaignId: { type: 'string', format: 'uuid' } },
+  required: ['workspaceId', 'campaignId'],
+} as const;
+const draftParams = {
+  type: 'object',
+  properties: {
+    workspaceId: { type: 'string', format: 'uuid' },
+    campaignId: { type: 'string', format: 'uuid' },
+    leadId: { type: 'string', format: 'uuid' },
+  },
+  required: ['workspaceId', 'campaignId', 'leadId'],
+} as const;
+const stepParams = {
+  type: 'object',
+  properties: {
+    workspaceId: { type: 'string', format: 'uuid' },
+    campaignId: { type: 'string', format: 'uuid' },
+    leadId: { type: 'string', format: 'uuid' },
+    step: { type: 'string', enum: ['initial', 'follow_up_1', 'follow_up_2'] },
+  },
+  required: ['workspaceId', 'campaignId', 'leadId', 'step'],
+} as const;
+
+type CampaignParams = { workspaceId: string; campaignId: string };
+type DraftParams = CampaignParams & { leadId: string };
+type StepParams = DraftParams & { step: SequenceStep };
+
+const PAGE_SIZE = 50;
+const SENDING_UNAVAILABLE =
+  'Sending is not available yet. It arrives with the worker in a later stage (S06). Campaigns can be prepared, reviewed, approved and simulated now; nothing is scheduled, reserved or sent.';
+
+const pageQuery = z.object({
+  page: z.coerce.number().int().min(1).max(10_000).optional(),
+  q: z.string().max(200).optional(),
+  status: z.enum(['eligible', 'held', 'blocked', 'ready', 'awaiting', 'missing']).optional(),
+  reason: z.string().max(40).optional(),
+  flag: z.string().max(40).optional(),
+  state: z
+    .enum(['awaiting', 'needs_acknowledgment', 'approved', 'rejected', 'needs_details', 'not_allowed', 'all'])
+    .optional(),
+  step: z.enum(['initial', 'follow_up_1', 'follow_up_2']).optional(),
+});
+
+const iso = (v: string): string => new Date(v).toISOString();
+const campaignNotFound = () =>
+  new AppError('campaign_not_found', 'This campaign does not exist in this workspace.', 404);
+const staleRevision = () =>
+  new AppError(
+    'stale_revision',
+    'Someone changed this campaign after you opened it. Reload to see the latest version; nothing was saved.',
+    409,
+  );
+const staleDraft = () =>
+  new AppError(
+    'stale_draft',
+    'This draft changed after you opened it. Reload and review the current version; nothing was recorded.',
+    409,
+  );
+const archivedError = () =>
+  new AppError('campaign_archived', 'This campaign is archived. Restore it to change or approve it.', 409);
+
+const actor = (request: FastifyRequest) => request.auth?.session.displayName ?? 'Member';
+
+const cleanName = (value: string): string => cleanLine(value).slice(0, 120);
+
+function parseQuery(query: unknown) {
+  const parsed = pageQuery.safeParse(query);
+  if (!parsed.success) throw new AppError('invalid_request', 'The filter was not understood.', 422);
+  return parsed.data;
+}
+
+async function loadCampaign(
+  tx: Transaction,
+  access: WorkspaceAccess,
+  campaignId: string,
+  lock = false,
+): Promise<CampaignRow> {
+  const campaign = await getCampaign(tx, access.workspaceId, campaignId, { lock });
+  if (!campaign) throw campaignNotFound();
+  return campaign;
+}
+
+function requireDraftCampaign(c: CampaignRow, expectedRevision?: number): void {
+  if (c.status !== 'draft') throw archivedError();
+  if (expectedRevision !== undefined && expectedRevision !== c.revision) throw staleRevision();
+}
+
+const campaignActivity = (
+  tx: Transaction,
+  request: FastifyRequest,
+  access: WorkspaceAccess,
+  campaign: { id: string; name: string },
+  action: string,
+  reason: string,
+) =>
+  recordActivity(tx, {
+    workspaceId: access.workspaceId,
+    actorUserId: access.userId,
+    actorName: actor(request),
+    action,
+    reason,
+    subjectType: 'campaign',
+    subjectId: campaign.id,
+    subjectLabel: campaign.name.slice(0, 200),
+    correlationId: request.id,
+  });
+
+function scheduleText(s: CampaignSettings): string {
+  const sch = s.schedule;
+  const days = sch.days.map((d) => WEEKDAY_LABELS[d] ?? '').join(', ') || 'no days';
+  return `${days}, ${sch.windowStart}–${sch.windowEnd} ${sch.timeZone}, from ${sch.startDate ?? 'no start date'}${sch.endDate ? ` to ${sch.endDate}` : ''}`;
+}
+
+// ---------------------------------------------------------------------------
+// Views
+// ---------------------------------------------------------------------------
+
+async function detailFor(tx: Transaction, access: WorkspaceAccess, campaign: CampaignRow): Promise<CampaignDetail> {
+  const ctx = await loadContext(tx, campaign);
+  const settings = ctx.settings;
+  const lists = await listsWithCounts(tx, access.workspaceId);
+  const revisions = await listRevisions(tx, access.workspaceId, campaign.id);
+  const signIn = await memberSignInEmails(tx, access.workspaceId);
+  const pending = await pendingListMembers(tx, access.workspaceId, campaign.id, settings.audience.listIds);
+  const selected = new Set(settings.senders.mailboxIds);
+  const tz = settings.schedule.timeZone;
+  return {
+    id: campaign.id,
+    workspaceId: campaign.workspaceId,
+    name: campaign.name,
+    status: campaign.status,
+    approvalMode: campaign.approvalMode,
+    revision: campaign.revision,
+    settings,
+    audienceCount: campaign.audienceCount,
+    createdAt: iso(campaign.createdAt),
+    createdBy: campaign.createdByName,
+    updatedAt: iso(campaign.updatedAt),
+    updatedBy: campaign.updatedByName,
+    problems: settingsProblems(campaign.name, settings, campaign.audienceCount, todayIn(tz, Date.now())),
+    lists,
+    pendingListMembers: pending,
+    mailboxes: ctx.mailboxes
+      .filter((m) => !isPersonalGoogleAddress(m.email))
+      .map((m) => ({
+        id: m.id,
+        email: m.email,
+        domain: m.domain,
+        displayName: m.displayName,
+        provider: m.provider,
+        status: m.status,
+        simulated: m.simulated,
+        canSend: m.canSend,
+        held: m.held,
+        domainHeld: m.domainHeld,
+        coverage: m.coverage,
+        selected: selected.has(m.id),
+        signInAccount: signIn.has(m.email.toLowerCase()),
+      })),
+    templates: (['initial', 'follow_up_1', 'follow_up_2'] as const).map((step) => {
+      const t = ctx.templates.get(step);
+      return {
+        step,
+        planned: t?.planned ?? false,
+        fingerprint: t?.fingerprint ?? '0'.repeat(64),
+        issues: (t?.issues ?? []).map(issueText),
+        findings: (t?.findings ?? []).map(findingText),
+      };
+    }),
+    revisions: revisions.map((r) => ({ ...r, createdAt: iso(r.createdAt), createdBy: r.createdByName })),
+    can: {
+      edit: can(access.role, 'campaigns.edit') && campaign.status === 'draft',
+      approve: can(access.role, 'campaigns.approve') && campaign.status === 'draft',
+      recordPermission: can(access.role, 'permissions.record'),
+    },
+    sending: { available: false, explanation: SENDING_UNAVAILABLE },
+  };
+}
+
+function decisionToView(d: DecisionRow, current: boolean): DecisionView {
+  return {
+    id: d.id,
+    scope: d.scope,
+    decision: d.decision,
+    mode: d.mode,
+    step: d.step,
+    revision: d.revision,
+    decidedAt: iso(d.decidedAt),
+    decidedBy: d.decidedByName,
+    note: d.note,
+    subject: d.subject,
+    batch: d.batchId !== null,
+    current,
+  };
+}
+
+const ELIGIBILITY_ORDER: EligibilityReason[] = [...BLOCK_REASONS, ...HOLD_REASONS_FOR_RECIPIENT];
+
+function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): CampaignChecks {
+  const reasonCount = new Map<EligibilityReason, { count: number; primary: number }>();
+  const warningCount = new Map<string, number>();
+  const missing = new Map<string, number>();
+  const missingSamples: CampaignChecks['missingSamples'] = [];
+  const byStep = ctx.steps.map((step) => ({
+    step,
+    approved: 0,
+    awaiting: 0,
+    rejected: 0,
+    needsDetails: 0,
+    notAllowed: 0,
+    needsAcknowledgment: 0,
+  }));
+  const eligibility = { eligible: 0, held: 0, blocked: 0 };
+  const content = { complete: 0, missingDetails: 0, notAllowed: 0 };
+  let fully = 0;
+  let awaiting = 0;
+  let rejected = 0;
+  let needsAck = 0;
+  let simulatedReady = 0;
+  const perSender = new Map<number, number>();
+  for (const r of evaluated) {
+    eligibility[r.eligibility.status] += 1;
+    r.eligibility.reasons.forEach((code, i) => {
+      const c = reasonCount.get(code) ?? { count: 0, primary: 0 };
+      c.count += 1;
+      if (i === 0) c.primary += 1;
+      reasonCount.set(code, c);
+    });
+    for (const w of r.eligibility.warnings) warningCount.set(w, (warningCount.get(w) ?? 0) + 1);
+    if (r.senderIndex >= 0) perSender.set(r.senderIndex, (perSender.get(r.senderIndex) ?? 0) + 1);
+    if (r.eligibility.status === 'blocked') continue;
+    const incomplete = r.steps.some((s) => s.state === 'needs_details');
+    const notAllowed = r.steps.some((s) => s.state === 'not_allowed');
+    if (incomplete) content.missingDetails += 1;
+    else if (notAllowed) content.notAllowed += 1;
+    else content.complete += 1;
+    r.steps.forEach((s, i) => {
+      const counts = byStep[i];
+      if (!counts) return;
+      if (s.state === 'approved') counts.approved += 1;
+      else if (s.state === 'awaiting') counts.awaiting += 1;
+      else if (s.state === 'rejected') counts.rejected += 1;
+      else if (s.state === 'needs_details') counts.needsDetails += 1;
+      else if (s.state === 'not_allowed') counts.notAllowed += 1;
+      else counts.needsAcknowledgment += 1;
+      if (s.state === 'needs_details') {
+        for (const f of s.missing) missing.set(f, (missing.get(f) ?? 0) + 1);
+        if (missingSamples.length < 25)
+          missingSamples.push({ leadId: r.row.leadId, email: r.row.email, step: s.step, fields: s.missing });
+      }
+    });
+    if (fullyApproved(r)) {
+      fully += 1;
+      if (r.eligibility.status === 'eligible') simulatedReady += 1;
+    } else if (r.steps.some((s) => s.state === 'rejected')) rejected += 1;
+    else if (r.steps.some((s) => s.state === 'needs_acknowledgment')) needsAck += 1;
+    else if (!incomplete && !notAllowed) awaiting += 1;
+  }
+  const realReasons = [SENDING_UNAVAILABLE];
+  const selected = ctx.senders.filter((m) => m !== null);
+  if (selected.length > 0 && selected.every((m) => !m.canSend))
+    realReasons.push('No selected mailbox has send permission: ColdOutbox has read-only access until sending arrives.');
+  if (selected.some((m) => m.coverage !== 'complete'))
+    realReasons.push('Some selected mailboxes have not finished their first sync, which follow-ups will need.');
+  return {
+    computedAt: new Date().toISOString(),
+    audience: evaluated.length,
+    eligibility,
+    reasons: ELIGIBILITY_ORDER.filter((code) => reasonCount.has(code)).map((code) => ({
+      code,
+      status: (BLOCK_REASONS as readonly string[]).includes(code) ? ('blocked' as const) : ('held' as const),
+      label: ELIGIBILITY_TEXT[code].label,
+      explanation: ELIGIBILITY_TEXT[code].explanation,
+      count: reasonCount.get(code)?.count ?? 0,
+      primary: reasonCount.get(code)?.primary ?? 0,
+    })),
+    warnings: RECIPIENT_WARNINGS.filter((w) => warningCount.has(w)).map((w) => ({
+      code: w,
+      label: ELIGIBILITY_TEXT[w].label,
+      explanation: ELIGIBILITY_TEXT[w].explanation,
+      count: warningCount.get(w) ?? 0,
+    })),
+    content,
+    missing: [...missing.entries()]
+      .map(([field, count]) => ({
+        field,
+        label: field === 'placeholder' ? 'Unrendered placeholder' : MISSING_LABEL(field),
+        count,
+      }))
+      .sort((a, b) => b.count - a.count),
+    missingSamples,
+    approval: {
+      mode: ctx.campaign.approvalMode,
+      fullyApproved: fully,
+      awaiting,
+      rejected,
+      needsAcknowledgment: needsAck,
+      planApproved: ctx.campaign.approvalMode === 'campaign' ? ctx.approval.planApproved : null,
+      byStep,
+    },
+    readiness: { simulatedReady, realReady: 0, realReasons },
+    senders: ctx.senderIds.map((id, i) => {
+      const m = ctx.senders[i] ?? null;
+      return {
+        id,
+        email: m?.email ?? 'Removed mailbox',
+        domain: m?.domain ?? '',
+        recipients: perSender.get(i) ?? 0,
+        connected: m?.status === 'connected',
+        held: m?.held ?? false,
+        domainHeld: m?.domainHeld ?? false,
+        canSend: m?.canSend ?? false,
+        simulated: m?.simulated ?? false,
+        coverage: m?.coverage ?? 'none',
+      };
+    }),
+  };
+}
+
+function editSource(ctx: CampaignContext, s: EvaluatedStep): { subject: string; body: string } {
+  if (s.edit && !s.edit.reverted) return { subject: s.edit.subject, body: s.edit.body };
+  const t =
+    s.step === 'initial'
+      ? ctx.settings.sequence.initial
+      : s.step === 'follow_up_1'
+        ? ctx.settings.sequence.followUp1
+        : ctx.settings.sequence.followUp2;
+  const subject = s.step === 'initial' || t.subject.trim() ? t.subject : `Re: ${ctx.settings.sequence.initial.subject}`;
+  const sig = ctx.settings.sequence.signature.trim();
+  return { subject, body: sig ? `${t.body.trim()}\n\n${sig}` : t.body };
+}
+
+async function draftFor(
+  tx: Transaction,
+  access: WorkspaceAccess,
+  ctx: CampaignContext,
+  leadId: string,
+): Promise<DraftView> {
+  const [r] = await evaluate(tx, ctx, { leadIds: [leadId] });
+  if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
+  const history = await decisionHistory(tx, access.workspaceId, ctx.campaign.id, { leadId, limit: 60 });
+  const permission = await permissionsFor(tx, access.workspaceId, r.row.emailHash);
+  const canApproveRole = can(access.role, 'campaigns.approve') && ctx.campaign.status === 'draft';
+  const used = new Set<string>();
+  const facts: DraftView['facts'] = [];
+  const fact = (key: string, label: string, value: string | null) => {
+    if (value && !used.has(key)) {
+      used.add(key);
+      facts.push({ key, label, value });
+    }
+  };
+  fact('first_name', PLACEHOLDER_LABELS.first_name, r.row.firstName);
+  fact('last_name', PLACEHOLDER_LABELS.last_name, r.row.lastName);
+  fact('full_name', PLACEHOLDER_LABELS.full_name, r.row.fullName);
+  fact('title', PLACEHOLDER_LABELS.title, r.row.title);
+  fact('company', PLACEHOLDER_LABELS.company, r.row.company);
+  fact('company_domain', PLACEHOLDER_LABELS.company_domain, r.row.companyDomain);
+  fact('website', PLACEHOLDER_LABELS.website, r.row.website);
+  fact('city', PLACEHOLDER_LABELS.city, r.row.city);
+  fact('country', PLACEHOLDER_LABELS.country, r.row.country);
+  fact('industry', PLACEHOLDER_LABELS.industry, r.row.industry);
+  for (const [k, v] of Object.entries(r.row.customFields).slice(0, 20)) fact(`custom.${k}`, k, v);
+  const approvedHere = new Set<string>();
+  return {
+    campaignId: ctx.campaign.id,
+    revision: ctx.campaign.revision,
+    mode: ctx.campaign.approvalMode,
+    lead: {
+      id: r.row.leadId,
+      email: r.row.email,
+      name: r.row.fullName ?? ([r.row.firstName, r.row.lastName].filter(Boolean).join(' ') || null),
+      company: r.row.company,
+      title: r.row.title,
+    },
+    sender: r.sender ? { id: r.sender.id, email: r.sender.email, name: r.sender.displayName } : null,
+    status: r.eligibility.status,
+    reasons: r.eligibility.reasons,
+    warnings: r.eligibility.warnings,
+    facts,
+    permission: permission.map((p) => ({
+      ...p,
+      recordedAt: iso(p.recordedAt),
+      recordedBy: p.recordedByName,
+      withdrawnAt: isoText(p.withdrawnAt),
+      withdrawnBy: p.withdrawnByName,
+    })),
+    steps: r.steps.map((s) => {
+      const previous = history.find((d) => d.step === s.step && d.decision === 'approved') ?? null;
+      const check = approvalCheck(ctx, r, s.step, 'single', approvedHere);
+      return {
+        step: s.step,
+        delayDays: s.delayDays,
+        fingerprint: s.fingerprint,
+        subject: s.subject,
+        body: s.body,
+        links: s.links,
+        missing: s.missing.map((f) => ({
+          field: f,
+          label: f === 'placeholder' ? 'Unrendered placeholder' : MISSING_LABEL(f),
+        })),
+        edited: s.edited,
+        editedAt: s.edit && !s.edit.reverted ? iso(s.edit.createdAt) : null,
+        editedBy: s.edit && !s.edit.reverted ? s.edit.createdByName : null,
+        editSource: editSource(ctx, s),
+        findings: s.findings.map(findingText),
+        ackTarget: s.edited
+          ? { leadId: r.row.leadId, fingerprint: s.fingerprint }
+          : { leadId: null, fingerprint: ctx.templates.get(s.step)?.fingerprint ?? s.fingerprint },
+        state: s.state,
+        blocker: canApproveRole ? check : 'Your role cannot approve drafts.',
+        canApprove: canApproveRole && check === null,
+        latest: s.latest
+          ? decisionToView(history.find((d) => d.id === s.latest?.id) ?? s.latest, isCurrent(s.latest, s, ctx))
+          : null,
+        previousApproved:
+          previous && previous.subject !== null && previous.body !== null
+            ? {
+                subject: previous.subject,
+                body: previous.body,
+                decidedAt: iso(previous.decidedAt),
+                decidedBy: previous.decidedByName,
+              }
+            : null,
+      };
+    }),
+    history: history.map((d) => {
+      const s = r.steps.find((x) => x.step === d.step);
+      return decisionToView(d, s ? isCurrent(d, s, ctx) : false);
+    }),
+    can: {
+      approve: canApproveRole,
+      edit: can(access.role, 'campaigns.edit') && ctx.campaign.status === 'draft',
+      recordPermission: can(access.role, 'permissions.record'),
+    },
+  };
+}
+
+function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanView {
+  const c = ctx.campaign;
+  const blockers: string[] = [];
+  if (c.status !== 'draft') blockers.push('The campaign is archived.');
+  if (c.approvalMode !== 'campaign')
+    blockers.push(
+      `This campaign uses ${APPROVAL_MODE_TEXT[c.approvalMode].label.toLowerCase()}. Switch to campaign approval to approve the plan as a whole.`,
+    );
+  for (const p of settingsProblems(c.name, ctx.settings, c.audienceCount)) blockers.push(p.message);
+  for (const step of ctx.steps) {
+    const t = ctx.templates.get(step);
+    if (!t) continue;
+    if (t.issues.length > 0) blockers.push(`${STEP_LABELS[step]}: fix the placeholders that cannot be rendered.`);
+    if (t.blockers > 0)
+      blockers.push(`${STEP_LABELS[step]}: remove tracking, shortened links, images or hidden characters.`);
+    if (t.openWarnings > 0) blockers.push(`${STEP_LABELS[step]}: review and acknowledge its warnings.`);
+  }
+  const eligible = evaluated.filter((r) => r.eligibility.status === 'eligible');
+  const missing = evaluated.filter(
+    (r) => r.eligibility.status !== 'blocked' && r.steps.some((s) => s.state === 'needs_details'),
+  ).length;
+  if (missing > 0)
+    blockers.push(
+      `${missing.toLocaleString('en')} ${missing === 1 ? 'person has' : 'people have'} drafts with missing details. Fill them in or remove those people.`,
+    );
+  if (eligible.length === 0) blockers.push('Nobody in the audience is eligible yet. See the pre-launch checks.');
+  const marks: CampaignMarks = c.marks;
+  const latest = ctx.latestPlan;
+  const approved =
+    ctx.approval.planApproved && latest
+      ? { decidedAt: iso(latest.decidedAt), decidedBy: latest.decidedByName, revision: latest.revision }
+      : null;
+  return {
+    revision: c.revision,
+    mode: c.approvalMode,
+    fingerprint: ctx.planFingerprint,
+    approvable: blockers.length === 0 && !ctx.approval.planApproved,
+    blockers,
+    approved,
+    staleApproval:
+      latest !== null &&
+      latest.decision === 'approved' &&
+      !ctx.approval.planApproved &&
+      (latest.fingerprint !== ctx.planFingerprint ||
+        latest.seq < (marks.plan ?? 0) ||
+        latest.seq < (marks.reset ?? 0) ||
+        c.approvalMode !== 'campaign'),
+    summary: {
+      audience: evaluated.length,
+      eligible: eligible.length,
+      followUps: ctx.settings.sequence.followUps,
+      senders: ctx.senderIds.length,
+      editedDrafts: evaluated.reduce((n, r) => n + r.steps.filter((s) => s.edited).length, 0),
+      schedule: scheduleText(ctx.settings),
+    },
+  };
+}
+
+function matchesStatus(r: EvaluatedRecipient, status: string | undefined): boolean {
+  if (!status) return true;
+  if (status === 'eligible' || status === 'held' || status === 'blocked') return r.eligibility.status === status;
+  if (status === 'ready') return r.eligibility.status === 'eligible' && fullyApproved(r);
+  if (status === 'missing') return r.steps.some((s) => s.state === 'needs_details');
+  if (status === 'awaiting')
+    return r.eligibility.status !== 'blocked' && !fullyApproved(r) && r.steps.every((s) => s.state !== 'needs_details');
+  return true;
+}
+
+const matchesSearch = (r: EvaluatedRecipient, q: string | undefined): boolean => {
+  const words = (q ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text =
+    `${r.row.email} ${r.row.fullName ?? ''} ${r.row.firstName ?? ''} ${r.row.lastName ?? ''} ${r.row.company ?? ''}`.toLowerCase();
+  return words.every((w) => text.includes(w));
+};
+
+function paged<T>(items: T[], page: number) {
+  const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
+  return {
+    rows: items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
+    total: items.length,
+    page,
+    pageSize: PAGE_SIZE,
+    pageCount,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools }): void {
+  const { tools } = deps;
+  const base = `${API_PREFIX}/workspaces/:workspaceId/campaigns`;
+  const one = `${base}/:campaignId`;
+
+  app.get<{ Params: { workspaceId: string } }>(
+    base,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 200: json(campaignList), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const summary = (c: CampaignRow) => {
+          const s = normalizeSettings(c.settings);
+          return {
+            id: c.id,
+            name: c.name,
+            status: c.status,
+            approvalMode: c.approvalMode,
+            revision: c.revision,
+            audienceCount: c.audienceCount,
+            followUps: s.sequence.followUps,
+            senders: s.senders.mailboxIds.length,
+            startDate: s.schedule.startDate,
+            problems: settingsProblems(c.name, s, c.audienceCount).length,
+            updatedAt: iso(c.updatedAt),
+            updatedBy: c.updatedByName,
+          };
+        };
+        return {
+          campaigns: (await listCampaigns(tx, access.workspaceId, false)).map(summary),
+          archived: (await listCampaigns(tx, access.workspaceId, true)).map(summary),
+          canCreate: can(access.role, 'campaigns.edit'),
+        };
+      }),
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    base,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: workspaceParams,
+        body: jsonInput(createCampaignRequest),
+        response: { 201: json(campaignDetail), ...errors },
+      },
+    },
+    async (request, reply) => {
+      const input = createCampaignRequest.parse(request.body);
+      const name = cleanName(input.name);
+      if (!name) throw new AppError('name_required', 'Give the campaign a name.', 422);
+      const detail = await tools.inWorkspace(
+        request,
+        request.params.workspaceId,
+        'campaigns.edit',
+        async (tx, access) => {
+          // A new campaign starts with individual approval, no audience and no sender: nothing is chosen implicitly.
+          const settings = defaultSettings(input.timeZone);
+          const id = await insertCampaign(tx, {
+            workspaceId: access.workspaceId,
+            name,
+            settings: settings as unknown as Record<string, unknown>,
+            userId: access.userId,
+          });
+          await campaignActivity(
+            tx,
+            request,
+            access,
+            { id, name },
+            'campaign.created',
+            activityReason.campaignCreated(),
+          );
+          return detailFor(tx, access, await loadCampaign(tx, access, id));
+        },
+      );
+      return reply.status(201).send(detail);
+    },
+  );
+
+  app.get<{ Params: CampaignParams }>(
+    one,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(campaignDetail), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) =>
+        detailFor(tx, access, await loadCampaign(tx, access, request.params.campaignId)),
+      ),
+  );
+
+  // Save the builder's settings as a new immutable revision. Affected approvals stop counting.
+  app.put<{ Params: CampaignParams }>(
+    one,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 65536,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(saveCampaignRequest),
+        response: { 200: json(campaignDetail), ...errors },
+      },
+    },
+    async (request) => {
+      const input = saveCampaignRequest.parse(request.body);
+      const name = cleanName(input.name);
+      if (!name) throw new AppError('name_required', 'Give the campaign a name.', 422);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign, input.expectedRevision);
+        const prev = normalizeSettings(campaign.settings);
+        const next = normalizeSettings(input.settings);
+        // The audience changes only through the audience step, so new list members never join silently.
+        next.audience = prev.audience;
+        const mailboxes = await senderMailboxes(tx, access.workspaceId);
+        const known = new Map(mailboxes.map((m) => [m.id, m]));
+        for (const id of next.senders.mailboxIds) {
+          const m = known.get(id);
+          if (!m) throw new AppError('mailbox_not_found', 'A chosen mailbox does not exist in this workspace.', 422);
+          if (isPersonalGoogleAddress(m.email))
+            throw new AppError('personal_mailbox', 'Personal Gmail addresses are never used for outreach.', 422);
+        }
+        const sections = changedSections(prev, next);
+        const renamed = name !== campaign.name;
+        if (sections.length === 0 && !renamed) return detailFor(tx, access, campaign);
+        const steps = changedSteps(prev, next);
+        // Steps that enter or leave the plan when the follow-up choice changes need fresh approval.
+        const before = new Set(plannedSteps(prev));
+        const after = new Set(plannedSteps(next));
+        for (const s of ['initial', 'follow_up_1', 'follow_up_2'] as const)
+          if (before.has(s) !== after.has(s) && !steps.includes(s)) steps.push(s);
+        const settingsChanged = sections.length > 0;
+        const saved = await saveRevision(tx, {
+          campaign,
+          name,
+          mode: campaign.approvalMode,
+          settings: next as unknown as Record<string, unknown>,
+          changed: renamed ? [...new Set(['details', ...sections])] : sections,
+          bump: settingsChanged,
+          markKeys: settingsChanged ? [...steps, 'plan'] : [],
+          userId: access.userId,
+        });
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          { id: campaign.id, name },
+          'campaign.saved',
+          activityReason.campaignSaved(saved.revision, renamed ? [...new Set(['details', ...sections])] : sections),
+        );
+        return detailFor(tx, access, await loadCampaign(tx, access, campaign.id));
+      });
+    },
+  );
+
+  // Change the supervision mode. Never grants approval retroactively: earlier decisions stop counting.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/mode`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(modeRequest),
+        response: { 200: json(campaignDetail), ...errors },
+      },
+    },
+    async (request) => {
+      const input = modeRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign, input.expectedRevision);
+        if (campaign.approvalMode === input.mode) return detailFor(tx, access, campaign);
+        await saveRevision(tx, {
+          campaign,
+          name: campaign.name,
+          mode: input.mode,
+          settings: campaign.settings,
+          changed: ['review'],
+          bump: true,
+          markKeys: ['reset', 'plan'],
+          userId: access.userId,
+        });
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          campaign,
+          'campaign.mode_changed',
+          activityReason.modeChanged(
+            APPROVAL_MODE_TEXT[campaign.approvalMode].label.toLowerCase(),
+            APPROVAL_MODE_TEXT[input.mode].label.toLowerCase(),
+          ),
+        );
+        return detailFor(tx, access, await loadCampaign(tx, access, campaign.id));
+      });
+    },
+  );
+
+  for (const [path, status] of [
+    ['archive', 'archived'],
+    ['restore', 'draft'],
+  ] as const) {
+    app.post<{ Params: CampaignParams }>(
+      `${one}/${path}`,
+      {
+        preHandler: tools.requireSession,
+        schema: {
+          params: campaignParams,
+          body: jsonInput(revisionRequest),
+          response: { 200: json(campaignDetail), ...errors },
+        },
+      },
+      async (request) => {
+        const input = revisionRequest.parse(request.body);
+        return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+          const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+          if (input.expectedRevision !== campaign.revision) throw staleRevision();
+          if (campaign.status === status) return detailFor(tx, access, campaign);
+          await setCampaignStatus(tx, campaign, status, access.userId);
+          await campaignActivity(
+            tx,
+            request,
+            access,
+            campaign,
+            status === 'archived' ? 'campaign.archived' : 'campaign.restored',
+            status === 'archived' ? activityReason.campaignArchived() : activityReason.campaignRestored(),
+          );
+          return detailFor(tx, access, await loadCampaign(tx, access, campaign.id));
+        });
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Audience
+  // -------------------------------------------------------------------------
+
+  app.get<{ Params: CampaignParams; Querystring: Record<string, string> }>(
+    `${one}/audience`,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 131072,
+      schema: { params: campaignParams, response: { 200: json(audiencePage), ...errors } },
+    },
+    async (request) => {
+      const q = parseQuery(request.query);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        const evaluated = await evaluate(tx, ctx);
+        const flagsOf = (r: EvaluatedRecipient): string[] => {
+          const f: string[] = [];
+          if (r.row.suppressed) f.push('do_not_contact');
+          if (r.eligibility.reasons.includes('possible_duplicate')) f.push('possible_duplicate');
+          if (r.row.otherCampaign) f.push('other_campaign');
+          if (r.row.existingConversation) f.push('existing_conversation');
+          if (r.eligibility.reasons.includes('prior_outreach')) f.push('prior_outreach');
+          return f;
+        };
+        const rows = evaluated
+          .filter((r) => matchesSearch(r, q.q))
+          .map((r) => ({
+            leadId: r.row.leadId,
+            email: r.row.email,
+            name: r.row.fullName ?? ([r.row.firstName, r.row.lastName].filter(Boolean).join(' ') || null),
+            company: r.row.company,
+            source: r.row.source,
+            flags: flagsOf(r),
+          }))
+          .filter((r) => !q.flag || r.flags.includes(q.flag));
+        return {
+          ...paged(rows, q.page ?? 1),
+          fromLists: evaluated.filter((r) => r.row.source === 'list').length,
+          addedByHand: evaluated.filter((r) => r.row.source === 'manual').length,
+          pendingListMembers: await pendingListMembers(
+            tx,
+            access.workspaceId,
+            campaign.id,
+            ctx.settings.audience.listIds,
+          ),
+          duplicates: evaluated.filter((r) => r.eligibility.reasons.includes('possible_duplicate')).length,
+          conflicts: {
+            otherCampaign: evaluated.filter((r) => r.row.otherCampaign).length,
+            existingConversation: evaluated.filter((r) => r.row.existingConversation).length,
+            priorOutreach: evaluated.filter((r) => r.eligibility.reasons.includes('prior_outreach')).length,
+            doNotContact: evaluated.filter((r) => r.row.suppressed).length,
+          },
+        };
+      });
+    },
+  );
+
+  app.get<{ Params: CampaignParams; Querystring: Record<string, string> }>(
+    `${one}/lead-search`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(audienceSearch), ...errors } },
+    },
+    async (request) => {
+      const q = parseQuery(request.query);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const search = q.q ?? '';
+        return {
+          rows: await searchLeadsForAudience(tx, access.workspaceId, campaign.id, search, 25),
+          total: await countSearch(tx, access.workspaceId, search),
+        };
+      });
+    },
+  );
+
+  // Choose lists, add or remove people. Only this explicit step changes who is in the campaign.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/audience`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(audienceUpdateRequest),
+        response: { 200: json(audienceUpdateResult), ...errors },
+      },
+    },
+    async (request) => {
+      const input = audienceUpdateRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign, input.expectedRevision);
+        const settings = normalizeSettings(campaign.settings);
+        const listIds = input.listIds
+          ? await existingListIds(tx, access.workspaceId, input.listIds)
+          : settings.audience.listIds;
+        const listsChanged =
+          JSON.stringify([...listIds].sort()) !== JSON.stringify([...settings.audience.listIds].sort());
+        const seq = campaign.changeSeq + 1;
+        const current = await activeEnrollments(tx, access.workspaceId, campaign.id);
+        const active = new Set(current.map((e) => e.leadId));
+        let added = 0;
+        let removed = 0;
+        if (listsChanged || input.refreshLists) {
+          const members = await listMemberIds(tx, access.workspaceId, listIds);
+          const wanted = new Set(members);
+          added += await enroll(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            leadIds: members.filter((id) => !active.has(id)),
+            source: 'list',
+            seq,
+            userId: access.userId,
+          });
+          removed += await unenroll(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            leadIds: current.filter((e) => e.source === 'list' && !wanted.has(e.leadId)).map((e) => e.leadId),
+            userId: access.userId,
+          });
+        }
+        const manual = [
+          ...(input.addLeadIds ? await existingLeadIds(tx, access.workspaceId, input.addLeadIds) : []),
+          ...(input.addSearch ? await searchLeadIds(tx, access.workspaceId, input.addSearch, MAX_AUDIENCE + 1) : []),
+        ];
+        if (manual.length > 0) {
+          added += await enroll(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            leadIds: [...new Set(manual)],
+            source: 'manual',
+            seq,
+            userId: access.userId,
+          });
+        }
+        if (input.removeLeadIds?.length) {
+          removed += await unenroll(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            leadIds: input.removeLeadIds,
+            userId: access.userId,
+          });
+        }
+        const total = await countEnrolled(tx, access.workspaceId, campaign.id);
+        if (total > MAX_AUDIENCE)
+          throw new AppError(
+            'audience_too_large',
+            `A campaign can hold up to ${MAX_AUDIENCE.toLocaleString('en')} people. Choose fewer lists or people.`,
+            422,
+          );
+        if (added === 0 && removed === 0 && !listsChanged)
+          return { added: 0, removed: 0, total, revision: campaign.revision };
+        settings.audience.listIds = listIds;
+        const saved = await saveRevision(tx, {
+          campaign,
+          name: campaign.name,
+          mode: campaign.approvalMode,
+          settings: settings as unknown as Record<string, unknown>,
+          changed: ['audience'],
+          bump: true,
+          markKeys: ['plan'],
+          userId: access.userId,
+          audienceCount: total,
+        });
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          campaign,
+          'campaign.audience_changed',
+          activityReason.audienceChanged(added, removed, total),
+        );
+        return { added, removed, total, revision: saved.revision };
+      });
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Pre-launch checks and recipients
+  // -------------------------------------------------------------------------
+
+  app.get<{ Params: CampaignParams }>(
+    `${one}/checks`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(campaignChecks), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        return checksFor(ctx, await evaluate(tx, ctx));
+      }),
+  );
+
+  app.get<{ Params: CampaignParams; Querystring: Record<string, string> }>(
+    `${one}/recipients`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(recipientPage), ...errors } },
+    },
+    async (request) => {
+      const q = parseQuery(request.query);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        const evaluated = (await evaluate(tx, ctx)).filter(
+          (r) =>
+            matchesStatus(r, q.status) &&
+            matchesSearch(r, q.q) &&
+            (!q.reason ||
+              (r.eligibility.reasons as string[]).includes(q.reason) ||
+              (r.eligibility.warnings as string[]).includes(q.reason)),
+        );
+        const page = paged(evaluated, q.page ?? 1);
+        return {
+          ...page,
+          rows: page.rows.map((r) => ({
+            leadId: r.row.leadId,
+            email: r.row.email,
+            name: r.row.fullName ?? ([r.row.firstName, r.row.lastName].filter(Boolean).join(' ') || null),
+            company: r.row.company,
+            sender: r.sender ? { id: r.sender.id, email: r.sender.email } : null,
+            status: r.eligibility.status,
+            reasons: r.eligibility.reasons,
+            warnings: r.eligibility.warnings,
+            steps: r.steps.map((s) => ({ step: s.step, state: s.state, fingerprint: s.fingerprint })),
+          })),
+        };
+      });
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Exact drafts, edits and decisions
+  // -------------------------------------------------------------------------
+
+  app.get<{ Params: DraftParams }>(
+    `${one}/drafts/:leadId`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: draftParams, response: { 200: json(draftView), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        return draftFor(tx, access, await loadContext(tx, campaign), request.params.leadId);
+      }),
+  );
+
+  app.post<{ Params: StepParams }>(
+    `${one}/drafts/:leadId/:step/edit`,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 65536,
+      schema: { params: stepParams, body: jsonInput(editDraftRequest), response: { 200: json(draftView), ...errors } },
+    },
+    async (request) => {
+      const input = editDraftRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign);
+        const ctx = await loadContext(tx, campaign);
+        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId] });
+        if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
+        const s = r.steps.find((x) => x.step === request.params.step);
+        if (!s) throw new AppError('step_not_planned', 'This step is not part of the campaign’s plan.', 422);
+        if (s.fingerprint !== input.fingerprint) throw staleDraft();
+        const label = STEP_LABELS[s.step];
+        if (input.revert) {
+          if (!s.edited) return draftFor(tx, access, ctx, r.row.leadId);
+          const seq = await bumpChangeSeq(tx, campaign, access.userId);
+          await insertEdit(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            leadId: r.row.leadId,
+            step: s.step,
+            subject: '',
+            body: '',
+            reverted: true,
+            seq,
+            userId: access.userId,
+          });
+          await campaignActivity(tx, request, access, campaign, 'draft.reverted', activityReason.draftReverted(label));
+        } else {
+          const subject = (input.subject ?? '').replace(/[\r\n]+/g, ' ').trim();
+          const body = (input.body ?? '').replace(/\r\n?/g, '\n');
+          if (!body.trim()) throw new AppError('body_required', 'Write the text of the message.', 422);
+          if (s.step === 'initial' && !subject) throw new AppError('subject_required', 'Write a subject.', 422);
+          const seq = await bumpChangeSeq(tx, campaign, access.userId);
+          await insertEdit(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            leadId: r.row.leadId,
+            step: s.step,
+            subject,
+            body,
+            reverted: false,
+            seq,
+            userId: access.userId,
+          });
+          await campaignActivity(tx, request, access, campaign, 'draft.edited', activityReason.draftEdited(label));
+        }
+        const fresh = await loadCampaign(tx, access, campaign.id);
+        return draftFor(tx, access, await loadContext(tx, fresh), r.row.leadId);
+      });
+    },
+  );
+
+  app.post<{ Params: StepParams }>(
+    `${one}/drafts/:leadId/:step/decision`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: stepParams, body: jsonInput(decisionRequest), response: { 200: json(draftView), ...errors } },
+    },
+    async (request) => {
+      const input = decisionRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.approve', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign);
+        const ctx = await loadContext(tx, campaign);
+        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId] });
+        if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
+        const s = r.steps.find((x) => x.step === request.params.step);
+        if (!s) throw new AppError('step_not_planned', 'This step is not part of the campaign’s plan.', 422);
+        if (s.fingerprint !== input.fingerprint) throw staleDraft();
+        const note = cleanNote(input.note);
+        if (input.decision === 'approved') {
+          const problem = approvalCheck(ctx, r, s.step, 'single');
+          if (problem) throw new AppError('cannot_approve', problem, 409);
+        } else {
+          if (!note || note.length < 3)
+            throw new AppError('reason_required', 'Say why it is rejected, in a few words.', 422);
+          if (s.state === 'needs_details' || s.state === 'not_allowed')
+            throw new AppError('cannot_reject', 'Fix the draft first; an incomplete draft is not reviewed yet.', 409);
+        }
+        await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
+          {
+            scope: 'message',
+            decision: input.decision,
+            mode: campaign.approvalMode,
+            seq: campaign.changeSeq,
+            revision: campaign.revision,
+            fingerprint: s.fingerprint,
+            leadId: r.row.leadId,
+            step: s.step,
+            senderEmail: r.sender?.email ?? '',
+            recipientEmail: r.row.email,
+            subject: s.subject,
+            body: s.body,
+            note,
+          },
+        ]);
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          campaign,
+          input.decision === 'approved' ? 'approval.approved' : 'approval.rejected',
+          input.decision === 'approved'
+            ? activityReason.approved(
+                STEP_LABELS[s.step],
+                APPROVAL_MODE_TEXT[campaign.approvalMode].label.toLowerCase(),
+              )
+            : activityReason.rejected(STEP_LABELS[s.step]),
+        );
+        return draftFor(tx, access, ctx, r.row.leadId);
+      });
+    },
+  );
+
+  // "I reviewed this warning" for one exact version: a step's template, or one hand-edited draft.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/acknowledgments`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(acknowledgeRequest),
+        response: { 200: json(acknowledgedResponse), ...errors },
+      },
+    },
+    async (request) => {
+      const input = acknowledgeRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.approve', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign);
+        const ctx = await loadContext(tx, campaign);
+        let finding: { code: string; blocking: boolean } | undefined;
+        if (input.leadId === null) {
+          const t = ctx.templates.get(input.step);
+          if (!t || t.fingerprint !== input.fingerprint) throw staleDraft();
+          finding = t.findings.find((f) => f.code === input.code);
+        } else {
+          const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId] });
+          const s = r?.steps.find((x) => x.step === input.step);
+          if (!r || !s) throw new AppError('recipient_not_found', 'This draft is not part of the campaign.', 404);
+          if (!s.edited)
+            throw new AppError(
+              'not_edited',
+              'This draft follows the template. Acknowledge the warning on the template.',
+              422,
+            );
+          if (s.fingerprint !== input.fingerprint) throw staleDraft();
+          finding = s.findings.find((f) => f.code === input.code);
+        }
+        if (!finding) throw new AppError('no_such_warning', 'This version has no such warning any more.', 409);
+        if (finding.blocking)
+          throw new AppError(
+            'not_acknowledgeable',
+            'This is a plain-text rule, not a warning. It cannot be acknowledged; change the text instead.',
+            422,
+          );
+        const added = await insertAcknowledgment(tx, {
+          workspaceId: access.workspaceId,
+          campaignId: campaign.id,
+          step: input.step,
+          leadId: input.leadId,
+          fingerprint: input.fingerprint,
+          code: input.code,
+          userId: access.userId,
+        });
+        if (added) {
+          const label = finding.code in LABELS ? (LABELS[finding.code] ?? finding.code) : finding.code;
+          await campaignActivity(
+            tx,
+            request,
+            access,
+            campaign,
+            'warning.acknowledged',
+            activityReason.warningAcknowledged(label, STEP_LABELS[input.step].toLowerCase()),
+          );
+        }
+        return { acknowledged: true };
+      });
+    },
+  );
+
+  // The review queue: drafts by state, for individual review and batch selection.
+  app.get<{ Params: CampaignParams; Querystring: Record<string, string> }>(
+    `${one}/approval-queue`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(approvalQueue), ...errors } },
+    },
+    async (request) => {
+      const q = parseQuery(request.query);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        const evaluated = (await evaluate(tx, ctx)).filter((r) => r.eligibility.status !== 'blocked');
+        const counts = {
+          awaiting: 0,
+          needsAcknowledgment: 0,
+          approved: 0,
+          rejected: 0,
+          needsDetails: 0,
+          notAllowed: 0,
+        };
+        const key: Record<DraftApprovalState, keyof typeof counts> = {
+          awaiting: 'awaiting',
+          needs_acknowledgment: 'needsAcknowledgment',
+          approved: 'approved',
+          rejected: 'rejected',
+          needs_details: 'needsDetails',
+          not_allowed: 'notAllowed',
+        };
+        const wanted = q.state ?? 'awaiting';
+        const rows: z.infer<typeof approvalQueue>['rows'] = [];
+        for (const r of evaluated) {
+          if (!matchesSearch(r, q.q)) continue;
+          for (const s of r.steps) {
+            counts[key[s.state]] += 1;
+            if (q.step && s.step !== q.step) continue;
+            if (wanted !== 'all' && s.state !== wanted) continue;
+            rows.push({
+              leadId: r.row.leadId,
+              email: r.row.email,
+              name: r.row.fullName ?? ([r.row.firstName, r.row.lastName].filter(Boolean).join(' ') || null),
+              step: s.step,
+              fingerprint: s.fingerprint,
+              subject: s.subject,
+              preview: s.body.replace(/\s+/g, ' ').slice(0, 160),
+              senderEmail: r.sender?.email ?? null,
+              state: s.state,
+              edited: s.edited,
+            });
+          }
+        }
+        return { mode: campaign.approvalMode, revision: campaign.revision, counts, ...paged(rows, q.page ?? 1) };
+      });
+    },
+  );
+
+  // Batch approval: exactly the selected versions. A changed draft in the selection rejects the whole request.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/batch-approvals`,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 131072,
+      config: { rateLimit: { max: 60, timeWindow: 60_000 } },
+      schema: {
+        params: campaignParams,
+        body: jsonInput(batchApprovalRequest),
+        response: { 200: json(batchApprovalResult), ...errors },
+      },
+    },
+    async (request) => {
+      const input = batchApprovalRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.approve', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign);
+        if (campaign.approvalMode !== 'batch')
+          throw new AppError(
+            'mode_mismatch',
+            `This campaign uses ${APPROVAL_MODE_TEXT[campaign.approvalMode].label.toLowerCase()}. Batch approval is not available for it.`,
+            409,
+          );
+        const ctx = await loadContext(tx, campaign);
+        const all = await evaluate(tx, ctx);
+        const byLead = new Map(all.map((r) => [r.row.leadId, r]));
+        const order = ['initial', 'follow_up_1', 'follow_up_2'];
+        const items = [...new Map(input.items.map((i) => [`${i.leadId}|${i.step}`, i])).values()].sort(
+          (a, b) => order.indexOf(a.step) - order.indexOf(b.step),
+        );
+        const approvedHere = new Set<string>();
+        let stale = 0;
+        let refused = 0;
+        let firstProblem: string | null = null;
+        const decisions = [];
+        const batchId = randomUUID();
+        for (const item of items) {
+          const r = byLead.get(item.leadId);
+          const s = r?.steps.find((x) => x.step === item.step);
+          if (!r || !s || s.fingerprint !== item.fingerprint) {
+            stale += 1;
+            continue;
+          }
+          const problem = approvalCheck(ctx, r, s.step, 'batch', approvedHere);
+          if (problem) {
+            refused += 1;
+            firstProblem ??= problem;
+            continue;
+          }
+          approvedHere.add(`${r.row.leadId}|${s.step}`);
+          decisions.push({
+            scope: 'message' as const,
+            decision: 'approved' as const,
+            mode: campaign.approvalMode,
+            seq: campaign.changeSeq,
+            revision: campaign.revision,
+            fingerprint: s.fingerprint,
+            leadId: r.row.leadId,
+            step: s.step,
+            batchId,
+            senderEmail: r.sender?.email ?? '',
+            recipientEmail: r.row.email,
+            subject: s.subject,
+            body: s.body,
+          });
+        }
+        if (stale > 0)
+          throw new AppError(
+            'stale_selection',
+            `${stale.toLocaleString('en')} of the selected drafts changed or left the campaign after the list was loaded. Nothing was approved; reload and review the selection again.`,
+            409,
+          );
+        if (refused > 0)
+          throw new AppError(
+            'cannot_approve',
+            `${refused.toLocaleString('en')} of the selected drafts cannot be approved: ${firstProblem ?? ''} Nothing was approved.`,
+            409,
+          );
+        await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, decisions);
+        let awaitingLeft = 0;
+        for (const r of all) {
+          if (r.eligibility.status === 'blocked') continue;
+          for (const s of r.steps)
+            if ((s.state === 'awaiting' || s.state === 'rejected') && !approvedHere.has(`${r.row.leadId}|${s.step}`))
+              awaitingLeft += 1;
+        }
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          campaign,
+          'approval.batch_approved',
+          activityReason.batchApproved(decisions.length, awaitingLeft),
+        );
+        return { approved: decisions.length, excluded: awaitingLeft, remaining: awaitingLeft, batchId };
+      });
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Campaign approval of the frozen plan
+  // -------------------------------------------------------------------------
+
+  app.get<{ Params: CampaignParams }>(
+    `${one}/plan`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(planView), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        return planFor(ctx, await evaluate(tx, ctx));
+      }),
+  );
+
+  app.post<{ Params: CampaignParams }>(
+    `${one}/plan-approval`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(planApprovalRequest),
+        response: { 200: json(planView), ...errors },
+      },
+    },
+    async (request) => {
+      const input = planApprovalRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.approve', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        requireDraftCampaign(campaign);
+        const ctx = await loadContext(tx, campaign);
+        if (input.revision !== campaign.revision || input.fingerprint !== ctx.planFingerprint)
+          throw new AppError(
+            'stale_plan',
+            'The plan changed after you opened it. Reload and review the current plan; nothing was approved.',
+            409,
+          );
+        const evaluated = await evaluate(tx, ctx);
+        const plan = planFor(ctx, evaluated);
+        if (!plan.approvable)
+          throw new AppError('cannot_approve', plan.blockers[0] ?? 'This plan is already approved.', 409);
+        await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
+          {
+            scope: 'plan',
+            decision: 'approved',
+            mode: 'campaign',
+            seq: campaign.changeSeq,
+            revision: campaign.revision,
+            fingerprint: ctx.planFingerprint,
+            audienceCount: evaluated.length,
+          },
+        ]);
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          campaign,
+          'approval.plan_approved',
+          activityReason.planApproved(campaign.revision, evaluated.length),
+        );
+        const after = await loadContext(tx, campaign);
+        return planFor(after, await evaluate(tx, after));
+      });
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Permission evidence
+  // -------------------------------------------------------------------------
+
+  app.post<{ Params: CampaignParams }>(
+    `${one}/permissions`,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 65536,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(recordPermissionRequest),
+        response: { 200: json(recordPermissionResult), ...errors },
+      },
+    },
+    async (request) => {
+      const input = recordPermissionRequest.parse(request.body);
+      const reference = cleanNote(input.reference);
+      if (!reference || reference.length < 3)
+        throw new AppError('reference_required', 'Say where the evidence is kept, in a few words.', 422);
+      if (!input.allMissing && !input.leadIds?.length)
+        throw new AppError('nobody_selected', 'Choose the people the evidence applies to.', 422);
+      return tools.inWorkspace(request, request.params.workspaceId, 'permissions.record', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const rows = await campaignRecipients(
+          tx,
+          access.workspaceId,
+          campaign.id,
+          input.allMissing ? {} : { leadIds: input.leadIds ?? [] },
+        );
+        const targets = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+        const reviewOn = addDays(todayUtc(), PERMISSION_REVIEW_DAYS);
+        for (const r of targets.filter((t) => t.permission === 'expired'))
+          await withdrawPermission(tx, {
+            workspaceId: access.workspaceId,
+            hash: r.emailHash,
+            userId: access.userId,
+            note: 'Replaced by newer evidence after its review date.',
+          });
+        const recorded = await recordPermissions(tx, {
+          workspaceId: access.workspaceId,
+          emailHashes: targets.map((r) => r.emailHash),
+          basis: input.basis,
+          reference,
+          reviewOn,
+          userId: access.userId,
+        });
+        if (recorded > 0)
+          await campaignActivity(
+            tx,
+            request,
+            access,
+            campaign,
+            'permission.recorded',
+            activityReason.permissionRecorded(recorded, PERMISSION_BASIS_TEXT[input.basis].label.toLowerCase()),
+          );
+        return { recorded, alreadyRecorded: rows.length - targets.length };
+      });
+    },
+  );
+
+  app.post<{ Params: DraftParams }>(
+    `${one}/drafts/:leadId/permission/withdraw`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: draftParams,
+        body: jsonInput(z.object({ note: z.string().min(1).max(300) })),
+        response: { 200: json(draftView), ...errors },
+      },
+    },
+    async (request) => {
+      const note = cleanNote((request.body as { note: string }).note);
+      if (!note || note.length < 3) throw new AppError('reason_required', 'Say why, in a few words.', 422);
+      return tools.inWorkspace(request, request.params.workspaceId, 'permissions.record', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const [r] = await campaignRecipients(tx, access.workspaceId, campaign.id, { leadIds: [request.params.leadId] });
+        if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
+        if (
+          await withdrawPermission(tx, {
+            workspaceId: access.workspaceId,
+            hash: r.emailHash,
+            userId: access.userId,
+            note,
+          })
+        )
+          await campaignActivity(
+            tx,
+            request,
+            access,
+            campaign,
+            'permission.withdrawn',
+            activityReason.permissionWithdrawn(),
+          );
+        return draftFor(tx, access, await loadContext(tx, campaign), r.leadId);
+      });
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Simulation: read-only, enforced by the database
+  // -------------------------------------------------------------------------
+
+  app.post<{ Params: CampaignParams }>(
+    `${one}/simulate`,
+    {
+      preHandler: tools.requireSession,
+      config: { rateLimit: { max: 30, timeWindow: 60_000 } },
+      schema: {
+        params: campaignParams,
+        body: jsonInput(simulateRequest),
+        response: { 200: json(simulationResult), ...errors },
+      },
+    },
+    async (request) => {
+      const input = simulateRequest.parse(request.body ?? {});
+      const scope = input.scope ?? 'eligible';
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        // From here on the transaction cannot write anything: no job, reservation, counter or record.
+        await readOnlyFromHere(tx);
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        const evaluated = await evaluate(tx, ctx);
+        return simulate(ctx, evaluated, scope);
+      });
+    },
+  );
+
+  // Every campaign's approval work at a glance.
+  app.get<{ Params: { workspaceId: string } }>(
+    `${API_PREFIX}/workspaces/:workspaceId/approvals`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 200: json(approvalsOverview), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const out = [];
+        for (const campaign of (await listCampaigns(tx, access.workspaceId, false)).slice(0, 20)) {
+          const ctx = await loadContext(tx, campaign);
+          const evaluated = (await evaluate(tx, ctx)).filter((r) => r.eligibility.status !== 'blocked');
+          let awaiting = 0;
+          let needsAck = 0;
+          let approved = 0;
+          for (const r of evaluated)
+            for (const s of r.steps) {
+              if (s.state === 'awaiting') awaiting += 1;
+              else if (s.state === 'needs_acknowledgment') needsAck += 1;
+              else if (s.state === 'approved') approved += 1;
+            }
+          out.push({
+            id: campaign.id,
+            name: campaign.name,
+            approvalMode: campaign.approvalMode,
+            revision: campaign.revision,
+            audienceCount: campaign.audienceCount,
+            awaiting,
+            needsAcknowledgment: needsAck,
+            approved,
+            planApproved: campaign.approvalMode === 'campaign' ? ctx.approval.planApproved : null,
+          });
+        }
+        return { campaigns: out };
+      }),
+  );
+}
+
+const LABELS: Record<string, string> = Object.fromEntries(
+  Object.entries(QUALITY_TEXT).map(([code, text]) => [code, text.label]),
+);
+
+/** The forecast for eligible people with complete drafts (or only fully approved ones). Pure; nothing is written. */
+export function simulate(
+  ctx: CampaignContext,
+  evaluated: EvaluatedRecipient[],
+  scope: 'eligible' | 'approved',
+): SimulationResult {
+  const usable = (r: EvaluatedRecipient) =>
+    r.eligibility.status === 'eligible' &&
+    r.steps.every((s) => s.state !== 'needs_details' && s.state !== 'not_allowed' && s.state !== 'rejected') &&
+    (scope === 'eligible' || fullyApproved(r));
+  const included = evaluated.filter(usable);
+  const mailboxes = ctx.senderIds.map((id, i) => {
+    const m = ctx.senders[i] ?? null;
+    return { id, email: m?.email ?? 'Removed mailbox', domain: m?.domain ?? 'unknown' };
+  });
+  const forecast = forecastCampaign({
+    settings: ctx.settings,
+    recipients: included.map((r) => ({ mailbox: r.senderIndex, company: r.row.personal ? null : r.row.companyGroup })),
+    mailboxes,
+    now: Date.now(),
+  });
+  const realReasons = [SENDING_UNAVAILABLE];
+  if (ctx.senders.some((m) => m && !m.canSend))
+    realReasons.push(
+      'The selected mailboxes have read-only access. Send permission is requested when sending arrives.',
+    );
+  if (ctx.senders.some((m) => m?.simulated))
+    realReasons.push('Some selected mailboxes are local simulations, not real accounts.');
+  return {
+    simulated: true,
+    generatedAt: new Date().toISOString(),
+    scope,
+    timeZone: ctx.settings.schedule.timeZone,
+    audience: {
+      unique: evaluated.length,
+      eligible: evaluated.filter((r) => r.eligibility.status === 'eligible').length,
+      held: evaluated.filter((r) => r.eligibility.status === 'held').length,
+      blocked: evaluated.filter((r) => r.eligibility.status === 'blocked').length,
+      awaitingApproval: evaluated.filter(
+        (r) =>
+          r.eligibility.status !== 'blocked' && !fullyApproved(r) && r.steps.every((s) => s.state !== 'needs_details'),
+      ).length,
+      approved: evaluated.filter((r) => r.eligibility.status !== 'blocked' && fullyApproved(r)).length,
+      missingDetails: evaluated.filter(
+        (r) => r.eligibility.status !== 'blocked' && r.steps.some((s) => s.state === 'needs_details'),
+      ).length,
+      included: included.length,
+    },
+    forecast: {
+      ...forecast,
+      nextEligibleAt: forecast.nextEligibleAt === null ? null : new Date(forecast.nextEligibleAt).toISOString(),
+      unfitted: forecast.unfittedRecipients
+        .slice(0, 50)
+        .map((i) => included[i])
+        .filter((r): r is EvaluatedRecipient => r !== undefined)
+        .map((r) => ({ leadId: r.row.leadId, email: r.row.email })),
+      limiting: forecast.limiting.map((l) => ({ ...l, text: LIMITING_TEXT[l.factor] })),
+    },
+    realReadiness: { ready: false, reasons: realReasons },
+    effects: { emailsSent: 0, jobsCreated: 0, capacityReserved: 0, aiUnitsUsed: 0, countersChanged: 0 },
+  };
+}

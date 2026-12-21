@@ -67,7 +67,7 @@ export function AppShell() {
     client.removeQueries({ queryKey: ['workspace', workspaceId] });
     const section = location.pathname.split('/')[3] ?? '';
     void navigate(
-      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability'].includes(section) ? `/${section}` : ''}`,
+      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability', 'campaigns', 'approvals'].includes(section) ? `/${section}` : ''}`,
     );
   };
 
@@ -141,6 +141,16 @@ export function AppShell() {
                 </NavLink>
                 <NavLink to={`/w/${workspaceId}/recycle-bin`} className="tab">
                   Recycle bin
+                </NavLink>
+              </>
+            ) : null}
+            {permissions.has('campaigns.view') ? (
+              <>
+                <NavLink to={`/w/${workspaceId}/campaigns`} className="tab">
+                  Campaigns
+                </NavLink>
+                <NavLink to={`/w/${workspaceId}/approvals`} className="tab">
+                  Approvals
                 </NavLink>
               </>
             ) : null}
