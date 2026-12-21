@@ -201,6 +201,23 @@ export function storedInput(meta: NormalizedMessage, own: Set<string>): StoredMe
   };
 }
 
+/**
+ * A message held for review keeps only who sent it, its subject and its date (plus the provider IDs
+ * needed to find it again). Recipients, reply headers and text are read only if a person links it.
+ */
+export function heldInput(meta: NormalizedMessage, own: Set<string>): StoredMessageInput {
+  return {
+    ...storedInput(meta, own),
+    internetMessageId: null,
+    inReplyTo: null,
+    references: [],
+    to: [],
+    cc: [],
+    participants: [],
+    unread: false,
+  };
+}
+
 export function seal(ctx: SyncContext, providerMessageId: string, body: MessageBody | null): PersistItem['body'] {
   if (!body) return 'none';
   return {
@@ -230,7 +247,11 @@ export async function save(
       const fetched = bodies.has(c.meta.providerMessageId)
         ? seal(ctx, c.meta.providerMessageId, bodies.get(c.meta.providerMessageId) ?? null)
         : null;
-      items.push({ message: storedInput(c.meta, own), decision: c.decision, body: fetched });
+      items.push({
+        message: c.decision.kind === 'review' ? heldInput(c.meta, own) : storedInput(c.meta, own),
+        decision: c.decision,
+        body: fetched,
+      });
     }
     const result = await persistMessages(tx, ctx.workspaceId, ctx.mailboxId, items);
     kept = result.saved;
@@ -252,7 +273,7 @@ export async function save(
         );
         if (!candidate || others.length === 0) continue;
         reviews.push({
-          message: storedInput(c.meta, own),
+          message: heldInput(c.meta, own),
           decision: { kind: 'review', reason: 'subject_only', candidateConversationId: candidate.id },
           body: null,
         });

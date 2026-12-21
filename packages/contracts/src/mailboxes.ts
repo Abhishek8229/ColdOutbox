@@ -190,7 +190,10 @@ export type ConversationMessage = z.infer<typeof conversationMessage>;
 
 export const conversationDetail = z.object({
   conversation: conversationSummary,
+  /** The newest messages, oldest first. */
   messages: z.array(conversationMessage),
+  /** Older messages of a long conversation not included. */
+  olderHidden: z.number().int().nonnegative(),
 });
 export type ConversationDetail = z.infer<typeof conversationDetail>;
 

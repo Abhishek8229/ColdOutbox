@@ -573,47 +573,80 @@ export async function sealedKeyCounts(tx: Transaction, workspaceId: string): Pro
   return out;
 }
 
-/** Re-seal one workspace's values that are not under `currentId`, in batches. Returns how many changed. */
+/**
+ * Re-seal one workspace's values sealed under `fromIds` (old keys this server
+ * still has) with the current key, page by page. A value that cannot be
+ * opened is skipped and counted, never changed. Values under keys the server
+ * does not have are left for the report.
+ */
 export async function resealWorkspace(
   tx: Transaction,
   workspaceId: string,
   currentId: string,
+  fromIds: string[],
   reseal: (
     sealed: Buffer,
     context: { kind: 'credential' | 'body'; mailboxId: string; providerMessageId?: string },
-  ) => Buffer,
-  limit: number,
-): Promise<number> {
+  ) => Buffer | null,
+  pageSize = 500,
+): Promise<{ changed: number; failed: number }> {
   let changed = 0;
+  let failed = 0;
+  if (fromIds.length === 0) return { changed, failed };
   const creds = await tx.execute<{ mailbox_id: string; sealed: Buffer }>(sql`
     select mailbox_id, sealed from coldoutbox.mailbox_credentials
-     where workspace_id = ${workspaceId} and key_id <> ${currentId} limit ${limit} for update`);
+     where workspace_id = ${workspaceId} and key_id = any(${sql.param(fromIds)}::text[]) for update`);
   for (const c of creds.rows) {
     const next = reseal(c.sealed, { kind: 'credential', mailboxId: c.mailbox_id });
+    if (!next) {
+      failed += 1;
+      continue;
+    }
     await tx.execute(sql`
       update coldoutbox.mailbox_credentials set sealed = ${next}, key_id = ${currentId}, updated_at = now()
        where workspace_id = ${workspaceId} and mailbox_id = ${c.mailbox_id}`);
     changed += 1;
   }
-  const bodies = await tx.execute<{
-    id: string;
-    mailbox_id: string;
-    provider_message_id: string;
-    body_sealed: Buffer;
-  }>(sql`
-    select id, mailbox_id, provider_message_id, body_sealed from coldoutbox.mail_messages
-     where workspace_id = ${workspaceId} and body_key_id is not null and body_key_id <> ${currentId}
-     limit ${limit} for update`);
-  for (const b of bodies.rows) {
-    const next = reseal(b.body_sealed, {
-      kind: 'body',
-      mailboxId: b.mailbox_id,
-      providerMessageId: b.provider_message_id,
-    });
-    await tx.execute(sql`
-      update coldoutbox.mail_messages set body_sealed = ${next}, body_key_id = ${currentId}
-       where workspace_id = ${workspaceId} and id = ${b.id}`);
-    changed += 1;
+  let after = '00000000-0000-0000-0000-000000000000';
+  for (;;) {
+    const bodies = await tx.execute<{
+      id: string;
+      mailbox_id: string;
+      provider_message_id: string;
+      body_sealed: Buffer;
+    }>(sql`
+      select id, mailbox_id, provider_message_id, body_sealed from coldoutbox.mail_messages
+       where workspace_id = ${workspaceId} and body_key_id = any(${sql.param(fromIds)}::text[]) and id > ${after}::uuid
+       order by id limit ${pageSize} for update`);
+    for (const b of bodies.rows) {
+      const next = reseal(b.body_sealed, {
+        kind: 'body',
+        mailboxId: b.mailbox_id,
+        providerMessageId: b.provider_message_id,
+      });
+      if (!next) {
+        failed += 1;
+        continue;
+      }
+      await tx.execute(sql`
+        update coldoutbox.mail_messages set body_sealed = ${next}, body_key_id = ${currentId}
+         where workspace_id = ${workspaceId} and id = ${b.id}`);
+      changed += 1;
+    }
+    const last = bodies.rows.at(-1);
+    if (!last || bodies.rows.length < pageSize) break;
+    after = last.id;
   }
-  return changed;
+  return { changed, failed };
+}
+/** The scheduler queued a run: push the due time out so the next pass does not queue it again meanwhile. */
+export async function claimScheduledSync(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  seconds: number,
+): Promise<void> {
+  await tx.execute(sql`
+    update coldoutbox.mailbox_sync_schedule set next_sync_at = now() + make_interval(secs => ${seconds})
+     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and next_sync_at is not null`);
 }

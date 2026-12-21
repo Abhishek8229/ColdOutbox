@@ -421,8 +421,11 @@ export function openGraphSession(client: MicrosoftClient, endpoints: MicrosoftEn
         const m = await get<{
           internetMessageHeaders?: { name?: string; value?: string }[];
           body?: { contentType?: string; content?: string };
+          toRecipients?: GraphMessage['toRecipients'];
+          ccRecipients?: GraphMessage['ccRecipients'];
+          internetMessageId?: string | null;
         }>(
-          `/me/messages/${encodeURIComponent(id)}?$select=${options.body ? 'internetMessageHeaders,body' : 'internetMessageHeaders'}`,
+          `/me/messages/${encodeURIComponent(id)}?$select=${options.body ? 'internetMessageHeaders,body,toRecipients,ccRecipients,internetMessageId' : 'internetMessageHeaders'}`,
           'outlook.body-content-type="text", IdType="ImmutableId"',
         );
         const headers = m.internetMessageHeaders ?? [];
@@ -434,6 +437,21 @@ export function openGraphSession(client: MicrosoftClient, endpoints: MicrosoftEn
           inReplyTo: parseMessageIds(value('In-Reply-To'), 1)[0] ?? null,
           references: parseMessageIds(value('References')),
           body: options.body ? safeBody(html ? { html: content } : { text: content }) : null,
+          ...(options.body
+            ? {
+                headers: {
+                  to: (m.toRecipients ?? [])
+                    .slice(0, 50)
+                    .map((r) => toMailAddress(r.emailAddress)?.address)
+                    .filter((a): a is string => !!a),
+                  cc: (m.ccRecipients ?? [])
+                    .slice(0, 50)
+                    .map((r) => toMailAddress(r.emailAddress)?.address)
+                    .filter((a): a is string => !!a),
+                  internetMessageId: normalizeMessageId(m.internetMessageId ?? null),
+                },
+              }
+            : {}),
         };
       } catch (error) {
         if (error instanceof MailProviderError && error.kind === 'not_found') return null;

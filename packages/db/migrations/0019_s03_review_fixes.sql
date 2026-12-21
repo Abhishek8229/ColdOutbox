@@ -1,0 +1,2 @@
+ALTER TABLE "coldoutbox"."mailboxes" DROP CONSTRAINT "mailboxes_provider_account_unique";--> statement-breakpoint
+CREATE UNIQUE INDEX "mailboxes_provider_account_active_unique" ON "coldoutbox"."mailboxes" USING btree ("provider","provider_account_id") WHERE status <> 'disconnected';

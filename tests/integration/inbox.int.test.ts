@@ -367,3 +367,73 @@ describe('possible matches', () => {
     expect(activity.body).not.toContain('other@client-one.test');
   });
 });
+
+describe('review fixes', () => {
+  it('closes a possible match once the message joins a kept conversation, and keeps the inbox consistent', async () => {
+    const held = sim.deliver(GOOGLE_BOX, {
+      from: { address: 'colleague@client-two.test' },
+      subject: 'Re: Pricing',
+      text: 'Held first.',
+    });
+    // The subject matches a conversation of a lead on client-two.test only in the Microsoft mailbox,
+    // so make one in this mailbox first.
+    sim.deliver(GOOGLE_BOX, { from: { address: 'omar@client-two.test' }, subject: 'Pricing', text: 'Lead mail.' });
+    await syncUntilIdle(deps, owner.ws, google);
+    const open = () =>
+      adminQuery<{ status: string }>(
+        cluster.adminUrl,
+        database.name,
+        `select r.status from coldoutbox.mail_match_reviews r join coldoutbox.mail_messages m on m.id = r.message_id
+          where m.provider_message_id = $1`,
+        [held.id],
+      ).then((r) => r.rows[0]?.status);
+    expect(await open()).toBe('open');
+    // The lead answers in the held message's own thread; the held message is read afterwards.
+    sim.reply(GOOGLE_BOX, held, {
+      from: { address: 'omar@client-two.test' },
+      text: 'Answering in that thread.',
+      toList: [{ address: GOOGLE_BOX }],
+    });
+    sim.markRead(GOOGLE_BOX, held.id);
+    await syncUntilIdle(deps, owner.ws, google);
+    expect(await open()).toBe('linked');
+    const reviews = matchReviewList.parse(
+      (await owner.browser.request('GET', `/api/v1/workspaces/${owner.ws}/inbox/reviews`)).json(),
+    );
+    expect(reviews.reviews.some((r) => r.subject === 'Re: Pricing')).toBe(false);
+    // Its recipients and text arrived with it.
+    const row = await adminQuery<{ to_addresses: string[]; body_state: string }>(
+      cluster.adminUrl,
+      database.name,
+      `select to_addresses, body_state from coldoutbox.mail_messages where provider_message_id = $1`,
+      [held.id],
+    );
+    expect(row.rows[0]).toEqual({ to_addresses: [GOOGLE_BOX], body_state: 'stored' });
+  });
+
+  it('shows the newest messages of a long conversation and says how many older ones are left out', async () => {
+    let last = sim.deliver(MS_BOX, { from: { address: 'omar@client-two.test' }, subject: 'Long thread', text: 'm0' });
+    for (let i = 1; i < 205; i += 1) {
+      last = sim.reply(MS_BOX, last, {
+        from: { address: 'omar@client-two.test' },
+        text: `m${String(i)}`,
+        toList: [{ address: MS_BOX }],
+      });
+    }
+    await syncUntilIdle(deps, owner.ws, microsoft);
+    const conversation = (await list(owner.browser, '?q=long%20thread')).conversations[0];
+    expect(conversation?.messageCount).toBe(205);
+    const detail = conversationDetail.parse(
+      (
+        await owner.browser.request(
+          'GET',
+          `/api/v1/workspaces/${owner.ws}/inbox/conversations/${conversation?.id ?? ''}`,
+        )
+      ).json(),
+    );
+    expect(detail.messages).toHaveLength(200);
+    expect(detail.olderHidden).toBe(5);
+    expect(detail.messages.at(-1)?.body).toBe('m204');
+    expect(detail.messages[0]?.body).toBe('m5');
+  });
+});

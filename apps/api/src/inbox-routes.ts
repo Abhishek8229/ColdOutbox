@@ -223,6 +223,7 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
         const mailboxId = detail.summary.mailboxId;
         return {
           conversation: toSummary(access.workspaceId, detail.summary),
+          olderHidden: Math.max(0, detail.summary.messageCount - detail.messages.filter((m) => !m.removed).length),
           messages: detail.messages.map((m) => {
             const body =
               m.bodyState === 'stored'

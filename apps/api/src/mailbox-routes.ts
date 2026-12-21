@@ -105,6 +105,9 @@ const mailboxesOff = () =>
     409,
   );
 
+const isUniqueViolation = (error: unknown): boolean =>
+  (error as { cause?: { code?: string } }).cause?.code === '23505' || (error as { code?: string }).code === '23505';
+
 function attemptCookiePrefix(config: Pick<ApiConfig, 'APP_ENV'>): string {
   // Lax, not Strict: the browser comes back from the provider's site with a top-level navigation,
   // and only Lax cookies travel on it. Scoped to the callback path, HttpOnly, ten minutes.
@@ -362,10 +365,10 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
     async (request, reply) => {
       reply.header('referrer-policy', 'no-referrer');
       const provider = request.params.provider as 'google' | 'microsoft';
+      // Only this attempt's cookie is cleared: consent in another tab keeps its own.
+      let usedCookie: string | null = null;
       const finish = (result: MailboxConnectResult, workspaceId: string | null, mailboxId?: string) => {
-        for (const cookie of readAttemptCookies(request, prefix)) {
-          reply.clearCookie(cookie.name, { ...attemptCookieOptions(config, 0), maxAge: undefined });
-        }
+        if (usedCookie) reply.clearCookie(usedCookie, { ...attemptCookieOptions(config, 0), maxAge: undefined });
         const target = workspaceId
           ? `/w/${workspaceId}/mailboxes?connect=${result}${mailboxId ? `&mailbox=${mailboxId}` : ''}`
           : `/mailbox-connection?connect=${result}`;
@@ -383,11 +386,17 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
       if (spent.kind !== 'consumed') return finish('replayed', null);
       const attempt = spent.attempt;
       const cookies = readAttemptCookies(request, prefix);
-      const bound = cookies.some((c) => sha256Hex(c.secret) === attempt.bindingHash);
+      const bound = cookies.find((c) => sha256Hex(c.secret) === attempt.bindingHash);
       // Without the browser binding this callback is not the one that browser started; say nothing about it.
       if (!bound || attempt.provider !== provider) return finish('invalid', null);
+      usedCookie = bound.name;
       if (attempt.expiresAt.getTime() < Date.now()) return finish('expired', attempt.workspaceId);
-      if (request.query.error) return finish('denied', attempt.workspaceId);
+      if (request.query.error) {
+        // access_denied is the person cancelling; anything else (consent_required, a tenant policy) is not.
+        const denied = request.query.error === 'access_denied';
+        const policy = /consent_required|admin|interaction_required|unauthorized_client/.test(request.query.error);
+        return finish(denied ? 'denied' : policy ? 'admin_policy' : 'failed', attempt.workspaceId);
+      }
       const code = request.query.code;
       if (!code) return finish('invalid', attempt.workspaceId);
 
@@ -463,16 +472,18 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
           try {
             mailbox = await tx.transaction((sp) => insertMailbox(sp, attempt.workspaceId, attempt.userId, identity));
           } catch (error) {
-            if (
-              (error as { cause?: { code?: string }; code?: string }).cause?.code === '23505' ||
-              (error as { code?: string }).code === '23505'
-            ) {
-              return { result: 'connected_elsewhere' as const };
-            }
+            if (isUniqueViolation(error)) return { result: 'connected_elsewhere' as const };
             throw error;
           }
         } else {
-          await markMailboxConnected(tx, attempt.workspaceId, mailbox.id, identity);
+          const existing = mailbox;
+          try {
+            // A savepoint: if another workspace connected the account meanwhile, nothing here changes.
+            await tx.transaction((sp) => markMailboxConnected(sp, attempt.workspaceId, existing.id, identity));
+          } catch (error) {
+            if (isUniqueViolation(error)) return { result: 'connected_elsewhere' as const, mailboxId: existing.id };
+            throw error;
+          }
         }
         await replaceAliases(tx, attempt.workspaceId, mailbox.id, account.aliases);
         await saveCredential(

@@ -39,48 +39,50 @@ const db = createDatabase(pool);
 try {
   const workspaces = await withDbContext(db, { scheduler: 'on' }, (tx) => scheduledWorkspaces(tx));
   let changed = 0;
+  let failed = 0;
   const totals = new Map<string, number>();
+  const old = keyring.ids.filter((id) => id !== keyring.currentId);
+  const context = (
+    workspaceId: string,
+    c: { kind: 'credential' | 'body'; mailboxId: string; providerMessageId?: string },
+  ) =>
+    c.kind === 'credential'
+      ? sealingContext.credential(workspaceId, c.mailboxId)
+      : sealingContext.body(workspaceId, c.mailboxId, c.providerMessageId ?? '');
   for (const workspaceId of workspaces) {
     if (!check) {
-      for (;;) {
-        const n = await withDbContext(db, { workspaceId }, (tx) =>
-          resealWorkspace(
-            tx,
-            workspaceId,
-            keyring.currentId,
-            (sealed, c) =>
-              keyring.seal(
-                keyring.open(
-                  sealed,
-                  c.kind === 'credential'
-                    ? sealingContext.credential(workspaceId, c.mailboxId)
-                    : sealingContext.body(workspaceId, c.mailboxId, c.providerMessageId ?? ''),
-                ),
-                c.kind === 'credential'
-                  ? sealingContext.credential(workspaceId, c.mailboxId)
-                  : sealingContext.body(workspaceId, c.mailboxId, c.providerMessageId ?? ''),
-              ),
-            500,
-          ),
-        );
-        changed += n;
-        if (n === 0) break;
-      }
+      const result = await withDbContext(db, { workspaceId }, (tx) =>
+        resealWorkspace(tx, workspaceId, keyring.currentId, old, (sealed, c) => {
+          try {
+            return keyring.seal(keyring.open(sealed, context(workspaceId, c)), context(workspaceId, c));
+          } catch {
+            // Damaged or bound to another row: left as it is and reported.
+            return null;
+          }
+        }),
+      );
+      changed += result.changed;
+      failed += result.failed;
     }
     const counts = await withDbContext(db, { workspaceId }, (tx) => sealedKeyCounts(tx, workspaceId));
     for (const [key, n] of counts) totals.set(key, (totals.get(key) ?? 0) + n);
   }
   console.log(
-    `${check ? 'Checked' : 'Re-sealed'} ${String(check ? 0 : changed)} values in ${String(workspaces.length)} workspaces.`,
+    check
+      ? `Checked ${String(workspaces.length)} workspaces.`
+      : `Re-sealed ${String(changed)} values in ${String(workspaces.length)} workspaces.`,
   );
-  for (const id of keyring.ids)
+  if (failed > 0) console.log(`  ${String(failed)} values could not be opened and were left unchanged.`);
+  for (const id of keyring.ids) {
     console.log(`  key ${id}: ${String(totals.get(id) ?? 0)} values${id === keyring.currentId ? ' (current)' : ''}`);
+  }
   const unknown = [...totals.keys()].filter((k) => !keyring.ids.includes(k));
   if (unknown.length > 0) {
     console.log(
       `  values under keys this server does not have: ${unknown.join(', ')} (those mailboxes must reconnect)`,
     );
   }
+  if (failed > 0) process.exitCode = 2;
 } finally {
   await pool.end();
 }

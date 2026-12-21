@@ -382,6 +382,12 @@ export async function persistMessages(
               ${body.keyId}, ${body.sealed}, ${body.truncated})
       on conflict (mailbox_id, provider_message_id) do update set
         conversation_id = coalesce(coldoutbox.mail_messages.conversation_id, excluded.conversation_id),
+        -- A message held for review kept no recipients or reply headers; a kept one gets them now.
+        to_addresses = case when excluded.conversation_id is not null then excluded.to_addresses else coldoutbox.mail_messages.to_addresses end,
+        cc_addresses = case when excluded.conversation_id is not null then excluded.cc_addresses else coldoutbox.mail_messages.cc_addresses end,
+        reference_ids = case when excluded.conversation_id is not null then excluded.reference_ids else coldoutbox.mail_messages.reference_ids end,
+        in_reply_to = case when excluded.conversation_id is not null then excluded.in_reply_to else coldoutbox.mail_messages.in_reply_to end,
+        internet_message_id = case when excluded.conversation_id is not null then excluded.internet_message_id else coldoutbox.mail_messages.internet_message_id end,
         provider_version = excluded.provider_version,
         unread = excluded.unread,
         folder = excluded.folder,
@@ -407,7 +413,13 @@ export async function persistMessages(
       continue;
     }
     saved += 1;
-    if (row.conversation_id) touched.add(row.conversation_id);
+    if (row.conversation_id) {
+      touched.add(row.conversation_id);
+      // A held message that now belongs to a kept conversation needs no decision any more.
+      await tx.execute(sql`
+        update coldoutbox.mail_match_reviews set status = 'linked', resolved_at = now()
+         where workspace_id = ${workspaceId} and message_id = ${row.id} and status = 'open'`);
+    }
     if (item.decision.kind === 'review' && !row.conversation_id) {
       await tx.execute(sql`
         insert into coldoutbox.mail_match_reviews (workspace_id, mailbox_id, message_id, candidate_conversation_id, reason)
@@ -500,12 +512,29 @@ export async function pendingBodies(
   return rows.rows.map((r) => ({ id: r.id, providerMessageId: r.provider_message_id }));
 }
 
+export interface RefreshedHeaders {
+  to: string[];
+  cc: string[];
+  internetMessageId: string | null;
+  inReplyTo: string | null;
+  references: string[];
+}
+
 export async function saveBody(
   tx: Transaction,
   workspaceId: string,
   messageId: string,
   body: { keyId: string; sealed: Buffer; truncated: boolean } | null,
+  headers?: RefreshedHeaders | null,
 ): Promise<void> {
+  // A message linked from review was held with sender, subject and date only; its other headers arrive now.
+  if (headers) {
+    await tx.execute(sql`
+      update coldoutbox.mail_messages set to_addresses = ${sql.param(headers.to)}::text[],
+             cc_addresses = ${sql.param(headers.cc)}::text[], internet_message_id = ${headers.internetMessageId},
+             in_reply_to = ${headers.inReplyTo}, reference_ids = ${sql.param(headers.references)}::text[]
+       where workspace_id = ${workspaceId} and id = ${messageId} and body_state = 'pending'`);
+  }
   if (body) {
     await tx.execute(sql`
       update coldoutbox.mail_messages set body_state = 'stored', body_key_id = ${body.keyId}, body_sealed = ${body.sealed},

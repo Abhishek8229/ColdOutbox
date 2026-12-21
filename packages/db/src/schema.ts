@@ -881,7 +881,10 @@ export const mailboxes = appSchema.table(
   (table) => [
     unique('mailboxes_workspace_id_unique').on(table.workspaceId, table.id),
     // Global on purpose: one workspace per provider account. The conflicting row stays invisible.
-    unique('mailboxes_provider_account_unique').on(table.provider, table.providerAccountId),
+    // A mailbox disconnected in one workspace no longer blocks connecting it in another.
+    uniqueIndex('mailboxes_provider_account_active_unique')
+      .on(table.provider, table.providerAccountId)
+      .where(sql`status <> 'disconnected'`),
     foreignKey({ name: 'mailboxes_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
     foreignKey({ name: 'mailboxes_connected_by_fk', columns: [table.connectedBy], foreignColumns: [users.id] }),
     index('mailboxes_workspace_domain_idx').on(table.workspaceId, table.domain, table.email),

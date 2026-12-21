@@ -51,7 +51,7 @@ export const CONNECT_RESULT_TEXT: Record<MailboxConnectResult, { tone: 'ok' | 'w
 };
 
 export const isConnectResult = (value: string | null): value is MailboxConnectResult =>
-  value !== null && value in CONNECT_RESULT_TEXT;
+  value !== null && Object.hasOwn(CONNECT_RESULT_TEXT, value);
 
 export const STATUS_LABEL: Record<MailboxSummary['status'], string> = {
   connected: 'Connected',

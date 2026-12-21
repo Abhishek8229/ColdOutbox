@@ -444,3 +444,71 @@ describe('disconnecting and reconnecting', () => {
     expect(activity.body).not.toContain('gone@kappa.test');
   });
 });
+
+describe('review fixes', () => {
+  it('frees a mailbox disconnected in one workspace for another, and refuses taking it back meanwhile', async () => {
+    const first = await signIn('free-first');
+    const second = await signIn('free-second');
+    sim.addMailbox('google', 'moving@lambda.test');
+    const out = await connectMailbox(first.browser, first.ws, sim, 'google', { account: 'moving@lambda.test' });
+    const id = out.mailboxId ?? '';
+    await first.browser.request('POST', `/api/v1/workspaces/${first.ws}/mailboxes/${id}/disconnect`);
+    expect(
+      (await connectMailbox(second.browser, second.ws, sim, 'google', { account: 'moving@lambda.test' })).result,
+    ).toBe('connected');
+    // Reconnecting it in the first workspace now finds it connected elsewhere; nothing changes there.
+    const back = await connectMailbox(
+      first.browser,
+      first.ws,
+      sim,
+      'google',
+      { account: 'moving@lambda.test' },
+      { reconnectMailboxId: id },
+    );
+    expect(back.result).toBe('connected_elsewhere');
+    expect((await overview(first.browser, first.ws)).domains[0]?.mailboxes[0]?.status).toBe('disconnected');
+    expect((await overview(second.browser, second.ws)).connected).toBe(1);
+  });
+
+  it('keeps a second consent in another tab working when the first finishes', async () => {
+    const owner = await signIn('two-tabs');
+    sim.addMailbox('google', 'tab1@mu.test');
+    sim.addMailbox('microsoft', 'tab2@mu.test');
+    const start = async (provider: 'google' | 'microsoft', account: string) => {
+      const res = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/mailboxes/connect`, {
+        payload: { provider },
+      });
+      sim.nextConsent = { account };
+      const consent = await fetch(res.json<{ authorizationUrl: string }>().authorizationUrl, { redirect: 'manual' });
+      const back = new URL(consent.headers.get('location') ?? '');
+      return `${back.pathname}${back.search}`;
+    };
+    const one = await start('google', 'tab1@mu.test');
+    const two = await start('microsoft', 'tab2@mu.test');
+    expect((await followCallback(owner.browser, one)).result).toBe('connected');
+    expect((await followCallback(owner.browser, two)).result).toBe('connected');
+    expect((await overview(owner.browser, owner.ws)).total).toBe(2);
+  });
+});
+
+describe('provider errors on the callback', () => {
+  it('tells a cancelled consent from a policy refusal', async () => {
+    const owner = await signIn('callback-errors');
+    for (const [error, expected] of [
+      ['access_denied', 'denied'],
+      ['consent_required', 'admin_policy'],
+      ['server_error', 'failed'],
+    ] as const) {
+      const start = await owner.browser.request('POST', `/api/v1/workspaces/${owner.ws}/mailboxes/connect`, {
+        payload: { provider: 'microsoft' },
+      });
+      const state =
+        new URL(start.json<{ authorizationUrl: string }>().authorizationUrl).searchParams.get('state') ?? '';
+      const out = await followCallback(
+        owner.browser,
+        `/api/v1/mailbox-oauth/microsoft/callback?state=${state}&error=${error}`,
+      );
+      expect(out.result, error).toBe(expected);
+    }
+  });
+});

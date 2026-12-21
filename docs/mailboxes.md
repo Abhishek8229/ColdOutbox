@@ -12,13 +12,13 @@ This guide is for operators and self-hosters. It explains what ColdOutbox does w
 - **Bodies are plain text, sealed.** For kept messages ColdOutbox stores the plain-text body (HTML converted to text, at most 60,000 characters) encrypted with AES-256-GCM. The inbox shows it as text: no HTML, scripts, styles, frames, images or other remote resources are ever rendered or loaded, and links are not made clickable.
 - **Nothing changes in the mailbox.** ColdOutbox does not send, label, move, delete or mark anything as read. Unread state is the provider's.
 - **Per-mailbox message access.** Owners and operators may read the inbox, but only for mailboxes they were given access to. The person who connected a mailbox has access and decides who else gets it (owners and operators only); anyone can give up their own access, and owners can remove anyone's. Reviewers and viewers never see mailbox content.
-- **One workspace per mailbox.** A provider account can be connected to one workspace at a time. Its aliases (Gmail send-as addresses, Microsoft proxy addresses) are listed with it and never count as more mailboxes. Personal Gmail (`gmail.com`, `googlemail.com`) and personal Microsoft accounts are refused.
+- **One workspace per mailbox.** A provider account can be connected to one workspace at a time; disconnecting it frees it for another workspace. Its aliases (Gmail send-as addresses, Microsoft proxy addresses) are listed with it and never count as more mailboxes. Personal Gmail (`gmail.com`, `googlemail.com`) and personal Microsoft accounts are refused.
 - **Disconnecting.** Disconnect stops all work at once and deletes the stored authorization; for Google ColdOutbox also revokes it. Microsoft offers no per-app revocation, so the screen asks the person to remove ColdOutbox at <https://myapps.microsoft.com>. Kept conversations stay until the mailbox is removed; Remove deletes the mailbox's conversations too.
 - **Lost access.** When the provider refuses the authorization (revoked by the person or an administrator, expired, password change, missing permission), the worker marks the mailbox "Reconnect needed", deletes the stored authorization, stops scheduling it and records the event in the activity history.
 
 ## The inbox and lead profiles
 
-- **Inbox** combines the kept conversations of every mailbox you may read, newest first, and names the mailbox each belongs to. Filter by mailbox, by sender or recipient, or to unread conversations, and search subjects, addresses and lead names. It is read-only in S03: replying arrives with S06.
+- **Inbox** combines the kept conversations of every mailbox you may read, newest first, and names the mailbox each belongs to. Filter by mailbox, by sender or recipient, or to unread conversations, and search subjects, addresses and lead names. A thread shows its newest 200 messages and says how many older ones are left out. It is read-only in S03: replying arrives with S06.
 - **Possible matches** lists messages that share a subject with a lead conversation and come from that lead's domain, with nothing else linking them. Only their sender, subject and date are kept. **Link to the lead** gives the message its own conversation with that lead and fetches its text on the next sync. **Not related** deletes those details and remembers only a hash of the provider's message ID, so later syncs skip it.
 - A **lead's panel** on the Leads screen lists that lead's conversations from the mailboxes you may read, and opens them in the inbox.
 
@@ -64,7 +64,7 @@ Put the output in `MAILBOX_TOKEN_KEYS` and set `MAILBOX_TOKEN_KEY_ID=k1`. Keep t
 ### Rotating keys
 
 1. Generate a new entry, for example `k2:...`, and put it first: `MAILBOX_TOKEN_KEYS=k2:...,k1:...`. Set `MAILBOX_TOKEN_KEY_ID=k2`. Restart the API and the worker. New values now use `k2`; old ones stay readable with `k1`.
-2. Run `pnpm mailbox:rotate-keys` (production build: `node apps/worker/dist/cli/rotate-mailbox-keys.js` with the worker's environment). It re-seals every stored authorization and message body under `k2` and prints how many values each key still protects.
+2. Run `pnpm mailbox:rotate-keys` (production build: `node apps/worker/dist/cli/rotate-mailbox-keys.js` with the worker's environment). It re-seals every stored authorization and message body under `k2` and prints how many values each key still protects. A value it cannot open (damaged, or under a key the server no longer has) is left unchanged and reported, and the command then exits with code 2.
 3. When the report says `key k1: 0 values`, remove `k1` from `MAILBOX_TOKEN_KEYS` and restart. `pnpm mailbox:rotate-keys --check` reports without changing anything.
 
 Consent attempts in flight (10 minutes) are not re-sealed; finish or restart them before removing the old key.

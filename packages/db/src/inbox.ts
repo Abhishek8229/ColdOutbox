@@ -161,6 +161,9 @@ export interface ConversationMessageRow {
   removed: boolean;
 }
 
+/** Most messages one thread view returns; the newest are kept when a conversation is longer. */
+export const MAX_THREAD_MESSAGES = 200;
+
 export interface ConversationDetailRow {
   summary: ConversationSummaryRow;
   messages: ConversationMessageRow[];
@@ -203,11 +206,12 @@ export async function getConversation(
            unread, folder, body_state, body_key_id, body_sealed, body_truncated, removed_at
       from coldoutbox.mail_messages
      where workspace_id = ${workspaceId} and conversation_id = ${conversationId}
-     order by received_at, id
-     limit 200`);
+     order by received_at desc, id desc
+     limit ${MAX_THREAD_MESSAGES}`);
   return {
     summary: single,
-    messages: rows.rows.map((r) => ({
+    // The newest messages, shown oldest first.
+    messages: [...rows.rows].reverse().map((r) => ({
       id: r.id,
       providerMessageId: r.provider_message_id,
       direction: r.direction,
@@ -308,7 +312,7 @@ export async function listReviews(tx: Transaction, workspaceId: string, readable
       join coldoutbox.mail_messages m on m.workspace_id = r.workspace_id and m.id = r.message_id
       join coldoutbox.mail_conversations c on c.workspace_id = r.workspace_id and c.id = r.candidate_conversation_id
       join coldoutbox.mailboxes mb on mb.workspace_id = r.workspace_id and mb.id = r.mailbox_id
-     where r.workspace_id = ${workspaceId} and r.status = 'open'
+     where r.workspace_id = ${workspaceId} and r.status = 'open' and m.conversation_id is null
        and r.mailbox_id = any(${sql.param(readable)}::uuid[])
      order by r.created_at desc limit 100`);
   return rows.rows.map((r) => ({
@@ -357,6 +361,7 @@ export async function findOpenReview(
       from coldoutbox.mail_match_reviews r
       join coldoutbox.mail_messages m on m.workspace_id = r.workspace_id and m.id = r.message_id
      where r.workspace_id = ${workspaceId} and r.id = ${reviewId} and r.status = 'open'
+       and m.conversation_id is null
        and r.mailbox_id = any(${sql.param(readable)}::uuid[])
      for update of r`);
   const r = rows.rows[0];
@@ -399,7 +404,8 @@ export async function linkReview(
      where workspace_id = ${workspaceId} and conversation_id = ${review.candidateConversationId}
     on conflict do nothing`);
   await tx.execute(sql`
-    update coldoutbox.mail_messages set conversation_id = ${conversationId}, body_state = 'pending', updated_at = now()
+    update coldoutbox.mail_messages set conversation_id = ${conversationId}, updated_at = now(),
+           body_state = case when body_state = 'stored' then 'stored' else 'pending' end
      where workspace_id = ${workspaceId} and id = ${review.messageId}`);
   await tx.execute(sql`
     update coldoutbox.mail_conversations c set participants = coalesce((

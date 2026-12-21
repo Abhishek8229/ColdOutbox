@@ -170,7 +170,13 @@ export interface GraphSession extends CredentialHolder {
   details(
     id: string,
     options: { body: boolean },
-  ): Promise<{ inReplyTo: string | null; references: string[]; body: MessageBody | null } | null>;
+  ): Promise<{
+    inReplyTo: string | null;
+    references: string[];
+    body: MessageBody | null;
+    /** With the body only: recipients and Message-ID, for a message held for review and then linked. */
+    headers?: { to: string[]; cc: string[]; internetMessageId: string | null };
+  } | null>;
 }
 
 export interface MailProviders {

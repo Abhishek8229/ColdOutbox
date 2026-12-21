@@ -63,17 +63,23 @@ export function InboxPage() {
   };
   const threadRef = useRef<HTMLElement>(null);
 
-  // Functional updates: the router applies URLs in a transition, so the params seen here can be one step old.
-  const setParam = (key: string, value: string | null) => {
-    setParams((prev) => {
-      const next = new URLSearchParams(prev);
-      if (value) next.set(key, value);
-      else next.delete(key);
-      if (key !== 'c') next.delete('c');
-      return next;
-    });
+  // The router applies a new URL in a transition, so several quick changes (clear, then pick a
+  // sender) must build on the latest URL asked for, not on the one rendered last.
+  const latest = useRef(params);
+  useEffect(() => {
+    latest.current = params;
+  }, [params]);
+  const navigateTo = (next: URLSearchParams) => {
+    latest.current = next;
+    setParams(next);
   };
-
+  const setParam = (key: string, value: string | null) => {
+    const next = new URLSearchParams(latest.current);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    if (key !== 'c') next.delete('c');
+    navigateTo(next);
+  };
   const list = useInfiniteQuery({
     queryKey: [...inboxKey(workspace.id), 'list', filter],
     queryFn: ({ pageParam }) => getConversations(workspace.id, filter, pageParam),
@@ -249,7 +255,7 @@ export function InboxPage() {
                 className="btn btn--secondary btn--small"
                 onClick={() => {
                   setSearch('');
-                  setParams({});
+                  navigateTo(new URLSearchParams());
                 }}
               >
                 Clear filters
@@ -397,6 +403,12 @@ function Thread({
               </p>
             ) : null}
           </header>
+          {detail.data.olderHidden > 0 ? (
+            <p className="notice">
+              {plural(detail.data.olderHidden, 'older message')} of this long conversation{' '}
+              {detail.data.olderHidden === 1 ? 'is' : 'are'} not shown here. Open the mailbox to read the beginning.
+            </p>
+          ) : null}
           <ol className="thread__messages" aria-label="Messages, oldest first">
             {detail.data.messages.map((m) => (
               <MessageItem key={m.id} message={m} />
@@ -503,6 +515,7 @@ function ReviewList({ workspaceId }: { workspaceId: string }) {
                 <button
                   type="button"
                   className="btn btn--secondary btn--small"
+                  aria-busy={resolve.isPending}
                   onClick={() => {
                     if (!resolve.isPending) resolve.mutate({ review: r, decision: 'link' });
                   }}
@@ -512,6 +525,7 @@ function ReviewList({ workspaceId }: { workspaceId: string }) {
                 <button
                   type="button"
                   className="btn btn--secondary btn--small"
+                  aria-busy={resolve.isPending}
                   onClick={() => {
                     if (!resolve.isPending) resolve.mutate({ review: r, decision: 'dismiss' });
                   }}
@@ -523,7 +537,11 @@ function ReviewList({ workspaceId }: { workspaceId: string }) {
           ))}
         </ul>
       )}
-      {resolve.isError ? <p className="mailbox__problem">{errorText(resolve.error)}</p> : null}
+      {resolve.isError ? (
+        <p className="mailbox__problem" role="alert">
+          {errorText(resolve.error)}
+        </p>
+      ) : null}
     </section>
   );
 }

@@ -1056,6 +1056,13 @@ export class MailSimulator {
       send(res, 200, {
         id: idOf(m),
         ...(select.includes('internetMessageHeaders') ? { internetMessageHeaders: headers } : {}),
+        ...(select.includes('toRecipients')
+          ? {
+              toRecipients: m.to.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
+              ccRecipients: m.cc.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
+              internetMessageId: m.messageIdHeader,
+            }
+          : {}),
         ...(select.includes('body')
           ? {
               body:

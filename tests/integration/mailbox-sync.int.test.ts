@@ -12,7 +12,11 @@ import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { createKeyring } from '@coldoutbox/runtime';
 import { sealingContext } from '@coldoutbox/core';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
-import { runMailboxSync, type MailboxSyncDeps } from '../../apps/worker/src/jobs/mailbox-sync.ts';
+import {
+  runMailboxSync,
+  startMailboxScheduler,
+  type MailboxSyncDeps,
+} from '../../apps/worker/src/jobs/mailbox-sync.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
@@ -588,5 +592,132 @@ describe('key rotation', () => {
     expect(await runMailboxSync(onlyNew, owner.ws, id, new AbortController().signal)).toBe('synced');
     const check = await run(['--check'], { MAILBOX_TOKEN_KEYS: k2, MAILBOX_TOKEN_KEY_ID: 'k2' });
     expect(check.output).toMatch(/key k2: \d+ values \(current\)/);
+  });
+});
+
+describe('review fixes', () => {
+  it('keeps nothing but sender, subject and date for a message held for review', async () => {
+    const owner = await workspaceWithLeads('held-minimal');
+    const box = 'held@alpha.test';
+    sim.addMailbox('google', box);
+    sim.deliver(box, { from: { address: 'lena@client-one.test' }, subject: 'Offer', text: 'a' });
+    const held = sim.deliver(box, {
+      from: { address: 'third@client-one.test' },
+      to: [{ address: box }, { address: 'bystander@elsewhere.test' }],
+      cc: [{ address: 'another@elsewhere.test' }],
+      subject: 'Re: Offer',
+      text: 'held text',
+      references: ['<something@client-one.test>'],
+    });
+    const out = await connectMailbox(owner.browser, owner.ws, sim, 'google', { account: box });
+    await syncUntilIdle(deps, owner.ws, out.mailboxId ?? '');
+    const row = await q<Record<string, unknown>>(
+      `select to_addresses, cc_addresses, reference_ids, in_reply_to, internet_message_id, body_state, body_sealed,
+              from_address, subject, conversation_id
+         from coldoutbox.mail_messages where provider_message_id = $1`,
+      [held.id],
+    );
+    expect(row[0]).toMatchObject({
+      to_addresses: [],
+      cc_addresses: [],
+      reference_ids: [],
+      in_reply_to: null,
+      internet_message_id: null,
+      body_state: 'not_kept',
+      body_sealed: null,
+      from_address: 'third@client-one.test',
+      subject: 'Re: Offer',
+      conversation_id: null,
+    });
+  });
+
+  it('does not let a run holding a revoked token undo a fresh reconnection', async () => {
+    const owner = await workspaceWithLeads('stale-lose');
+    const box = 'stale@alpha.test';
+    sim.addMailbox('google', box);
+    const out = await connectMailbox(owner.browser, owner.ws, sim, 'google', { account: box });
+    const id = out.mailboxId ?? '';
+    await syncUntilIdle(deps, owner.ws, id);
+    sim.expireAccessTokens();
+    const gate = sim.hold('google', /^\/gmail\/v1\/users\/me\/history$/);
+    const run = runMailboxSync(deps, owner.ws, id, new AbortController().signal);
+    await gate.reached;
+    // Revoked, then reconnected by the owner while the old run waits.
+    sim.revoke(box);
+    expect(
+      (await connectMailbox(owner.browser, owner.ws, sim, 'google', { account: box }, { reconnectMailboxId: id }))
+        .result,
+    ).toBe('reconnected');
+    gate.release();
+    expect(await run).toBe('stopped');
+    const view = await overview(owner.browser, owner.ws);
+    expect(view.domains[0]?.mailboxes[0]?.status).toBe('connected');
+    expect(await syncUntilIdle(deps, owner.ws, id)).toEqual(['synced']);
+  });
+
+  it('claims a queued mailbox so the scheduler does not queue it again during the run', async () => {
+    const owner = await workspaceWithLeads('claim');
+    const box = 'claim@alpha.test';
+    sim.addMailbox('google', box);
+    const out = await connectMailbox(owner.browser, owner.ws, sim, 'google', { account: box });
+    const id = out.mailboxId ?? '';
+    const scheduler = startMailboxScheduler(deps, 600);
+    await scheduler.stop();
+    const due = await q<{ seconds: number }>(
+      `select extract(epoch from (next_sync_at - now()))::int as seconds from coldoutbox.mailbox_sync_schedule where mailbox_id = $1`,
+      [id],
+    );
+    expect(due[0]?.seconds).toBeGreaterThan(200);
+  });
+
+  it('reports and skips a value it cannot open during key rotation, re-sealing the rest', async () => {
+    const owner = await workspaceWithLeads('rotate-damaged');
+    const box = 'damaged@alpha.test';
+    sim.addMailbox('google', box);
+    sim.deliver(box, { from: { address: 'lena@client-one.test' }, subject: 'One', text: 'one' });
+    sim.deliver(box, { from: { address: 'lena@client-one.test' }, subject: 'Two', text: 'two' });
+    const out = await connectMailbox(owner.browser, owner.ws, sim, 'google', { account: box });
+    const id = out.mailboxId ?? '';
+    await syncUntilIdle(deps, owner.ws, id);
+    // Damage one body: flip its last byte.
+    await q(
+      `update coldoutbox.mail_messages set body_sealed = set_byte(body_sealed, octet_length(body_sealed) - 1, (get_byte(body_sealed, octet_length(body_sealed) - 1) + 1) % 256)
+        where id = (select id from coldoutbox.mail_messages where mailbox_id = $1 and subject = 'One')`,
+      [id],
+    );
+    const k3 = `k3:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64')}`;
+    const result = await new Promise<{ code: number | null; output: string }>((resolveRun) => {
+      const child = spawn(
+        process.execPath,
+        ['--conditions=@coldoutbox/source', 'apps/worker/src/cli/rotate-mailbox-keys.ts'],
+        {
+          env: {
+            PATH: process.env.PATH ?? '',
+            APP_ENV: 'test',
+            LOG_LEVEL: 'silent',
+            DATABASE_URL: database.url,
+            ...env,
+            MAILBOX_TOKEN_KEYS: `${k3},${keys}`,
+            MAILBOX_TOKEN_KEY_ID: 'k3',
+          },
+        },
+      );
+      let output = '';
+      child.stdout.on('data', (d: Buffer) => (output += d.toString()));
+      child.stderr.on('data', (d: Buffer) => (output += d.toString()));
+      child.on('exit', (code) => {
+        resolveRun({ code, output });
+      });
+    });
+    expect(result.code, result.output).toBe(2);
+    expect(result.output).toMatch(/1 values could not be opened/);
+    const keysNow = await q<{ subject: string; body_key_id: string }>(
+      `select subject, body_key_id from coldoutbox.mail_messages where mailbox_id = $1 order by subject`,
+      [id],
+    );
+    expect(keysNow).toEqual([
+      { subject: 'One', body_key_id: 'k1' },
+      { subject: 'Two', body_key_id: 'k3' },
+    ]);
   });
 });

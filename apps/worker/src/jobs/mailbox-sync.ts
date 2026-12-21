@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { activityReason, retryDelaySeconds, sealingContext, type SyncError } from '@coldoutbox/core';
 import {
   acquireSyncLease,
+  claimScheduledSync,
   dueMailboxes,
   enqueueMailboxSync,
   findMailbox,
@@ -10,6 +11,7 @@ import {
   pendingBodies,
   recordActivity,
   saveBody,
+  stillSyncing,
   stopMailbox,
   withDbContext,
   type Database,
@@ -17,6 +19,7 @@ import {
   type MailboxReasonValue,
   type MailboxSyncJobData,
   type PgBoss,
+  type RefreshedHeaders,
 } from '@coldoutbox/db';
 import {
   isMailProviderError,
@@ -65,18 +68,20 @@ function syncErrorOf(error: unknown): SyncError {
 /** Fetch bodies of kept messages still waiting for one (linked reviews, earlier failures). */
 async function fillBodies(
   ctx: SyncContext,
-  fetch: (id: string) => Promise<{ text: string; truncated: boolean } | null>,
+  fetch: (
+    id: string,
+  ) => Promise<{ body: { text: string; truncated: boolean } | null; headers: RefreshedHeaders | null }>,
 ) {
   while (timeLeft(ctx)) {
     const waiting = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, (tx) =>
       pendingBodies(tx, ctx.workspaceId, ctx.mailboxId, BODY_BATCH),
     );
     if (waiting.length === 0) return;
-    const bodies = await mapLimit(waiting, 4, async (w) => ({ w, body: await fetch(w.providerMessageId) }));
+    const bodies = await mapLimit(waiting, 4, async (w) => ({ w, got: await fetch(w.providerMessageId) }));
     await commit(ctx, async (tx) => {
-      for (const { w, body } of bodies) {
-        const sealed = seal(ctx, w.providerMessageId, body);
-        await saveBody(tx, ctx.workspaceId, w.id, sealed === 'none' || sealed === null ? null : sealed);
+      for (const { w, got } of bodies) {
+        const sealed = seal(ctx, w.providerMessageId, got.body);
+        await saveBody(tx, ctx.workspaceId, w.id, sealed === 'none' || sealed === null ? null : sealed, got.headers);
       }
     });
     if (waiting.length < BODY_BATCH) return;
@@ -115,8 +120,9 @@ export async function runMailboxSync(
   const lose = async (reason: MailboxReasonValue): Promise<SyncRunOutcome> => {
     const recorded = await withDbContext(db, { workspaceId }, async (tx) => {
       const current = await findMailbox(tx, workspaceId, mailboxId, { lock: true });
-      // Disconnected meanwhile: the person stopped it, nothing to record.
+      // Disconnected meanwhile, or reconnected (which clears the lease): this run's view is stale.
       if (current?.status !== 'connected') return false;
+      if (!(await stillSyncing(tx, workspaceId, mailboxId, leaseId))) return false;
       await stopMailbox(tx, workspaceId, mailboxId, 'reconnect_required', reason);
       await recordActivity(tx, {
         workspaceId,
@@ -174,9 +180,27 @@ export async function runMailboxSync(
         ? await syncGmail(ctx, session as GmailSession, state)
         : await syncGraph(ctx, session as GraphSession, state);
     await fillBodies(ctx, async (id) => {
-      if (mailbox.provider === 'google') return (session as GmailSession).getBody(id);
+      if (mailbox.provider === 'google') {
+        const gmail = session as GmailSession;
+        const meta = await gmail.getMetadata(id);
+        return {
+          body: meta ? await gmail.getBody(id) : null,
+          headers: meta
+            ? {
+                to: meta.to.map((a) => a.address),
+                cc: meta.cc.map((a) => a.address),
+                internetMessageId: meta.internetMessageId,
+                inReplyTo: meta.inReplyTo,
+                references: meta.references,
+              }
+            : null,
+        };
+      }
       const d = await (session as GraphSession).details(id, { body: true });
-      return d?.body ?? null;
+      return {
+        body: d?.body ?? null,
+        headers: d?.headers ? { ...d.headers, inReplyTo: d.inReplyTo, references: d.references } : null,
+      };
     });
     await withDbContext(db, { workspaceId }, async (tx) => {
       await finishSyncRun(tx, workspaceId, mailboxId, leaseId, { ok: true }, more ? 0 : settings.syncMinutes * 60);
@@ -242,9 +266,12 @@ export function startMailboxScheduler(deps: MailboxSyncDeps, intervalSeconds: nu
     try {
       const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueMailboxes(tx, 200));
       for (const d of due) {
-        await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
-          enqueueMailboxSync(tx, deps.boss, d.workspaceId, d.mailboxId),
-        );
+        await withDbContext(deps.db, { workspaceId: d.workspaceId }, async (tx) => {
+          // Claimed for a while, so the next pass does not queue the same mailbox again during the run;
+          // the run sets the real next time when it finishes.
+          await claimScheduledSync(tx, d.workspaceId, d.mailboxId, 300);
+          await enqueueMailboxSync(tx, deps.boss, d.workspaceId, d.mailboxId);
+        });
       }
     } catch (err) {
       deps.logger.error({ err }, 'mailbox scheduler pass failed');
