@@ -1,5 +1,13 @@
 import { z } from 'zod';
-import { commonEnvShape, databaseUrlRules, parseEnv, positiveInt, postgresUrl } from '@coldoutbox/runtime';
+import {
+  commonEnvShape,
+  databaseUrlRules,
+  mailboxConfigProblems,
+  mailboxEnvShape,
+  parseEnv,
+  positiveInt,
+  postgresUrl,
+} from '@coldoutbox/runtime';
 
 export const workerEnvShape = {
   ...commonEnvShape,
@@ -16,6 +24,10 @@ export const workerEnvShape = {
    * `off` when APP_ENV is test, so tests never send DNS queries by accident.
    */
   DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
+  /** Mailbox connections (S03). Same settings as the API's. */
+  ...mailboxEnvShape,
+  /** How often the scheduler looks for mailboxes due for sync. */
+  MAILBOX_SCHEDULER_SECONDS: positiveInt(15, 600),
 };
 
 export type WorkerConfig = ReturnType<typeof loadWorkerConfig>;
@@ -24,6 +36,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>) {
   const config = parseEnv(workerEnvShape, env, {
     refine: (c) => [
       ...databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
+      ...mailboxConfigProblems(c, c.APP_ENV),
       ...(c.DOMAIN_CHECKS === 'fixture' && c.APP_ENV !== 'test'
         ? ['DOMAIN_CHECKS=fixture is only for automated tests (APP_ENV=test).']
         : []),

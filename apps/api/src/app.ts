@@ -44,8 +44,8 @@ import {
   recordActivity,
 } from '@coldoutbox/db';
 import { activityReason } from '@coldoutbox/core';
-import { createGoogleIdTokenVerifier, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
-import { AppError, isAppError, type Logger } from '@coldoutbox/runtime';
+import { createGoogleIdTokenVerifier, createMailProviders, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
+import { AppError, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import { registerAuthRoutes } from './auth-routes.ts';
 import {
@@ -59,6 +59,8 @@ import {
 import { checkOrigin, isUnsafeMethod } from './security.ts';
 import { sessionTools } from './session.ts';
 import { registerImportRoutes } from './import-routes.ts';
+import { registerInboxRoutes } from './inbox-routes.ts';
+import { registerMailboxRoutes, type MailboxRuntime } from './mailbox-routes.ts';
 import { registerLeadRoutes } from './lead-routes.ts';
 import { registerTeamRoutes } from './team-routes.ts';
 import { registerTrackerRoutes } from './tracker-routes.ts';
@@ -74,6 +76,14 @@ export interface AppDependencies {
   webDist: string | null;
   /** Google ID token verifier. Omit to build it from configuration; null turns sign-in off. */
   identity?: GoogleIdTokenVerifier | null;
+  /** Mailbox providers. Omit to build them from configuration. */
+  mail?: MailboxRuntime;
+}
+
+/** Mailbox settings and providers from configuration (off unless configured). */
+export function mailFromConfig(config: ApiConfig): MailboxRuntime {
+  const settings = mailboxSettings(config);
+  return { settings, providers: createMailProviders(settings) };
 }
 
 /**
@@ -428,6 +438,11 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerImportRoutes(app, { config, boss, tools });
   registerLeadRoutes(app, { tools, config, boss });
   registerTrackerRoutes(app, { tools, exportStallSeconds: config.EXPORT_STALL_SECONDS });
+  const mail = deps.mail ?? mailFromConfig(config);
+  if (production && mail.settings.mode === 'simulated')
+    throw new Error('Simulated mailbox providers cannot be used in production.');
+  registerMailboxRoutes(app, { config, db, boss, tools, mail });
+  registerInboxRoutes(app, { tools, keyring: mail.settings.keyring });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

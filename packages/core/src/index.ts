@@ -4,3 +4,4 @@ export * from './invitations.ts';
 export * from './membership.ts';
 export * from './roles.ts';
 export * from './leads/index.ts';
+export * from './mail/index.ts';

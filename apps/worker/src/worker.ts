@@ -3,6 +3,7 @@ import {
   DIAGNOSTIC_QUEUE,
   DOMAIN_CHECK_QUEUE,
   LEAD_IMPORT_QUEUE,
+  MAILBOX_SYNC_QUEUE,
   createBoss,
   createDatabase,
   createPool,
@@ -12,13 +13,14 @@ import {
   recordHeartbeat,
   type PgBoss,
 } from '@coldoutbox/db';
-import type { Logger } from '@coldoutbox/runtime';
+import { mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
 import { createDomainCheckHandler } from './jobs/domain-checks.ts';
 import { createLeadImportHandler } from './jobs/lead-import.ts';
-import { fixtureResolver, systemResolver } from '@coldoutbox/providers';
+import { createMailProviders, fixtureResolver, systemResolver } from '@coldoutbox/providers';
+import { createMailboxSyncHandler, startMailboxScheduler } from './jobs/mailbox-sync.ts';
 
 export interface RunningWorker {
   instanceId: string;
@@ -61,6 +63,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
   const db = createDatabase(pool);
   let boss: PgBoss | null = null;
   let timer: NodeJS.Timeout | undefined;
+  let scheduler: { stop(): Promise<void> } | null = null;
 
   try {
     // Refuse to process jobs against a schema this release does not expect.
@@ -126,8 +129,26 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         createDomainCheckHandler(db, boss, resolver, log),
       );
     }
+    const settings = mailboxSettings(config);
+    const providers = createMailProviders(settings);
+    if (config.APP_ENV === 'production' && settings.mode === 'simulated')
+      throw new Error('Simulated mailbox providers cannot be used in production.');
+    if (providers) {
+      const mailDeps = { db, boss, providers, settings, logger: log };
+      // Mail sync waits on providers, not on the database; two mailboxes at a time per process.
+      await boss.work(
+        MAILBOX_SYNC_QUEUE,
+        { localConcurrency: 2, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createMailboxSyncHandler(mailDeps),
+      );
+      scheduler = startMailboxScheduler(mailDeps, config.MAILBOX_SCHEDULER_SECONDS);
+    }
     log.info(
-      { queues: [DIAGNOSTIC_QUEUE, LEAD_IMPORT_QUEUE], concurrency: config.WORKER_CONCURRENCY },
+      {
+        queues: [DIAGNOSTIC_QUEUE, LEAD_IMPORT_QUEUE, ...(providers ? [MAILBOX_SYNC_QUEUE] : [])],
+        concurrency: config.WORKER_CONCURRENCY,
+        mailboxes: settings.mode,
+      },
       'worker started',
     );
 
@@ -139,6 +160,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         stopping ??= (async () => {
           log.info({ timeoutMs }, 'worker stopping, waiting for active jobs');
           try {
+            await scheduler?.stop();
             await started.stop({ graceful: true, timeout: timeoutMs, close: true });
           } finally {
             beating = false;
@@ -156,6 +178,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     };
   } catch (err) {
     clearInterval(timer);
+    await scheduler?.stop();
     await release(log, pool, boss);
     throw err;
   }

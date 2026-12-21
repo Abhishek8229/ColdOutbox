@@ -32,8 +32,29 @@ export interface LeadImportJobData {
   importId: string;
 }
 
+/** Syncs one mailbox (S03). The job carries IDs only; credentials are read and opened inside it. */
+export const MAILBOX_SYNC_QUEUE = 'mailbox-sync';
+
+export interface MailboxSyncJobData {
+  workspaceId: string;
+  mailboxId: string;
+}
+
 /** Every queue the application uses. Created and updated by db:migrate. */
 export const QUEUE_DEFINITIONS: readonly Queue[] = [
+  {
+    name: MAILBOX_SYNC_QUEUE,
+    // One waiting and one running job per mailbox (singletonKey = mailbox ID). A lease in
+    // mailbox_sync_state also keeps two workers from syncing one mailbox at once.
+    policy: 'stately',
+    // Provider problems are handled inside the job and rescheduled with backoff; a retry
+    // here only covers a crash, and resumes from the last saved position.
+    retryLimit: 2,
+    retryDelay: 30,
+    retryBackoff: true,
+    expireInSeconds: 300,
+    heartbeatSeconds: 30,
+  },
   {
     name: DOMAIN_CHECK_QUEUE,
     // One waiting and one running job per workspace (singletonKey = workspace ID).

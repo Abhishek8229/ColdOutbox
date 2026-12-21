@@ -10,7 +10,7 @@ import {
   SUPPLIER_CLASS_LABELS,
   TARGETS,
 } from '@coldoutbox/core';
-import { getLead, markDoNotContact, withdrawDoNotContact } from '../api.ts';
+import { getLead, getLeadConversations, markDoNotContact, withdrawDoNotContact } from '../api.ts';
 import { workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
@@ -315,6 +315,12 @@ export function LeadDrawer({
             ) : null}
           </Section>
 
+          {permissions.includes('inbox.read') ? (
+            <Section title="Conversations">
+              <LeadConversations workspaceId={workspaceId} leadId={d.id} />
+            </Section>
+          ) : null}
+
           {d.suppressions.length > 0 ? (
             <Section title="Do-not-contact record">
               <ul className="plain-list">
@@ -475,5 +481,39 @@ function SuppressionActions({
         )}
       </ConfirmDialog>
     </div>
+  );
+}
+
+/** Previous conversations with this lead (1.30), from the mailboxes the person may read. */
+function LeadConversations({ workspaceId, leadId }: { workspaceId: string; leadId: string }) {
+  const conversations = useQuery({
+    queryKey: [...workspaceKey(workspaceId), 'inbox', 'lead', leadId],
+    queryFn: () => getLeadConversations(workspaceId, leadId),
+  });
+  if (conversations.isPending) return <SkeletonRows rows={2} label="Loading conversations" />;
+  if (conversations.isError)
+    return <ErrorNotice error={conversations.error} onRetry={() => void conversations.refetch()} />;
+  const list = conversations.data.conversations;
+  if (list.length === 0) {
+    return (
+      <p className="faint">
+        {conversations.data.noAccess
+          ? 'You cannot read any connected mailbox, so no conversations are shown.'
+          : 'No conversations with this lead in the mailboxes you can read.'}
+      </p>
+    );
+  }
+  return (
+    <ul className="plain-list lead-conversations">
+      {list.map((c) => (
+        <li key={c.id}>
+          <Link to={`/w/${workspaceId}/inbox?c=${c.id}`}>{c.subject || '(no subject)'}</Link>{' '}
+          <span className="faint">
+            · {plural(c.messageCount, 'message')} · {c.mailbox.email} · latest {formatDateTime(c.lastMessageAt)}
+            {c.unreadCount > 0 ? ` · ${String(c.unreadCount)} unread` : ''}
+          </span>
+        </li>
+      ))}
+    </ul>
   );
 }

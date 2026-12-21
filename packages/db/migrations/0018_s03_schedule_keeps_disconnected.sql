@@ -1,0 +1,1 @@
+ALTER TABLE "coldoutbox"."mailbox_sync_schedule" ALTER COLUMN "next_sync_at" DROP NOT NULL;

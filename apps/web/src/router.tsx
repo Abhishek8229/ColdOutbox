@@ -8,6 +8,9 @@ import { ImportPage, NewImportPage } from './pages/ImportPage.tsx';
 import { ImportsPage } from './pages/ImportsPage.tsx';
 import { LeadsGate, LeadsRoute } from './pages/LeadsRoute.tsx';
 import { LeadSettingsPage } from './pages/LeadSettingsPage.tsx';
+import { MailboxConnectionResultPage, MailboxesPage } from './pages/MailboxesPage.tsx';
+import { MailGate } from './pages/MailGate.tsx';
+import { InboxPage } from './pages/InboxPage.tsx';
 import { InvitationPage } from './pages/InvitationPage.tsx';
 import { NoWorkspacePage } from './pages/NoWorkspacePage.tsx';
 import { SignInPage } from './pages/SignInPage.tsx';
@@ -119,11 +122,28 @@ export const router = createBrowserRouter([
               </LeadsGate>
             ),
           },
+          {
+            path: 'mailboxes',
+            element: (
+              <MailGate permission="mailboxes.view">
+                <MailboxesPage />
+              </MailGate>
+            ),
+          },
+          {
+            path: 'inbox',
+            element: (
+              <MailGate permission="inbox.read">
+                <InboxPage />
+              </MailGate>
+            ),
+          },
           { path: 'team', element: <TeamPage /> },
           { path: 'activity', element: <ActivityPage /> },
         ],
       },
       { path: '/invite', element: <InvitationPage /> },
+      { path: '/mailbox-connection', element: <MailboxConnectionResultPage /> },
       { path: '/dev/status', element: <DevStatusPage /> },
       { path: '*', element: <NotFoundPage /> },
     ],

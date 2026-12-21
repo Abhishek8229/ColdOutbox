@@ -17,6 +17,10 @@ export interface DbContext {
   loginIssuer?: string | null;
   loginSubject?: string | null;
   invitationTokenHash?: string | null;
+  /** SHA-256 of the OAuth state a mailbox provider sent back (S03). */
+  mailboxStateHash?: string | null;
+  /** 'on' only in the worker's sync scheduler, which reads due times across workspaces (S03). */
+  scheduler?: string | null;
 }
 
 const SETTINGS: Record<keyof DbContext, string> = {
@@ -27,6 +31,8 @@ const SETTINGS: Record<keyof DbContext, string> = {
   loginIssuer: 'coldoutbox.login_issuer',
   loginSubject: 'coldoutbox.login_subject',
   invitationTokenHash: 'coldoutbox.invitation_token_hash',
+  mailboxStateHash: 'coldoutbox.mailbox_state_hash',
+  scheduler: 'coldoutbox.scheduler',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -34,11 +40,13 @@ const HASH = /^[0-9a-f]{64}$/;
 
 function validate(key: keyof DbContext, value: string): void {
   const ok =
-    key === 'userId' || key === 'workspaceId'
-      ? UUID.test(value)
-      : key.endsWith('Hash')
-        ? HASH.test(value)
-        : value.length > 0 && value.length <= 300;
+    key === 'scheduler'
+      ? value === 'on'
+      : key === 'userId' || key === 'workspaceId'
+        ? UUID.test(value)
+        : key.endsWith('Hash')
+          ? HASH.test(value)
+          : value.length > 0 && value.length <= 300;
   if (!ok) throw new Error(`Invalid database context value for ${key}.`);
 }
 

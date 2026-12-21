@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   date,
   foreignKey,
   index,
@@ -294,7 +295,7 @@ export const activityEvents = appSchema.table(
     unique('activity_events_workspace_id_unique').on(table.workspaceId, table.id),
     check(
       'activity_events_subject_type_check',
-      sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view')`,
+      sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view', 'mailbox', 'conversation')`,
     ),
     check(
       'activity_events_text_check',
@@ -818,5 +819,517 @@ export const leadActivity = appSchema.table(
       columns: [table.workspaceId, table.eventId],
       foreignColumns: [activityEvents.workspaceId, activityEvents.id],
     }),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S03: mailboxes, sync state and the read-only inbox. Row security in
+// 0017_s03_mailboxes_row_security.sql. Every table carries workspace identity
+// and refers to its mailbox by (workspace_id, id), so nothing can point into
+// another workspace. Everything a mailbox owns is removed with it (cascade);
+// leads and the activity history are not.
+//
+// Secrets are never stored in clear: authorizations and message bodies are
+// sealed with AES-256-GCM under keys held outside the database
+// (packages/runtime/src/sealed.ts), and the OAuth state is stored as SHA-256.
+// ---------------------------------------------------------------------------
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({ dataType: () => 'bytea' });
+
+export const MAILBOX_PROVIDER_VALUES = ['google', 'microsoft'] as const;
+export const MAILBOX_STATUS_VALUES = ['connected', 'reconnect_required', 'disconnected'] as const;
+export const MAILBOX_REASON_VALUES = [
+  'revoked',
+  'permission_missing',
+  'admin_policy',
+  'disconnected_by_user',
+  'credentials_unreadable',
+] as const;
+
+/**
+ * One connected mailbox. A provider account is connected in at most one
+ * workspace at a time (unique provider identity), and appears once there even
+ * when it has aliases: aliases are listed with it and never become mailboxes
+ * of their own (1.01).
+ */
+export const mailboxes = appSchema.table(
+  'mailboxes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    provider: text('provider').$type<(typeof MAILBOX_PROVIDER_VALUES)[number]>().notNull(),
+    /** Google: the mailbox's primary address. Microsoft: the account's home ID (object ID and tenant). */
+    providerAccountId: text('provider_account_id').notNull(),
+    /** Primary address, lowercased. */
+    email: text('email').notNull(),
+    displayName: text('display_name'),
+    /** Domain part of the address; mailboxes are grouped by it (1.02). */
+    domain: text('domain').notNull(),
+    status: text('status').$type<(typeof MAILBOX_STATUS_VALUES)[number]>().notNull().default('connected'),
+    statusReason: text('status_reason').$type<(typeof MAILBOX_REASON_VALUES)[number]>(),
+    grantedScopes: text('granted_scopes')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    /** True when connected through the local provider double. Shown on screen. */
+    simulated: boolean('simulated').notNull().default(false),
+    connectedBy: uuid('connected_by').notNull(),
+    connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow(),
+    statusChangedAt: timestamp('status_changed_at', { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('mailboxes_workspace_id_unique').on(table.workspaceId, table.id),
+    // Global on purpose: one workspace per provider account. The conflicting row stays invisible.
+    // A mailbox disconnected in one workspace no longer blocks connecting it in another.
+    uniqueIndex('mailboxes_provider_account_active_unique')
+      .on(table.provider, table.providerAccountId)
+      .where(sql`status <> 'disconnected'`),
+    foreignKey({ name: 'mailboxes_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    foreignKey({ name: 'mailboxes_connected_by_fk', columns: [table.connectedBy], foreignColumns: [users.id] }),
+    index('mailboxes_workspace_domain_idx').on(table.workspaceId, table.domain, table.email),
+    check('mailboxes_provider_check', inList('provider', MAILBOX_PROVIDER_VALUES)),
+    check('mailboxes_status_check', inList('status', MAILBOX_STATUS_VALUES)),
+    check(
+      'mailboxes_reason_check',
+      sql`(${table.status} = 'connected') = (${table.statusReason} is null) and (${table.statusReason} is null or ${sql.raw(`status_reason in (${MAILBOX_REASON_VALUES.map((v) => `'${v}'`).join(', ')})`)})`,
+    ),
+    check(
+      'mailboxes_email_check',
+      sql`char_length(${table.email}) between 3 and 254 and ${table.email} = lower(${table.email})`,
+    ),
+    check('mailboxes_account_check', sql`char_length(${table.providerAccountId}) between 1 and 300`),
+    check(
+      'mailboxes_display_name_check',
+      sql`${table.displayName} is null or char_length(${table.displayName}) <= 120`,
+    ),
+  ],
+);
+
+/** Other addresses of a mailbox reported by the provider (Gmail send-as, Microsoft proxy addresses). */
+export const mailboxAliases = appSchema.table(
+  'mailbox_aliases',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    address: text('address').notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'mailbox_aliases_pkey', columns: [table.mailboxId, table.address] }),
+    foreignKey({
+      name: 'mailbox_aliases_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    index('mailbox_aliases_workspace_address_idx').on(table.workspaceId, table.address),
+    check(
+      'mailbox_aliases_address_check',
+      sql`char_length(${table.address}) between 3 and 254 and ${table.address} = lower(${table.address})`,
+    ),
+  ],
+);
+
+/** The sealed authorization for one mailbox. Deleted on disconnect, revocation and removal. */
+export const mailboxCredentials = appSchema.table(
+  'mailbox_credentials',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').primaryKey(),
+    keyId: text('key_id').notNull(),
+    sealed: bytea('sealed').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'mailbox_credentials_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    check('mailbox_credentials_size_check', sql`octet_length(${table.sealed}) <= 65536`),
+  ],
+);
+
+export const SYNC_PHASE_VALUES = ['initial', 'incremental', 'rebuilding'] as const;
+export const SYNC_COVERAGE_VALUES = ['none', 'partial', 'complete'] as const;
+
+/**
+ * Where sync stands for one mailbox. The cursor (Gmail history position and
+ * baseline page, or nothing for Microsoft, whose positions live per folder)
+ * advances only in the transaction that saves the messages it covers. A lease
+ * lets one worker sync a mailbox at a time.
+ */
+export const mailboxSyncState = appSchema.table(
+  'mailbox_sync_state',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').primaryKey(),
+    phase: text('phase').$type<(typeof SYNC_PHASE_VALUES)[number]>().notNull().default('initial'),
+    coverage: text('coverage').$type<(typeof SYNC_COVERAGE_VALUES)[number]>().notNull().default('none'),
+    cursor: jsonb('cursor').$type<Record<string, unknown>>().notNull().default({}),
+    leaseId: uuid('lease_id'),
+    leaseExpiresAt: timestamp('lease_expires_at', { withTimezone: true }),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    lastErrorAt: timestamp('last_error_at', { withTimezone: true }),
+    consecutiveFailures: integer('consecutive_failures').notNull().default(0),
+    historyRebuilds: integer('history_rebuilds').notNull().default(0),
+    lastRebuildAt: timestamp('last_rebuild_at', { withTimezone: true }),
+    messagesExamined: bigint('messages_examined', { mode: 'number' }).notNull().default(0),
+    messagesKept: bigint('messages_kept', { mode: 'number' }).notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'mailbox_sync_state_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    check('mailbox_sync_state_phase_check', inList('phase', SYNC_PHASE_VALUES)),
+    check('mailbox_sync_state_coverage_check', inList('coverage', SYNC_COVERAGE_VALUES)),
+    check('mailbox_sync_state_lease_check', sql`(${table.leaseId} is null) = (${table.leaseExpiresAt} is null)`),
+    check('mailbox_sync_state_cursor_check', sql`jsonb_typeof(${table.cursor}) = 'object'`),
+  ],
+);
+
+/**
+ * When each connected mailbox is next due for sync. IDs and times only, no
+ * mail data. The worker's scheduler reads it across workspaces (row security
+ * allows that only with the scheduler context) and then works on each mailbox
+ * inside its own workspace's context.
+ */
+export const mailboxSyncSchedule = appSchema.table(
+  'mailbox_sync_schedule',
+  {
+    mailboxId: uuid('mailbox_id').primaryKey(),
+    workspaceId: uuid('workspace_id').notNull(),
+    /** Null while the mailbox is not connected; the row stays so maintenance can find the workspace. */
+    nextSyncAt: timestamp('next_sync_at', { withTimezone: true }).defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'mailbox_sync_schedule_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    index('mailbox_sync_schedule_due_idx').on(table.nextSyncAt),
+  ],
+);
+
+/** Microsoft Graph keeps change positions per folder; one row per tracked folder. */
+export const mailboxFolders = appSchema.table(
+  'mailbox_folders',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    folderId: text('folder_id').notNull(),
+    name: text('name').notNull(),
+    /** inbox, sentitems, junkemail, archive, deleteditems, or null for a person's own folder. */
+    wellKnown: text('well_known'),
+    /** Next page of the round in progress. */
+    nextLink: text('next_link'),
+    /** Position after the last completed round. */
+    deltaLink: text('delta_link'),
+    resets: integer('resets').notNull().default(0),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ name: 'mailbox_folders_pkey', columns: [table.mailboxId, table.folderId] }),
+    foreignKey({
+      name: 'mailbox_folders_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    check(
+      'mailbox_folders_text_check',
+      sql`char_length(${table.folderId}) <= 300 and char_length(${table.name}) <= 200`,
+    ),
+    check(
+      'mailbox_folders_link_check',
+      sql`coalesce(char_length(${table.nextLink}), 0) <= 4000 and coalesce(char_length(${table.deltaLink}), 0) <= 4000`,
+    ),
+  ],
+);
+
+/**
+ * Who may read a mailbox's conversations, besides holding inbox.read. The
+ * person who connected the mailbox gets access at connection and decides who
+ * else may read it. Removed with the membership (composite foreign key).
+ */
+export const mailboxAccess = appSchema.table(
+  'mailbox_access',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    grantedBy: uuid('granted_by'),
+    grantedAt: timestamp('granted_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'mailbox_access_pkey', columns: [table.mailboxId, table.userId] }),
+    foreignKey({
+      name: 'mailbox_access_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'mailbox_access_member_fk',
+      columns: [table.workspaceId, table.userId],
+      foreignColumns: [memberships.workspaceId, memberships.userId],
+    }).onDelete('cascade'),
+    index('mailbox_access_user_idx').on(table.workspaceId, table.userId),
+  ],
+);
+
+/**
+ * One mailbox consent attempt. The browser holds a random binding secret in a
+ * short-lived HttpOnly cookie; the provider returns the state. A callback is
+ * accepted once, before expiry, only with both. The PKCE verifier is sealed.
+ */
+export const mailboxConnectAttempts = appSchema.table(
+  'mailbox_connect_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    provider: text('provider').$type<(typeof MAILBOX_PROVIDER_VALUES)[number]>().notNull(),
+    stateHash: text('state_hash').notNull().unique('mailbox_connect_attempts_state_unique'),
+    bindingHash: text('binding_hash').notNull(),
+    verifierSealed: bytea('verifier_sealed').notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    reconnectMailboxId: uuid('reconnect_mailbox_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: 'mailbox_connect_attempts_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    foreignKey({ name: 'mailbox_connect_attempts_user_fk', columns: [table.userId], foreignColumns: [users.id] }),
+    index('mailbox_connect_attempts_expiry_idx').on(table.workspaceId, table.expiresAt),
+    check('mailbox_connect_attempts_provider_check', inList('provider', MAILBOX_PROVIDER_VALUES)),
+    check('mailbox_connect_attempts_state_check', sha256Hex('state_hash')),
+    check('mailbox_connect_attempts_binding_check', sha256Hex('binding_hash')),
+    check('mailbox_connect_attempts_redirect_check', sql`char_length(${table.redirectUri}) <= 500`),
+  ],
+);
+
+/** A work conversation: one provider thread in one mailbox that involves a lead (1.51). */
+export const mailConversations = appSchema.table(
+  'mail_conversations',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    providerThreadId: text('provider_thread_id').notNull(),
+    subject: text('subject').notNull(),
+    subjectKey: text('subject_key').notNull(),
+    /** Everyone in the conversation except the mailbox itself, as comparison keys. */
+    participants: text('participants')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    messageCount: integer('message_count').notNull().default(0),
+    unreadCount: integer('unread_count').notNull().default(0),
+    firstMessageAt: timestamp('first_message_at', { withTimezone: true }),
+    lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
+    lastInboundAt: timestamp('last_inbound_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('mail_conversations_workspace_id_unique').on(table.workspaceId, table.id),
+    unique('mail_conversations_thread_unique').on(table.mailboxId, table.providerThreadId),
+    foreignKey({
+      name: 'mail_conversations_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    index('mail_conversations_recent_idx').on(table.workspaceId, table.lastMessageAt.desc(), table.id),
+    index('mail_conversations_subject_idx').on(table.mailboxId, table.subjectKey),
+    check(
+      'mail_conversations_text_check',
+      sql`char_length(${table.subject}) <= 300 and char_length(${table.providerThreadId}) <= 300`,
+    ),
+  ],
+);
+
+export const MESSAGE_DIRECTIONS = ['inbound', 'outbound'] as const;
+export const MESSAGE_FOLDERS = ['inbox', 'sent', 'archive', 'spam', 'trash', 'other'] as const;
+export const BODY_STATES = ['stored', 'pending', 'not_kept'] as const;
+
+/**
+ * One kept message. Unique by mailbox and provider message ID, so a repeated
+ * or late event updates the same row. provider_version (Gmail history ID,
+ * Graph last-modified time) only moves forward: an older event never
+ * overwrites a newer one. A message held for review has no conversation and
+ * no body until a person links it.
+ */
+export const mailMessages = appSchema.table(
+  'mail_messages',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    conversationId: uuid('conversation_id'),
+    providerMessageId: text('provider_message_id').notNull(),
+    providerThreadId: text('provider_thread_id').notNull(),
+    providerVersion: bigint('provider_version', { mode: 'number' }).notNull(),
+    internetMessageId: text('internet_message_id'),
+    inReplyTo: text('in_reply_to'),
+    referenceIds: text('reference_ids')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    direction: text('direction').$type<(typeof MESSAGE_DIRECTIONS)[number]>().notNull(),
+    fromAddress: text('from_address'),
+    fromName: text('from_name'),
+    toAddresses: text('to_addresses')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    ccAddresses: text('cc_addresses')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    subject: text('subject').notNull(),
+    sentAt: timestamp('sent_at', { withTimezone: true }),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull(),
+    unread: boolean('unread').notNull().default(false),
+    folder: text('folder').$type<(typeof MESSAGE_FOLDERS)[number]>().notNull(),
+    /** Graph folder ID the message is in now; null for Gmail. */
+    providerFolderId: text('provider_folder_id'),
+    bodyState: text('body_state').$type<(typeof BODY_STATES)[number]>().notNull(),
+    bodyKeyId: text('body_key_id'),
+    bodySealed: bytea('body_sealed'),
+    bodyTruncated: boolean('body_truncated').notNull().default(false),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('mail_messages_workspace_id_unique').on(table.workspaceId, table.id),
+    unique('mail_messages_provider_unique').on(table.mailboxId, table.providerMessageId),
+    foreignKey({
+      name: 'mail_messages_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'mail_messages_conversation_fk',
+      columns: [table.workspaceId, table.conversationId],
+      foreignColumns: [mailConversations.workspaceId, mailConversations.id],
+    }).onDelete('cascade'),
+    index('mail_messages_conversation_idx').on(table.conversationId, table.receivedAt),
+    index('mail_messages_internet_id_idx').on(table.mailboxId, table.internetMessageId),
+    index('mail_messages_pending_body_idx')
+      .on(table.mailboxId)
+      .where(sql`body_state = 'pending'`),
+    check('mail_messages_direction_check', inList('direction', MESSAGE_DIRECTIONS)),
+    check('mail_messages_folder_check', inList('folder', MESSAGE_FOLDERS)),
+    check('mail_messages_body_state_check', inList('body_state', BODY_STATES)),
+    check(
+      'mail_messages_body_check',
+      sql`(${table.bodyState} = 'stored') = (${table.bodySealed} is not null) and (${table.bodySealed} is null) = (${table.bodyKeyId} is null)`,
+    ),
+    check('mail_messages_review_check', sql`${table.conversationId} is not null or ${table.bodyState} = 'not_kept'`),
+    check('mail_messages_body_size_check', sql`coalesce(octet_length(${table.bodySealed}), 0) <= 262144`),
+    check(
+      'mail_messages_text_check',
+      sql`char_length(${table.subject}) <= 300 and char_length(${table.providerMessageId}) <= 300 and coalesce(char_length(${table.fromName}), 0) <= 120`,
+    ),
+  ],
+);
+
+/** Which leads a conversation involves. A conversation can involve several; a lead can have many. */
+export const conversationLeads = appSchema.table(
+  'conversation_leads',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    conversationId: uuid('conversation_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'conversation_leads_pkey', columns: [table.conversationId, table.leadId] }),
+    foreignKey({
+      name: 'conversation_leads_conversation_fk',
+      columns: [table.workspaceId, table.conversationId],
+      foreignColumns: [mailConversations.workspaceId, mailConversations.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'conversation_leads_lead_fk',
+      columns: [table.workspaceId, table.leadId],
+      foreignColumns: [leads.workspaceId, leads.id],
+    }),
+    index('conversation_leads_lead_idx').on(table.workspaceId, table.leadId),
+  ],
+);
+
+export const MATCH_REVIEW_STATUSES = ['open', 'linked'] as const;
+
+/**
+ * A message that might belong to a lead's conversation but is linked only by
+ * its subject. Never matched automatically; a person links it or dismisses it.
+ * Dismissing deletes the message's details and leaves a hash of its provider
+ * ID so a later sync does not bring it back.
+ */
+export const mailMatchReviews = appSchema.table(
+  'mail_match_reviews',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    messageId: uuid('message_id').notNull(),
+    candidateConversationId: uuid('candidate_conversation_id').notNull(),
+    reason: text('reason').$type<'subject_only'>().notNull(),
+    status: text('status').$type<(typeof MATCH_REVIEW_STATUSES)[number]>().notNull().default('open'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    resolvedBy: uuid('resolved_by'),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('mail_match_reviews_message_unique').on(table.messageId),
+    foreignKey({
+      name: 'mail_match_reviews_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'mail_match_reviews_message_fk',
+      columns: [table.workspaceId, table.messageId],
+      foreignColumns: [mailMessages.workspaceId, mailMessages.id],
+    }).onDelete('cascade'),
+    foreignKey({
+      name: 'mail_match_reviews_conversation_fk',
+      columns: [table.workspaceId, table.candidateConversationId],
+      foreignColumns: [mailConversations.workspaceId, mailConversations.id],
+    }).onDelete('cascade'),
+    index('mail_match_reviews_open_idx').on(table.workspaceId, table.status, table.createdAt.desc()),
+    check('mail_match_reviews_reason_check', sql`${table.reason} in ('subject_only')`),
+    check('mail_match_reviews_status_check', inList('status', MATCH_REVIEW_STATUSES)),
+    check('mail_match_reviews_resolved_check', sql`(${table.status} = 'open') = (${table.resolvedAt} is null)`),
+  ],
+);
+
+/** Messages a person said were not related: SHA-256 of the provider message ID only. */
+export const mailDismissed = appSchema.table(
+  'mail_dismissed',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    messageHash: text('message_hash').notNull(),
+    dismissedAt: timestamp('dismissed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'mail_dismissed_pkey', columns: [table.mailboxId, table.messageHash] }),
+    foreignKey({
+      name: 'mail_dismissed_mailbox_fk',
+      columns: [table.workspaceId, table.mailboxId],
+      foreignColumns: [mailboxes.workspaceId, mailboxes.id],
+    }).onDelete('cascade'),
+    check('mail_dismissed_hash_check', sha256Hex('message_hash')),
   ],
 );

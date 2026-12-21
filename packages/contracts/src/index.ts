@@ -124,3 +124,4 @@ export type DiagnosticRunList = z.infer<typeof diagnosticRunList>;
 
 export * from './accounts.ts';
 export * from './leads.ts';
+export * from './mailboxes.ts';

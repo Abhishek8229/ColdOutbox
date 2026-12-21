@@ -2,7 +2,16 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { isPlausibleGoogleClientId } from '@coldoutbox/providers';
-import { commonEnvShape, databaseUrlRules, parseEnv, port, positiveInt, postgresUrl } from '@coldoutbox/runtime';
+import {
+  commonEnvShape,
+  databaseUrlRules,
+  mailboxConfigProblems,
+  mailboxEnvShape,
+  parseEnv,
+  port,
+  positiveInt,
+  postgresUrl,
+} from '@coldoutbox/runtime';
 
 /** Built web assets, relative to this file in both src/ and dist/. */
 export const DEFAULT_WEB_DIST = fileURLToPath(new URL('../../web/dist', import.meta.url));
@@ -57,6 +66,8 @@ export const apiEnvShape = {
   EXPORT_STALL_SECONDS: positiveInt(60, 600),
   /** Same setting as the worker's: whether domain checks run (dns or fixture) or are off. */
   DOMAIN_CHECKS: z.enum(['dns', 'off', 'fixture']).optional(),
+  /** Mailbox connections (S03): off, live or simulated, client registrations and token keys. Same as the worker's. */
+  ...mailboxEnvShape,
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;
@@ -111,6 +122,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
   return parseEnv(apiEnvShape, env, {
     refine: (c) => {
       const problems = databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL });
+      problems.push(...mailboxConfigProblems(c, c.APP_ENV));
       if (c.WEB_DIST_DIR !== undefined && !existsSync(c.WEB_DIST_DIR))
         problems.push('WEB_DIST_DIR: directory does not exist');
       if (c.AUTH_TEST_IDP_KEYS !== undefined) {

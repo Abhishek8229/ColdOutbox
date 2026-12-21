@@ -1,5 +1,7 @@
 import type { FullConfig } from '@playwright/test';
 import { TEST_GOOGLE_CLIENT_ID, generateFakeGoogleKeys, publicKeysJson } from '../support/fake-google.ts';
+import { randomBytes } from 'node:crypto';
+import { MailSimulator } from '../support/mail-simulator.ts';
 import { startStack } from '../support/stack.ts';
 
 export default async function globalSetup(config: FullConfig): Promise<() => Promise<void>> {
@@ -8,6 +10,16 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
   // A signing key for this run only. Test workers read it to mint synthetic ID tokens.
   const keys = generateFakeGoogleKeys();
   process.env.COLDOUTBOX_E2E_GOOGLE_KEYS = JSON.stringify(keys);
+  // The local mailbox provider double (S03). Test workers steer it through its control endpoints.
+  const sim = new MailSimulator();
+  await sim.start();
+  process.env.COLDOUTBOX_E2E_MAIL_SIMULATOR = sim.url;
+  const mail = {
+    MAILBOX_PROVIDERS: 'simulated',
+    MAILBOX_SIMULATOR_URL: sim.url,
+    MAILBOX_TOKEN_KEYS: `k1:${randomBytes(32).toString('base64')}`,
+    MAILBOX_TOKEN_KEY_ID: 'k1',
+  };
   const stack = await startStack({
     port: Number(new URL(baseURL).port),
     logLevel: 'warn',
@@ -19,12 +31,14 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
       API_RATE_LIMIT_PER_MINUTE: '20000',
       // Fixed DNS answers for domain checks; the browser suite never sends a DNS query.
       DOMAIN_CHECKS: 'fixture',
+      ...mail,
     },
-    workerEnv: { DOMAIN_CHECKS: 'fixture' },
+    workerEnv: { DOMAIN_CHECKS: 'fixture', ...mail, MAILBOX_SCHEDULER_SECONDS: '1' },
   });
   return async () => {
     const codes = await stack.stop('signal');
     await stack.dispose();
+    await sim.stop();
     if (codes.api !== 0 || codes.worker !== 0) {
       throw new Error(
         `Processes did not stop cleanly: ${JSON.stringify(codes)}\n${stack.api.output()}\n${stack.worker.output()}`,

@@ -38,6 +38,15 @@ import {
   type CreateInvitationRequest,
   type DiagnosticRunRequest,
   type GoogleSignInRequest,
+  connectMailboxResponse,
+  conversationDetail,
+  conversationPage,
+  disconnectResponse,
+  inboxSenderList,
+  leadConversations,
+  mailboxOverview,
+  matchReviewList,
+  type MailProviderValue,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -381,3 +390,62 @@ export const applyBulk = (
   });
 export const exportLeads = (workspaceId: string, selection: SelectionInput) =>
   downloadFile(`/workspaces/${workspaceId}/leads/export`, { method: 'POST', body: json({ selection }) });
+
+// Mailboxes and inbox (S03)
+export const getMailboxes = (workspaceId: string) => request(`/workspaces/${workspaceId}/mailboxes`, mailboxOverview);
+export const startMailboxConnect = (workspaceId: string, provider: MailProviderValue, reconnectMailboxId?: string) =>
+  request(`/workspaces/${workspaceId}/mailboxes/connect`, connectMailboxResponse, {
+    method: 'POST',
+    body: json({ provider, ...(reconnectMailboxId ? { reconnectMailboxId } : {}) }),
+  });
+export const disconnectMailbox = (workspaceId: string, mailboxId: string) =>
+  request(`/workspaces/${workspaceId}/mailboxes/${mailboxId}/disconnect`, disconnectResponse, { method: 'POST' });
+export const removeMailbox = (workspaceId: string, mailboxId: string) =>
+  request(`/workspaces/${workspaceId}/mailboxes/${mailboxId}`, disconnectResponse, { method: 'DELETE' });
+export const syncMailbox = (workspaceId: string, mailboxId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/mailboxes/${mailboxId}/sync`, { method: 'POST' });
+export const grantMailboxAccess = (workspaceId: string, mailboxId: string, userId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/mailboxes/${mailboxId}/access`, {
+    method: 'PUT',
+    body: json({ userId }),
+  });
+export const revokeMailboxAccess = (workspaceId: string, mailboxId: string, userId: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/mailboxes/${mailboxId}/access/${userId}`, { method: 'DELETE' });
+
+export interface InboxFilter {
+  mailbox?: string;
+  domain?: string;
+  sender?: string;
+  q?: string;
+  unread?: boolean;
+  lead?: string;
+}
+
+export function inboxQuery(filter: InboxFilter, cursor?: string): string {
+  const params = new URLSearchParams();
+  if (filter.mailbox) params.set('mailbox', filter.mailbox);
+  if (filter.domain) params.set('domain', filter.domain);
+  if (filter.sender) params.set('sender', filter.sender);
+  if (filter.q) params.set('q', filter.q);
+  if (filter.unread) params.set('unread', '1');
+  if (filter.lead) params.set('lead', filter.lead);
+  if (cursor) params.set('cursor', cursor);
+  const text = params.toString();
+  return text ? `?${text}` : '';
+}
+
+export const getConversations = (workspaceId: string, filter: InboxFilter, cursor?: string) =>
+  request(`/workspaces/${workspaceId}/inbox/conversations${inboxQuery(filter, cursor)}`, conversationPage);
+export const getConversation = (workspaceId: string, conversationId: string) =>
+  request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}`, conversationDetail);
+export const getInboxSenders = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/inbox/senders`, inboxSenderList);
+export const getMatchReviews = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/inbox/reviews`, matchReviewList);
+export const resolveMatchReview = (workspaceId: string, reviewId: string, decision: 'link' | 'dismiss') =>
+  requestNoContent(`/workspaces/${workspaceId}/inbox/reviews/${reviewId}`, {
+    method: 'POST',
+    body: json({ decision }),
+  });
+export const getLeadConversations = (workspaceId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/conversations`, leadConversations);

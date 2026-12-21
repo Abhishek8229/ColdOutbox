@@ -43,6 +43,16 @@ export const PERMISSIONS = {
   'leads.suppress': ['owner', 'operator'],
   /** Withdraw a mistaken manual do-not-contact entry. */
   'leads.unsuppress': ['owner'],
+  /** See connected mailboxes, their domains, status and last sync (S03). */
+  'mailboxes.view': ['owner', 'operator'],
+  /** Connect, reconnect, disconnect and remove mailboxes, and manage who may read each one. */
+  'mailboxes.manage': ['owner'],
+  /**
+   * Read conversations in the unified inbox and on lead profiles. Each mailbox
+   * also needs its own message access grant (mailbox_access), given by the
+   * person who connected it.
+   */
+  'inbox.read': ['owner', 'operator'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -70,8 +80,9 @@ export const ROLE_LABELS: Record<Role, string> = {
 
 /** One-line descriptions shown when choosing a role. Present tense, no promises about unbuilt features. */
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
-  owner: 'Manages the team and ownership, and can do everything an operator can.',
-  operator: 'Runs the workspace day to day: leads, imports and exports, and can read the activity history.',
+  owner: 'Manages the team, ownership and mailbox connections, and can do everything an operator can.',
+  operator:
+    'Runs the workspace day to day: leads, imports and exports, the inbox of mailboxes they were given access to, and the activity history.',
   reviewer: 'Reviews and approves work and can see leads. Cannot import, export, launch, spend or manage the team.',
   viewer: 'Can see the workspace and its results only.',
 };

@@ -40,6 +40,9 @@ describe('permissions', () => {
         'leads.export',
         'leads.suppress',
         'leads.unsuppress',
+        'mailboxes.view',
+        'mailboxes.manage',
+        'inbox.read',
       ],
       operator: [
         'workspace.view',
@@ -50,6 +53,8 @@ describe('permissions', () => {
         'leads.import',
         'leads.export',
         'leads.suppress',
+        'mailboxes.view',
+        'inbox.read',
       ],
       reviewer: ['workspace.view', 'members.view', 'leads.view'],
       viewer: ['workspace.view', 'members.view'],
@@ -69,6 +74,9 @@ describe('permissions', () => {
     expect(ROLES.filter((r) => can(r, 'members.manage'))).toEqual(['owner']);
     expect(ROLES.filter((r) => can(r, 'ownership.transfer'))).toEqual(['owner']);
     expect(ROLES.filter((r) => can(r, 'workspace.rename'))).toEqual(['owner']);
+    expect(ROLES.filter((r) => can(r, 'mailboxes.manage'))).toEqual(['owner']);
+    // Reviewers and viewers never read mailbox content.
+    expect(ROLES.filter((r) => can(r, 'inbox.read'))).toEqual(['owner', 'operator']);
   });
 
   it('never invites straight into ownership', () => {

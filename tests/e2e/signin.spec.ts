@@ -166,7 +166,8 @@ test.describe('keyboard', () => {
 
     const stops: string[] = [];
     await page.locator('body').focus();
-    for (let i = 0; i < 8; i += 1) {
+    // Every workspace section in the navigation, including Mailboxes and Inbox (S03).
+    for (let i = 0; i < 11; i += 1) {
       await page.keyboard.press('Tab');
       const focused = page.locator(':focus');
       stops.push((await focused.getAttribute('aria-label')) ?? (await focused.textContent())?.trim() ?? '');
@@ -176,6 +177,7 @@ test.describe('keyboard', () => {
     expect(stops).toContain('Home');
     expect(stops).toContain('Leads');
     expect(stops).toContain('Imports');
+    expect(stops).toContain('Mailboxes');
     expect(stops).toContain('Team');
   });
 });
