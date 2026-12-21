@@ -1,5 +1,5 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import type { ConversationMessage, ConversationPage, ConversationSummary, MatchReview } from '@coldoutbox/contracts';
 import {
@@ -15,6 +15,7 @@ import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle 
 import { AUTO_KIND_LABELS } from '@coldoutbox/core';
 import { Badge, n, plural } from '../components/leads.tsx';
 import { ConversationActions } from '../components/conversation-actions.tsx';
+import { ReplyLabelControl, useConversationLabels } from '../components/reply-labels.tsx';
 import { FOLDER_LABEL, STATUS_LABEL, ago, providerLabel } from '../mail-text.ts';
 
 export const inboxKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'inbox'] as const;
@@ -375,6 +376,7 @@ function Thread({
     queryFn: () => getConversation(workspaceId, conversationId),
   });
   const titleId = useId();
+  const labels = useConversationLabels(workspaceId, conversationId);
   return (
     <article className="thread" aria-labelledby={titleId}>
       <button type="button" className="btn btn--secondary btn--small thread__back" onClick={onBack}>
@@ -413,9 +415,21 @@ function Thread({
           ) : null}
           <ol className="thread__messages" aria-label="Messages, oldest first">
             {detail.data.messages.map((m) => (
-              <MessageItem key={m.id} message={m} />
+              <MessageItem key={m.id} message={m}>
+                {labels.data && m.direction === 'inbound' && !m.autoKind ? (
+                  <ReplyLabelControl
+                    workspaceId={workspaceId}
+                    conversationId={conversationId}
+                    messageId={m.id}
+                    labels={labels.data}
+                  />
+                ) : null}
+              </MessageItem>
             ))}
           </ol>
+          {labels.data && labels.data.messages.length > 0 && labels.data.suggestions.reason ? (
+            <p className="faint">{labels.data.suggestions.reason}</p>
+          ) : null}
           <ConversationActions workspaceId={workspaceId} conversationId={conversationId} />
         </>
       )}
@@ -423,7 +437,7 @@ function Thread({
   );
 }
 
-function MessageItem({ message: m }: { message: ConversationMessage }) {
+function MessageItem({ message: m, children }: { message: ConversationMessage; children?: ReactNode }) {
   return (
     <li className="message" data-direction={m.direction}>
       <div className="message__head">
@@ -475,6 +489,7 @@ function MessageItem({ message: m }: { message: ConversationMessage }) {
         </p>
       )}
       {m.bodyTruncated ? <p className="faint">Long message: only the beginning was kept.</p> : null}
+      {children}
     </li>
   );
 }

@@ -50,6 +50,22 @@ export interface WorkspaceJobData {
   workspaceId: string;
 }
 
+/** S07: one AI request (a draft or a reply label suggestion). IDs only; the prompt is built inside the job. */
+export const AI_TASK_QUEUE = 'ai-task';
+
+export interface AiTaskJobData {
+  workspaceId: string;
+  taskId: string;
+}
+
+/** S07: reads one public company page a person named. IDs only. */
+export const RESEARCH_QUEUE = 'company-research';
+
+export interface ResearchJobData {
+  workspaceId: string;
+  researchId: string;
+}
+
 /** Every queue the application uses. Created and updated by db:migrate. */
 export const QUEUE_DEFINITIONS: readonly Queue[] = [
   {
@@ -113,6 +129,26 @@ export const QUEUE_DEFINITIONS: readonly Queue[] = [
     retryBackoff: false,
     expireInSeconds: 60,
     heartbeatSeconds: 10,
+  },
+  {
+    name: AI_TASK_QUEUE,
+    policy: 'standard',
+    // A retry after a crash never resubmits: the task's committed state says whether the
+    // provider may have been called, and an unclear one becomes "unknown".
+    retryLimit: 2,
+    retryDelay: 10,
+    retryBackoff: true,
+    expireInSeconds: 300,
+    heartbeatSeconds: 30,
+  },
+  {
+    name: RESEARCH_QUEUE,
+    policy: 'standard',
+    retryLimit: 1,
+    retryDelay: 30,
+    retryBackoff: false,
+    expireInSeconds: 120,
+    heartbeatSeconds: 30,
   },
 ];
 

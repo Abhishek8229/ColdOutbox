@@ -65,16 +65,22 @@ import {
   normalizeSettings,
   plannedSteps,
   settingsProblems,
+  stepTemplateFor,
   todayIn,
   todayUtc,
   type CampaignSettings,
   type DraftApprovalState,
   type EligibilityReason,
   type SequenceStep,
+  type Variant,
 } from '@coldoutbox/core';
 import {
   activeEnrollments,
   bumpChangeSeq,
+  draftVersions,
+  listSamples,
+  templateFor,
+  type EditRow,
   campaignRecipients,
   countEnrolled,
   countSearch,
@@ -325,6 +331,13 @@ async function detailFor(
         findings: (t?.findings ?? []).map(findingText),
       };
     }),
+    variantTemplates: [...ctx.variantTemplates.values()].map((t) => ({
+      step: t.step,
+      planned: t.planned,
+      fingerprint: t.fingerprint,
+      issues: t.issues.map(issueText),
+      findings: t.findings.map(findingText),
+    })),
     revisions: revisions.map((r) => ({ ...r, createdAt: iso(r.createdAt), createdBy: r.createdByName })),
     can: {
       edit: can(access.role, 'campaigns.edit') && campaign.status === 'draft',
@@ -481,15 +494,15 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
   };
 }
 
-function editSource(ctx: CampaignContext, s: EvaluatedStep): { subject: string; body: string } {
+function editSource(
+  ctx: CampaignContext,
+  s: EvaluatedStep,
+  variant: Variant | null,
+): { subject: string; body: string } {
   if (s.edit && !s.edit.reverted) return { subject: s.edit.subject, body: s.edit.body };
-  const t =
-    s.step === 'initial'
-      ? ctx.settings.sequence.initial
-      : s.step === 'follow_up_1'
-        ? ctx.settings.sequence.followUp1
-        : ctx.settings.sequence.followUp2;
-  const subject = s.step === 'initial' || t.subject.trim() ? t.subject : `Re: ${ctx.settings.sequence.initial.subject}`;
+  const t = stepTemplateFor(ctx.settings, s.step, variant ?? 'a');
+  const initial = stepTemplateFor(ctx.settings, 'initial', variant ?? 'a').subject;
+  const subject = s.step === 'initial' || t.subject.trim() ? t.subject : `Re: ${initial}`;
   const sig = ctx.settings.sequence.signature.trim();
   return { subject, body: sig ? `${t.body.trim()}\n\n${sig}` : t.body };
 }
@@ -504,6 +517,9 @@ async function draftFor(
   if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
   const history = await decisionHistory(tx, access.workspaceId, ctx.campaign.id, { leadId, limit: 60 });
   const permission = await permissionsFor(tx, access.workspaceId, r.row.emailHash);
+  const versions = new Map<SequenceStep, EditRow[]>();
+  for (const s of r.steps)
+    versions.set(s.step, await draftVersions(tx, access.workspaceId, ctx.campaign.id, leadId, s.step));
   const canApproveRole = can(access.role, 'campaigns.approve') && ctx.campaign.status === 'draft';
   const used = new Set<string>();
   const facts: DraftView['facts'] = [];
@@ -565,11 +581,22 @@ async function draftFor(
         edited: s.edited,
         editedAt: s.edit && !s.edit.reverted ? iso(s.edit.createdAt) : null,
         editedBy: s.edit && !s.edit.reverted ? s.edit.createdByName : null,
-        editSource: editSource(ctx, s),
+        editSource: editSource(ctx, s, r.variant),
         findings: s.findings.map(findingText),
         ackTarget: s.edited
           ? { leadId: r.row.leadId, fingerprint: s.fingerprint }
-          : { leadId: null, fingerprint: ctx.templates.get(s.step)?.fingerprint ?? s.fingerprint },
+          : { leadId: null, fingerprint: templateFor(ctx, s.step, r.variant)?.fingerprint ?? s.fingerprint },
+        origin: s.edit && !s.edit.reverted ? s.edit.origin : 'template',
+        versions: (versions.get(s.step) ?? []).map((v, i) => ({
+          id: v.id,
+          origin: v.reverted ? ('reverted' as const) : v.origin,
+          subject: v.subject,
+          body: v.body,
+          createdAt: iso(v.createdAt),
+          createdBy: v.createdByName,
+          current: i === 0 && !v.reverted,
+          aiTaskId: v.aiTaskId,
+        })),
         state: s.state,
         blocker: canApproveRole ? check : 'Your role cannot approve drafts.',
         canApprove: canApproveRole && check === null,
@@ -596,6 +623,7 @@ async function draftFor(
       edit: can(access.role, 'campaigns.edit') && ctx.campaign.status === 'draft',
       recordPermission: can(access.role, 'permissions.record'),
     },
+    variant: r.variant,
   };
 }
 
@@ -615,6 +643,12 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
     if (t.blockers > 0)
       blockers.push(`${STEP_LABELS[step]}: remove tracking, shortened links, images or hidden characters.`);
     if (t.openWarnings > 0) blockers.push(`${STEP_LABELS[step]}: review and acknowledge its warnings.`);
+    const b = ctx.variantTemplates.get(step);
+    if (b && b.issues.length > 0)
+      blockers.push(`${STEP_LABELS[step]}, variant B: fix the placeholders that cannot be rendered.`);
+    if (b && b.blockers > 0)
+      blockers.push(`${STEP_LABELS[step]}, variant B: remove tracking, shortened links, images or hidden characters.`);
+    if (b && b.openWarnings > 0) blockers.push(`${STEP_LABELS[step]}, variant B: review and acknowledge its warnings.`);
   }
   const eligible = evaluated.filter((r) => r.eligibility.status === 'eligible');
   const missing = evaluated.filter(
@@ -806,6 +840,18 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const next = normalizeSettings(input.settings);
         // The audience changes only through the audience step, so new list members never join silently.
         next.audience = prev.audience;
+        // S07: once sending started, the A/B test stays as it was launched, so nobody can get both variants.
+        if (campaign.launchedAt !== null && (prev.experiment?.id ?? null) !== (next.experiment?.id ?? null))
+          throw new AppError(
+            'experiment_locked',
+            'This campaign has started sending, so its A/B test cannot be started, stopped or replaced. Variant B’s text can still be edited and returns for approval.',
+            409,
+          );
+        // Writing samples must be the workspace's own, current ones.
+        if (next.ai) {
+          const own = new Set((await listSamples(tx, access.workspaceId)).map((s) => s.id));
+          next.ai.sampleIds = next.ai.sampleIds.filter((id) => own.has(id));
+        }
         const mailboxes = await senderMailboxes(tx, access.workspaceId);
         const known = new Map(mailboxes.map((m) => [m.id, m]));
         for (const id of next.senders.mailboxIds) {
@@ -1233,6 +1279,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             reverted: false,
             seq,
             userId: access.userId,
+            origin: input.origin === 'pasted' ? 'pasted' : 'manual',
           });
           await campaignActivity(tx, request, access, campaign, 'draft.edited', activityReason.draftEdited(label));
         }
@@ -1323,8 +1370,11 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const ctx = await loadContext(tx, campaign);
         let finding: { code: string; blocking: boolean } | undefined;
         if (input.leadId === null) {
-          const t = ctx.templates.get(input.step);
-          if (!t || t.fingerprint !== input.fingerprint) throw staleDraft();
+          // Variant A's template or, with an A/B test, variant B's own template for the step.
+          const a = ctx.templates.get(input.step);
+          const b = ctx.variantTemplates.get(input.step);
+          const t = a?.fingerprint === input.fingerprint ? a : b?.fingerprint === input.fingerprint ? b : undefined;
+          if (!t) throw staleDraft();
           finding = t.findings.find((f) => f.code === input.code);
         } else {
           const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId] });

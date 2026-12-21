@@ -83,6 +83,18 @@ import {
   resumeResult,
   sendingOverview,
   stopResult,
+  aiOverview,
+  aiTaskView,
+  conversationLabels,
+  draftAiPreview,
+  factView,
+  leadTimelineView,
+  mailboxActivityView,
+  outcomeList,
+  researchOverview,
+  resultContactsPage,
+  resultsView,
+  sampleList,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -802,3 +814,90 @@ export const recordPlacementObservation = (
 /** A fresh key for one manual action, so a repeated click never sends twice. */
 export const newOperationKey = (): string =>
   `op_${Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+
+// Optional AI, writing samples, research, labels, outcomes, timeline and results (S07).
+// AI requests are queued for the worker with the payer chosen; nothing here approves or sends.
+export const getAiOverview = (workspaceId: string) => request(`/workspaces/${workspaceId}/ai`, aiOverview);
+export const saveAiKey = (workspaceId: string, apiKey: string, apiSecret?: string) =>
+  request(`/workspaces/${workspaceId}/ai/credential`, aiOverview, {
+    method: 'PUT',
+    body: json({ provider: 'wiro', apiKey, ...(apiSecret ? { apiSecret } : {}) }),
+  });
+export const removeAiKey = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/ai/credential`, aiOverview, { method: 'DELETE' });
+export const setReplySuggestions = (workspaceId: string, replySuggestions: boolean) =>
+  request(`/workspaces/${workspaceId}/ai/settings`, aiOverview, { method: 'PUT', body: json({ replySuggestions }) });
+export const getSamples = (workspaceId: string) => request(`/workspaces/${workspaceId}/writing-samples`, sampleList);
+export const addSample = (workspaceId: string, title: string, body: string) =>
+  request(`/workspaces/${workspaceId}/writing-samples`, sampleList, { method: 'POST', body: json({ title, body }) });
+export const deleteSample = (workspaceId: string, sampleId: string) =>
+  request(`/workspaces/${workspaceId}/writing-samples/${sampleId}`, sampleList, { method: 'DELETE' });
+export const getDraftAi = (workspaceId: string, campaignId: string, leadId: string, step: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/ai`, draftAiPreview);
+export const generateDraft = (
+  workspaceId: string,
+  campaignId: string,
+  leadId: string,
+  step: string,
+  input: { payer: string; fingerprint: string; operationKey: string },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/generate`, aiTaskView, {
+    method: 'POST',
+    body: json({ ...input, confirm: true }),
+  });
+export const getAiTask = (workspaceId: string, taskId: string) =>
+  request(`/workspaces/${workspaceId}/ai/tasks/${taskId}`, aiTaskView);
+export const checkAiTask = (workspaceId: string, taskId: string) =>
+  request(`/workspaces/${workspaceId}/ai/tasks/${taskId}/check`, aiTaskView, { method: 'POST' });
+export const getResearch = (workspaceId: string, campaignId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/research`, researchOverview);
+export const requestResearch = (workspaceId: string, campaignId: string, companyKey: string, url: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/research`, createdId, {
+    method: 'POST',
+    body: json({ companyKey, url }),
+  });
+export const decideFact = (workspaceId: string, factId: string, decision: 'approved' | 'rejected') =>
+  request(`/workspaces/${workspaceId}/research/facts/${factId}/decision`, factView, {
+    method: 'POST',
+    body: json({ decision }),
+  });
+export const getConversationLabels = (workspaceId: string, conversationId: string) =>
+  request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}/labels`, conversationLabels);
+export const labelReply = (workspaceId: string, messageId: string, label: string) =>
+  request(`/workspaces/${workspaceId}/inbox/messages/${messageId}/label`, conversationLabels, {
+    method: 'POST',
+    body: json({ label }),
+  });
+export const suggestLabel = (workspaceId: string, messageId: string, payer: string, operationKey: string) =>
+  request(`/workspaces/${workspaceId}/inbox/messages/${messageId}/suggest`, aiTaskView, {
+    method: 'POST',
+    body: json({ payer, operationKey, confirm: true }),
+  });
+export const getOutcomes = (workspaceId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/outcomes`, outcomeList);
+export const recordOutcome = (
+  workspaceId: string,
+  leadId: string,
+  input: { outcome: string; campaignId: string | null; note?: string },
+) => request(`/workspaces/${workspaceId}/leads/${leadId}/outcomes`, outcomeList, { method: 'POST', body: json(input) });
+export const withdrawOutcome = (workspaceId: string, leadId: string, outcomeId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/outcomes/${outcomeId}/withdraw`, outcomeList, { method: 'POST' });
+export const getTimeline = (workspaceId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/timeline`, leadTimelineView);
+
+const resultsQueryString = (params: Record<string, string | number | undefined | null>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v));
+  const s = q.toString();
+  return s ? `?${s}` : '';
+};
+export const getResults = (
+  workspaceId: string,
+  params: { campaignId?: string; mailboxId?: string; from?: string; to?: string },
+) => request(`/workspaces/${workspaceId}/results${resultsQueryString(params)}`, resultsView);
+export const getMailboxActivity = (workspaceId: string, params: { from?: string; to?: string; mailboxId?: string }) =>
+  request(`/workspaces/${workspaceId}/results/mailboxes${resultsQueryString(params)}`, mailboxActivityView);
+export const getResultContacts = (
+  workspaceId: string,
+  params: { campaignId?: string; mailboxId?: string; from?: string; to?: string; filter?: string; page?: number },
+) => request(`/workspaces/${workspaceId}/results/contacts${resultsQueryString(params)}`, resultContactsPage);

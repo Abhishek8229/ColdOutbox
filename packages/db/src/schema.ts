@@ -1575,6 +1575,7 @@ export const CAMPAIGN_STATUS_VALUES = ['draft', 'archived'] as const;
 export const RUN_STATE_VALUES = ['not_launched', 'running', 'paused', 'cancelled', 'completed'] as const;
 export const APPROVAL_MODE_VALUES = ['individual', 'batch', 'campaign'] as const;
 export const SEQUENCE_STEP_VALUES = ['initial', 'follow_up_1', 'follow_up_2'] as const;
+export const DRAFT_ORIGIN_VALUES = ['manual', 'pasted', 'ai'] as const;
 
 /**
  * A campaign draft (1.38). `settings` is the current working copy; every save
@@ -1719,6 +1720,10 @@ export const campaignDraftEdits = appSchema.table(
     seq: bigint('seq', { mode: 'number' }).notNull(),
     createdBy: uuid('created_by'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** S07: how the version was written: by hand, pasted from another tool, or by the AI writer. */
+    origin: text('origin').$type<(typeof DRAFT_ORIGIN_VALUES)[number]>().notNull().default('manual'),
+    /** S07: the AI task that wrote this version, for "information used". */
+    aiTaskId: uuid('ai_task_id'),
   },
   (table) => [
     foreignKey({
@@ -1728,6 +1733,8 @@ export const campaignDraftEdits = appSchema.table(
     }),
     index('campaign_draft_edits_draft_idx').on(table.campaignId, table.leadId, table.step, table.seq.desc()),
     check('campaign_draft_edits_step_check', inList('step', SEQUENCE_STEP_VALUES)),
+    check('campaign_draft_edits_origin_check', inList('origin', DRAFT_ORIGIN_VALUES)),
+    check('campaign_draft_edits_ai_check', sql`(${table.origin} = 'ai') = (${table.aiTaskId} is not null)`),
     check(
       'campaign_draft_edits_text_check',
       sql`char_length(${table.subject}) <= 200 and char_length(${table.body}) <= 12000`,
@@ -1976,6 +1983,9 @@ export const sendIntents = appSchema.table(
     internetMessageId: text('internet_message_id'),
     /** Simulated mailbox at the time the intent was made; the worker refuses a mismatch with its mode. */
     simulated: boolean('simulated').notNull().default(false),
+    /** S07: the A/B experiment and the variant this person was allocated (2.12). Null without a test. */
+    experimentId: uuid('experiment_id'),
+    variant: text('variant').$type<'a' | 'b'>(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -2018,6 +2028,10 @@ export const sendIntents = appSchema.table(
       and coalesce(char_length(${table.reason}), 0) <= 60 and coalesce(char_length(${table.operationKey}), 0) <= 128`,
     ),
     check('send_intents_counts_check', sql`${table.attempts} >= 0 and ${table.preSubmitFailures} >= 0`),
+    check(
+      'send_intents_variant_check',
+      sql`(${table.variant} is null) = (${table.experimentId} is null) and (${table.variant} is null or ${table.variant} in ('a', 'b'))`,
+    ),
   ],
 );
 
@@ -2293,5 +2307,364 @@ export const optOutTokens = appSchema.table(
     }),
     check('opt_out_tokens_hash_check', sha256Hex('token_hash')),
     check('opt_out_tokens_email_check', sha256Hex('email_hash')),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S07: results, A/B variants and optional AI. Row security in
+// 0027_s07_ai_results_row_security.sql. AI never approves, schedules or
+// sends: a generated draft is stored as one more draft version and goes
+// through the same approval rules as a hand edit.
+// ---------------------------------------------------------------------------
+
+/**
+ * The variant each person was allocated per experiment (2.12), written once at
+ * launch. The primary key makes the allocation single; the runtime role can
+ * neither change nor delete it, and a trigger refuses an intent whose variant
+ * differs from it.
+ */
+export const campaignVariantAssignments = appSchema.table(
+  'campaign_variant_assignments',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    experimentId: uuid('experiment_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    variant: text('variant').$type<'a' | 'b'>().notNull(),
+    assignedAt: timestamp('assigned_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'campaign_variant_assignments_pkey',
+      columns: [table.campaignId, table.experimentId, table.leadId],
+    }),
+    foreignKey({
+      name: 'campaign_variant_assignments_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    check('campaign_variant_assignments_variant_check', sql`${table.variant} in ('a', 'b')`),
+  ],
+);
+
+/**
+ * Writing samples supplied by the team (1.44). Never collected from an inbox.
+ * Removing one deletes its text and keeps only the fact that it existed, so
+ * an earlier draft can say "a removed sample".
+ */
+export const writingSamples = appSchema.table(
+  'writing_samples',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    title: text('title').notNull(),
+    body: text('body').notNull(),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    removedBy: uuid('removed_by'),
+  },
+  (table) => [
+    unique('writing_samples_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({
+      name: 'writing_samples_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    index('writing_samples_workspace_idx').on(table.workspaceId, table.createdAt.desc()),
+    check(
+      'writing_samples_text_check',
+      sql`char_length(${table.title}) <= 80 and char_length(${table.body}) <= 6000
+      and (${table.removedAt} is null or (${table.body} = '' and ${table.title} = ''))
+      and (${table.removedAt} is null) = (${table.removedBy} is null)`,
+    ),
+  ],
+);
+
+export const AI_PROVIDER_VALUES = ['wiro'] as const;
+
+/**
+ * A workspace's own AI provider key (KEY), sealed with the external keys
+ * (AES-256-GCM, bound to workspace and provider). Never returned to a
+ * browser; only a short hint of its end is shown. One per workspace and
+ * provider; removing it deletes the sealed value.
+ */
+export const aiCredentials = appSchema.table(
+  'ai_credentials',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    provider: text('provider').$type<(typeof AI_PROVIDER_VALUES)[number]>().notNull(),
+    keyId: text('key_id').notNull(),
+    sealed: bytea('sealed').notNull(),
+    hint: text('hint').notNull(),
+    configuredBy: uuid('configured_by'),
+    configuredAt: timestamp('configured_at', { withTimezone: true }).notNull().defaultNow(),
+    lastStatus: text('last_status'),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
+  },
+  (table) => [
+    primaryKey({ name: 'ai_credentials_pkey', columns: [table.workspaceId, table.provider] }),
+    foreignKey({
+      name: 'ai_credentials_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check('ai_credentials_provider_check', inList('provider', AI_PROVIDER_VALUES)),
+    check(
+      'ai_credentials_size_check',
+      sql`octet_length(${table.sealed}) <= 4096 and char_length(${table.hint}) <= 8 and coalesce(char_length(${table.lastStatus}), 0) <= 40`,
+    ),
+  ],
+);
+
+/** Workspace choices about AI. Absent means the defaults: no AI suggestions on replies. */
+export const workspaceAiSettings = appSchema.table(
+  'ai_settings',
+  {
+    workspaceId: uuid('workspace_id').primaryKey(),
+    replySuggestions: boolean('reply_suggestions').notNull().default(false),
+    updatedBy: uuid('updated_by'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({ name: 'ai_settings_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+  ],
+);
+
+export const AI_TASK_KIND_VALUES = ['draft', 'reply_label'] as const;
+export const AI_TASK_STATUS_VALUES = ['queued', 'running', 'submitted', 'succeeded', 'failed', 'unknown'] as const;
+export const AI_PAYER_VALUES = ['simulated', 'personal_key'] as const;
+
+/**
+ * One AI request (KEY): a draft for one person and step, or a label
+ * suggestion for one reply. The payer and provider are fixed when it is
+ * made; a failure never moves it to another. `running` is committed before
+ * the provider call, so a crash leaves evidence and the task becomes
+ * `unknown`, never resubmitted. The prompt is not stored; `input_summary`
+ * lists the fields, facts and samples that were used.
+ */
+export const aiTasks = appSchema.table(
+  'ai_tasks',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    kind: text('kind').$type<(typeof AI_TASK_KIND_VALUES)[number]>().notNull(),
+    payer: text('payer').$type<(typeof AI_PAYER_VALUES)[number]>().notNull(),
+    provider: text('provider').notNull(),
+    model: text('model'),
+    status: text('status').$type<(typeof AI_TASK_STATUS_VALUES)[number]>().notNull().default('queued'),
+    operationKey: text('operation_key').notNull(),
+    campaignId: uuid('campaign_id'),
+    leadId: uuid('lead_id'),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>(),
+    /** The draft fingerprint the person saw when asking; a changed draft is not overwritten silently. */
+    baseFingerprint: text('base_fingerprint'),
+    messageId: uuid('message_id'),
+    inputSummary: jsonb('input_summary').$type<Record<string, unknown>>(),
+    providerTaskId: text('provider_task_id'),
+    resultSubject: text('result_subject'),
+    resultBody: text('result_body'),
+    resultLabel: text('result_label'),
+    costUsd: text('cost_usd'),
+    errorCode: text('error_code'),
+    attempts: integer('attempts').notNull().default(0),
+    requestedBy: uuid('requested_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('ai_tasks_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({ name: 'ai_tasks_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    uniqueIndex('ai_tasks_operation_unique').on(table.workspaceId, table.operationKey),
+    uniqueIndex('ai_tasks_open_draft_unique')
+      .on(table.campaignId, table.leadId, table.step)
+      .where(sql`kind = 'draft' and status in ('queued', 'running', 'submitted')`),
+    uniqueIndex('ai_tasks_open_label_unique')
+      .on(table.workspaceId, table.messageId)
+      .where(sql`kind = 'reply_label' and status in ('queued', 'running', 'submitted')`),
+    index('ai_tasks_draft_idx').on(table.campaignId, table.leadId, table.step, table.createdAt.desc()),
+    index('ai_tasks_recent_idx').on(table.workspaceId, table.createdAt.desc()),
+    check('ai_tasks_kind_check', inList('kind', AI_TASK_KIND_VALUES)),
+    check('ai_tasks_status_check', inList('status', AI_TASK_STATUS_VALUES)),
+    check('ai_tasks_payer_check', inList('payer', AI_PAYER_VALUES)),
+    check('ai_tasks_step_check', sql`${table.step} is null or ${inList('step', SEQUENCE_STEP_VALUES)}`),
+    check(
+      'ai_tasks_shape_check',
+      sql`(${table.kind} = 'draft') = (${table.campaignId} is not null and ${table.leadId} is not null and ${table.step} is not null)
+      and (${table.kind} = 'reply_label') = (${table.messageId} is not null)`,
+    ),
+    check(
+      'ai_tasks_text_check',
+      sql`char_length(${table.operationKey}) between 8 and 128 and char_length(${table.provider}) <= 40
+      and coalesce(char_length(${table.model}), 0) <= 120 and coalesce(char_length(${table.providerTaskId}), 0) <= 120
+      and coalesce(char_length(${table.resultSubject}), 0) <= 200 and coalesce(char_length(${table.resultBody}), 0) <= 12000
+      and coalesce(char_length(${table.errorCode}), 0) <= 40 and coalesce(char_length(${table.costUsd}), 0) <= 30
+      and (${table.resultLabel} is null or ${table.resultLabel} in ('interested', 'negative', 'referral', 'uncertain'))
+      and (${table.inputSummary} is null or octet_length(${table.inputSummary}::text) <= 32768)`,
+    ),
+  ],
+);
+
+export const RESEARCH_STATUS_VALUES = ['queued', 'done', 'failed', 'unavailable'] as const;
+
+/**
+ * One read of a public company page that a person named (2.10). Only the
+ * supplied company; no people or contact details are collected. Facts are
+ * verbatim sentences kept with the page's address and retrieval time.
+ */
+export const companyResearch = appSchema.table(
+  'company_research',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    companyKey: text('company_key').notNull(),
+    companyName: text('company_name').notNull(),
+    url: text('url').notNull(),
+    status: text('status').$type<(typeof RESEARCH_STATUS_VALUES)[number]>().notNull().default('queued'),
+    errorCode: text('error_code'),
+    pageTitle: text('page_title'),
+    simulated: boolean('simulated').notNull().default(false),
+    retrievedAt: timestamp('retrieved_at', { withTimezone: true }),
+    requestedBy: uuid('requested_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('company_research_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({
+      name: 'company_research_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    index('company_research_company_idx').on(table.workspaceId, table.companyKey, table.createdAt.desc()),
+    check('company_research_status_check', inList('status', RESEARCH_STATUS_VALUES)),
+    check(
+      'company_research_text_check',
+      sql`char_length(${table.companyKey}) between 1 and 300 and char_length(${table.companyName}) between 1 and 200
+      and char_length(${table.url}) between 9 and 500 and ${table.url} like 'https://%'
+      and coalesce(char_length(${table.errorCode}), 0) <= 40 and coalesce(char_length(${table.pageTitle}), 0) <= 200`,
+    ),
+  ],
+);
+
+export const FACT_STATUS_VALUES = ['pending', 'approved', 'rejected'] as const;
+
+/** A sentence found on a researched page. Only approved facts may be given to the AI writer. */
+export const researchFacts = appSchema.table(
+  'research_facts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    researchId: uuid('research_id').notNull(),
+    companyKey: text('company_key').notNull(),
+    text: text('text').notNull(),
+    sourceUrl: text('source_url').notNull(),
+    retrievedAt: timestamp('retrieved_at', { withTimezone: true }).notNull(),
+    status: text('status').$type<(typeof FACT_STATUS_VALUES)[number]>().notNull().default('pending'),
+    decidedBy: uuid('decided_by'),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: 'research_facts_research_fk',
+      columns: [table.workspaceId, table.researchId],
+      foreignColumns: [companyResearch.workspaceId, companyResearch.id],
+    }),
+    index('research_facts_company_idx').on(table.workspaceId, table.companyKey, table.status),
+    check('research_facts_status_check', inList('status', FACT_STATUS_VALUES)),
+    check(
+      'research_facts_text_check',
+      sql`char_length(${table.text}) between 1 and 400 and char_length(${table.sourceUrl}) between 9 and 500
+      and (${table.status} = 'pending') = (${table.decidedAt} is null)`,
+    ),
+  ],
+);
+
+export const REPLY_LABEL_VALUES = ['interested', 'negative', 'referral', 'uncertain'] as const;
+
+/**
+ * Labels on human replies (2.11). A person's label (`source = 'person'`) is
+ * what counts; an AI suggestion (`source = 'suggestion'`) is shown until a
+ * person confirms or corrects it. Append-only: the latest row of each source
+ * applies, and every correction stays in the history. A label never sends,
+ * schedules or restarts anything.
+ */
+export const replyLabels = appSchema.table(
+  'reply_labels',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    messageId: uuid('message_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    leadId: uuid('lead_id'),
+    label: text('label').$type<(typeof REPLY_LABEL_VALUES)[number]>().notNull(),
+    source: text('source').$type<'person' | 'suggestion'>().notNull(),
+    aiTaskId: uuid('ai_task_id'),
+    setBy: uuid('set_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'reply_labels_message_fk',
+      columns: [table.workspaceId, table.messageId],
+      foreignColumns: [mailMessages.workspaceId, mailMessages.id],
+    }).onDelete('cascade'),
+    index('reply_labels_message_idx').on(table.workspaceId, table.messageId, table.createdAt.desc()),
+    index('reply_labels_lead_idx').on(table.workspaceId, table.leadId),
+    check('reply_labels_label_check', inList('label', REPLY_LABEL_VALUES)),
+    check(
+      'reply_labels_source_check',
+      sql`(${table.source} = 'person' and ${table.setBy} is not null) or (${table.source} = 'suggestion' and ${table.aiTaskId} is not null)`,
+    ),
+  ],
+);
+
+export const OUTCOME_KIND_VALUES = [
+  'interested',
+  'referral',
+  'meeting',
+  'interview',
+  'offer',
+  'not_interested',
+  'other',
+] as const;
+
+/**
+ * Outcomes a person records about a contact: interest, a referral, a meeting,
+ * an interview or an offer (PRD: user-entered, never inferred). Withdrawn,
+ * never deleted.
+ */
+export const contactOutcomes = appSchema.table(
+  'contact_outcomes',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    campaignId: uuid('campaign_id'),
+    outcome: text('outcome').$type<(typeof OUTCOME_KIND_VALUES)[number]>().notNull(),
+    note: text('note'),
+    recordedBy: uuid('recorded_by').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    withdrawnBy: uuid('withdrawn_by'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'contact_outcomes_lead_fk',
+      columns: [table.workspaceId, table.leadId],
+      foreignColumns: [leads.workspaceId, leads.id],
+    }),
+    foreignKey({
+      name: 'contact_outcomes_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    index('contact_outcomes_lead_idx').on(table.workspaceId, table.leadId, table.recordedAt.desc()),
+    index('contact_outcomes_campaign_idx').on(table.workspaceId, table.campaignId),
+    check('contact_outcomes_outcome_check', inList('outcome', OUTCOME_KIND_VALUES)),
+    check(
+      'contact_outcomes_text_check',
+      sql`coalesce(char_length(${table.note}), 0) <= 300 and (${table.withdrawnAt} is null) = (${table.withdrawnBy} is null)`,
+    ),
   ],
 );

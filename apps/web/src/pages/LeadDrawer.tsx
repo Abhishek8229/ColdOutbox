@@ -33,6 +33,7 @@ import {
   priorityLabel,
   supplierTone,
 } from '../components/leads.tsx';
+import { Outcomes, Timeline } from '../components/timeline.tsx';
 
 export const leadKey = (workspaceId: string, leadId: string) => [...workspaceKey(workspaceId), 'lead', leadId] as const;
 
@@ -329,6 +330,14 @@ export function LeadDrawer({
               <LeadConversations workspaceId={workspaceId} leadId={d.id} />
             </Section>
           ) : null}
+
+          <Section title="Outcomes">
+            <Outcomes workspaceId={workspaceId} leadId={d.id} />
+          </Section>
+
+          <Section title="Activity timeline">
+            <Timeline workspaceId={workspaceId} leadId={d.id} />
+          </Section>
 
           {d.suppressions.length > 0 ? (
             <Section title="Do-not-contact record">

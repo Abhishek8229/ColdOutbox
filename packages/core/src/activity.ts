@@ -96,6 +96,20 @@ export const ACTIVITY_ACTIONS = [
   'placement.requested',
   'placement.observed',
   'lead.opted_out',
+  'sample.added',
+  'sample.removed',
+  'ai.key_saved',
+  'ai.key_removed',
+  'ai.settings_changed',
+  'draft.generation_requested',
+  'draft.generated',
+  'draft.generation_failed',
+  'research.requested',
+  'research.completed',
+  'research.fact_decided',
+  'reply.labelled',
+  'outcome.recorded',
+  'outcome.withdrawn',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -210,6 +224,20 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'placement.requested': 'Placement test confirmed',
   'placement.observed': 'Placement test result recorded',
   'lead.opted_out': 'Recipient opted out',
+  'sample.added': 'Writing sample added',
+  'sample.removed': 'Writing sample removed',
+  'ai.key_saved': 'AI provider key saved',
+  'ai.key_removed': 'AI provider key removed',
+  'ai.settings_changed': 'AI settings changed',
+  'draft.generation_requested': 'AI draft requested',
+  'draft.generated': 'AI draft written',
+  'draft.generation_failed': 'AI draft not written',
+  'research.requested': 'Company page read requested',
+  'research.completed': 'Company page read',
+  'research.fact_decided': 'Research fact reviewed',
+  'reply.labelled': 'Reply labelled',
+  'outcome.recorded': 'Outcome recorded',
+  'outcome.withdrawn': 'Outcome withdrawn',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -338,6 +366,28 @@ export const activityReason = {
   placementRequested: () => 'A manual inbox placement test was confirmed and handed to the worker to send.',
   placementObserved: (folder: string) => `Placement test result recorded by a person: ${folder}.`,
   optedOut: () => 'The recipient asked to stop through the opt-out link. The address is on the do-not-contact list.',
+  sampleAdded: () => 'A writing sample supplied by a member was added.',
+  sampleRemoved: () => 'A writing sample was removed. Its text was deleted.',
+  aiKeySaved: (provider: string) => `The workspace's own ${provider} key was saved, sealed on the server.`,
+  aiKeyRemoved: (provider: string) => `The workspace's own ${provider} key was removed.`,
+  aiSettingsChanged: (suggestions: boolean) =>
+    suggestions
+      ? 'AI label suggestions for replies were turned on by an owner. A person still confirms every label.'
+      : 'AI label suggestions for replies were turned off. Labels are set by hand.',
+  draftGenerationRequested: (step: string, payer: string) =>
+    `An AI draft of the ${step} was requested (${payer}). It needs a person's approval like any edit.`,
+  draftGenerated: (step: string) =>
+    `An AI draft of the ${step} was written from the selected facts. Earlier approvals of this draft no longer count.`,
+  draftGenerationFailed: (step: string) => `An AI draft of the ${step} was not written. Nothing was saved.`,
+  researchRequested: () => 'A public company page named by a member was queued to be read.',
+  researchCompleted: (facts: number) =>
+    `A company page was read: ${counted(facts, 'sentence')} found, each waiting for a person's review.`,
+  researchFactDecided: (approved: boolean) =>
+    approved ? 'A research fact was approved for drafts.' : 'A research fact was rejected and will not be used.',
+  replyLabelled: (label: string) =>
+    `A reply was labelled "${label}" by a person. Labels never send replies or restart sequences.`,
+  outcomeRecorded: (outcome: string) => `Outcome recorded by a person: ${outcome}.`,
+  outcomeWithdrawn: () => 'A recorded outcome was withdrawn.',
 };
 
 function count(n: number): string {

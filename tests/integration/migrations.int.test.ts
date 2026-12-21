@@ -64,12 +64,18 @@ describe('migrations on a fresh database', () => {
     );
     expect(tables.rows.map((r) => r.table_name)).toEqual([
       'activity_events',
+      'ai_credentials',
+      'ai_settings',
+      'ai_tasks',
       'campaign_acknowledgments',
       'campaign_decisions',
       'campaign_draft_edits',
       'campaign_enrollments',
       'campaign_revisions',
+      'campaign_variant_assignments',
       'campaigns',
+      'company_research',
+      'contact_outcomes',
       'contact_permissions',
       'conversation_handoffs',
       'conversation_leads',
@@ -106,6 +112,8 @@ describe('migrations on a fresh database', () => {
       'placement_tests',
       'protection_holds',
       'recipient_events',
+      'reply_labels',
+      'research_facts',
       'saved_views',
       'send_attempts',
       'send_intents',
@@ -120,6 +128,7 @@ describe('migrations on a fresh database', () => {
       'workspace_integrations',
       'workspace_sending',
       'workspaces',
+      'writing_samples',
     ]);
 
     const boss = createBoss({ connectionString: database.url, role: 'api', logger: silentLogger, max: 2 });

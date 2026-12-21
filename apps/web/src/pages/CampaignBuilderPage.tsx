@@ -62,6 +62,7 @@ import {
 } from '../components/campaigns.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { ExperimentEditor, WritingSection } from '../components/campaign-writing.tsx';
 import { Badge, formatDay, n, plural } from '../components/leads.tsx';
 import { campaignsKey } from './CampaignsPage.tsx';
 
@@ -69,7 +70,9 @@ const SECTION_HELP: Record<BuilderSection, string> = {
   details: 'Name the campaign, say what it is for and choose how drafts are supervised.',
   audience: 'Choose saved lists or individual leads. People join only when you update the audience here.',
   senders: 'Choose the connected mailboxes that may send. ColdOutbox never picks one for you.',
-  messages: 'Write or paste the initial email and choose zero, one or two follow-ups.',
+  messages: 'Write or paste the initial email and choose zero, one or two follow-ups. Optionally compare two versions.',
+  writing:
+    'Optional: allow AI-written drafts from chosen facts and samples, and research the companies in the audience.',
   schedule: 'Choose when messages may go out and the limits they must respect.',
   review: 'See who is eligible, held or blocked and why, record permission evidence, and simulate the workload.',
 };
@@ -139,7 +142,7 @@ export function CampaignBuilderPage() {
   const canEdit = d.can.edit;
   const index = BUILDER_SECTIONS.indexOf(section);
   const problemsBy = (s: BuilderSection) => d.problems.filter((p) => p.section === s);
-  const editable = ['details', 'senders', 'messages', 'schedule'].includes(section);
+  const editable = ['details', 'senders', 'messages', 'writing', 'schedule'].includes(section);
   const saveAndGo = (target: BuilderSection | null) => {
     if (!dirty) {
       if (target) goto(target);
@@ -200,9 +203,13 @@ export function CampaignBuilderPage() {
                       <span className="cell-sub">
                         {s === 'review'
                           ? 'Checks, permission, simulation'
-                          : open > 0
-                            ? `${plural(open, 'item')} to finish`
-                            : 'Complete'}
+                          : s === 'writing'
+                            ? settings.ai || settings.research
+                              ? 'On'
+                              : 'Optional, off'
+                            : open > 0
+                              ? `${plural(open, 'item')} to finish`
+                              : 'Complete'}
                       </span>
                     </span>
                   </button>
@@ -251,6 +258,15 @@ export function CampaignBuilderPage() {
               canEdit={canEdit}
               dirty={dirty}
               onChanged={() => void refresh()}
+            />
+          ) : section === 'writing' ? (
+            <WritingSection
+              detail={d}
+              settings={settings}
+              change={change}
+              canEdit={canEdit}
+              dirty={dirty}
+              canManageSamples={workspace.permissions.includes('samples.manage')}
             />
           ) : section === 'schedule' ? (
             <ScheduleSection settings={settings} change={change} canEdit={canEdit} />
@@ -1092,6 +1108,15 @@ function MessagesSection({
           further messages is recommended.
         </p>
       </div>
+
+      <ExperimentEditor
+        detail={detail}
+        settings={settings}
+        change={change}
+        canEdit={canEdit}
+        dirty={dirty}
+        onChanged={onChanged}
+      />
 
       <section aria-label="Preview for one person" className="stack stack--tight">
         <h3 className="subhead">Preview the exact message for a person</h3>

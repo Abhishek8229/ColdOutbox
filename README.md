@@ -124,6 +124,10 @@ To try this without a real mailbox, follow [the simulator setup](docs/mailboxes.
 
 Sending is off unless the operator sets `OUTBOUND_SENDING` (`off` by default, `simulated` for the local mailbox double, `live` only after the provider checks). A campaign's **Sending** page launches the eligible, approved people after a confirmation, shows what is scheduled, held, sent or uncertain and why, and pauses, resumes or cancels. The worker checks every message again just before it goes out. **Emergency stop** in the top bar stops all new sending in the workspace. The inbox sends confirmed manual replies and hands an interested conversation off for forwarding by hand. **Notifications** lists new replies, disconnected mailboxes, uncertain sends and safety pauses. **Deliverability → Manual placement tests** sends one message to an authorized test address and records what a person saw. See [docs/sending.md](docs/sending.md), including how to try everything with the mailbox simulator.
 
+### Results, A/B tests and optional AI
+
+**Results** counts what happened from recorded events: people contacted, initial emails and follow-ups accepted by the provider (never called delivered), refused and uncertain sends, human replies (automatic replies kept apart), positive responses and recorded outcomes, with filters for campaign, mailbox and dates, activity per mailbox and the people behind each number. A campaign can compare two versions of its messages (A/B test); each person gets one variant only. A lead's panel shows its timeline and lets a person record outcomes, and the inbox lets a person label human replies. AI writing and company research are optional and off unless the operator sets `AI_DRAFTS` and `COMPANY_RESEARCH` (`simulated` for local demonstrations); **Writing and AI** holds writing samples and the workspace's own provider key. Manual writing and text pasted from another tool always work. See [docs/ai-and-results.md](docs/ai-and-results.md).
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.
@@ -191,6 +195,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 - Mailbox connections, sync, sending, manual replies and placement tests (S06) have been checked with the simulator only. Live consent, sync, sending, renewal and revocation remain unverified, and `OUTBOUND_SENDING` stays `off` by default.
 - Delivery reports, automatic replies, DNS results and HetrixTools results (S04) have been checked with synthetic data and simulated providers only.
 - Campaign checks, approvals, the forecast (S05) and dispatch (S06) have been checked with synthetic leads and simulated mailboxes only.
+- AI drafts, reply label suggestions and company research (S07) have been checked with the local simulated writer and simulated pages only. No live Wiro request or live page read has been made; `AI_DRAFTS` and `COMPANY_RESEARCH` stay `off` by default.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.

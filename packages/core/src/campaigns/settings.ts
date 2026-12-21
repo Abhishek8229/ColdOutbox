@@ -95,7 +95,62 @@ export interface CampaignSettings {
    * stops growing (freezes) at the first warning.
    */
   gradual?: GradualSending;
+  /**
+   * S07, optional A/B test (2.12). Absent means no test. Each person is
+   * assigned once to variant A (the messages above) or B (these texts) for
+   * the whole sequence, by a stable hash of the experiment ID and the person,
+   * so nobody receives both. A step of B left empty uses A's text.
+   */
+  experiment?: Experiment;
+  /**
+   * S07, optional AI writing help (1.43, 1.44). Absent means off. Only the
+   * chosen lead fields, the person's own brief, the selected writing samples
+   * and approved research facts may be used. AI never approves or sends.
+   */
+  ai?: AiWriting;
+  /** S07, optional company research (2.10). Absent means off. Chosen during setup. */
+  research?: { enabled: true };
 }
+
+export interface VariantText {
+  subject: string;
+  body: string;
+}
+
+export interface Experiment {
+  id: string;
+  name: string;
+  variantB: { initial: VariantText; followUp1: VariantText; followUp2: VariantText };
+  /** Replies are compared within this many days after each person's initial email. */
+  observationDays: number;
+}
+
+export const EXPERIMENT_LIMITS = { observationMin: 3, observationMax: 60, observationDefault: 14 } as const;
+
+/** Lead fields the AI writer may be given. Nothing else about a person ever leaves the app. */
+export const AI_FACT_FIELDS = [
+  'first_name',
+  'last_name',
+  'title',
+  'company',
+  'company_domain',
+  'website',
+  'city',
+  'country',
+  'industry',
+] as const;
+export type AiFactField = (typeof AI_FACT_FIELDS)[number];
+export const AI_DEFAULT_FIELDS: AiFactField[] = ['first_name', 'company', 'title'];
+
+export interface AiWriting {
+  allowedFields: AiFactField[];
+  sampleIds: string[];
+  /** The person's own facts about themselves and the offer. Never invented. */
+  brief: string;
+}
+
+export const MAX_BRIEF = 1_500;
+export const MAX_SAMPLES_PER_CAMPAIGN = 3;
 
 export interface GradualSending {
   startDaily: number;
@@ -275,6 +330,44 @@ export function normalizeSettings(input: unknown): CampaignSettings {
           stepDaily: clampInt(g.stepDaily, 1, GRADUAL_LIMITS.stepMax, 2),
         }
       : null;
+  // S07 options are kept only when switched on, for the same reason.
+  const ex = (s.experiment ?? null) as Record<string, unknown> | null;
+  const variant = (v: unknown): VariantText => {
+    const o = (v ?? {}) as Record<string, unknown>;
+    return { subject: line(o.subject, MAX_SUBJECT), body: text(o.body, MAX_BODY) };
+  };
+  const exB = (ex?.variantB ?? {}) as Record<string, unknown>;
+  const experiment: Experiment | null =
+    ex && typeof ex === 'object' && ex.enabled !== false && typeof ex.id === 'string' && UUID_RE.test(ex.id)
+      ? {
+          id: ex.id.toLowerCase(),
+          name: line(ex.name, 80),
+          variantB: {
+            initial: variant(exB.initial),
+            followUp1: variant(exB.followUp1),
+            followUp2: variant(exB.followUp2),
+          },
+          observationDays: clampInt(
+            ex.observationDays,
+            EXPERIMENT_LIMITS.observationMin,
+            EXPERIMENT_LIMITS.observationMax,
+            EXPERIMENT_LIMITS.observationDefault,
+          ),
+        }
+      : null;
+  const a = (s.ai ?? null) as Record<string, unknown> | null;
+  const ai: AiWriting | null =
+    a && typeof a === 'object' && a.enabled !== false
+      ? {
+          allowedFields: Array.isArray(a.allowedFields)
+            ? AI_FACT_FIELDS.filter((f) => (a.allowedFields as unknown[]).includes(f))
+            : [...AI_DEFAULT_FIELDS],
+          sampleIds: uniqueIds(a.sampleIds, MAX_SAMPLES_PER_CAMPAIGN),
+          brief: text(a.brief, MAX_BRIEF),
+        }
+      : null;
+  const r = (s.research ?? null) as Record<string, unknown> | null;
+  const research = r && typeof r === 'object' && r.enabled === true;
   return {
     purpose: line(s.purpose, 300),
     audience: { listIds: uniqueIds((s.audience as Record<string, unknown> | undefined)?.listIds, 50) },
@@ -302,7 +395,39 @@ export function normalizeSettings(input: unknown): CampaignSettings {
       companyDaily: limit('companyDaily'),
     },
     ...(gradual ? { gradual } : {}),
+    ...(experiment ? { experiment } : {}),
+    ...(ai ? { ai } : {}),
+    ...(research ? { research: { enabled: true as const } } : {}),
   };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type Variant = 'a' | 'b';
+
+const variantKey = (step: SequenceStep): 'initial' | 'followUp1' | 'followUp2' =>
+  step === 'initial' ? 'initial' : step === 'follow_up_1' ? 'followUp1' : 'followUp2';
+
+/**
+ * The template one person receives for one step. Variant B replaces A's text
+ * only for steps where B has its own message; the delay always stays A's,
+ * so both variants follow the same schedule and observation period.
+ */
+export function stepTemplateFor(settings: CampaignSettings, step: SequenceStep, variant: Variant): StepTemplate {
+  const a = stepTemplate(settings, step);
+  if (variant !== 'b' || !settings.experiment) return a;
+  const b = settings.experiment.variantB[variantKey(step)];
+  if (!b.body.trim()) return a;
+  return { subject: b.subject, body: b.body };
+}
+
+/** Whether variant B has its own text for this step (otherwise B people receive A's text for it). */
+export function variantDiffers(settings: CampaignSettings, step: SequenceStep): boolean {
+  return Boolean(settings.experiment && settings.experiment.variantB[variantKey(step)].body.trim());
+}
+
+export function hasBuilderSection(section: string): section is BuilderSection {
+  return (BUILDER_SECTIONS as readonly string[]).includes(section);
 }
 
 /** The template of one step. */
@@ -325,7 +450,15 @@ export function stepDelay(settings: CampaignSettings, step: SequenceStep): numbe
 /** The steps this campaign plans, in order. Follow-up 2 only with Follow-up 1 before it. */
 export const plannedSteps = (settings: CampaignSettings): SequenceStep[] => stepsFor(settings.sequence.followUps);
 
-export const BUILDER_SECTIONS = ['details', 'audience', 'senders', 'messages', 'schedule', 'review'] as const;
+export const BUILDER_SECTIONS = [
+  'details',
+  'audience',
+  'senders',
+  'messages',
+  'writing',
+  'schedule',
+  'review',
+] as const;
 export type BuilderSection = (typeof BUILDER_SECTIONS)[number];
 
 export const BUILDER_SECTION_LABELS: Record<BuilderSection, string> = {
@@ -333,6 +466,7 @@ export const BUILDER_SECTION_LABELS: Record<BuilderSection, string> = {
   audience: 'Audience',
   senders: 'Senders',
   messages: 'Messages and follow-ups',
+  writing: 'Writing help and research',
   schedule: 'Schedule and limits',
   review: 'Checks and approval',
 };
@@ -372,6 +506,17 @@ export function settingsProblems(
       out.push({ section: 'messages', field: `${step}.body`, message: `Write the text of the ${label}.` });
   }
   const sch = s.schedule;
+  if (s.experiment) {
+    if (!plannedSteps(s).some((step) => variantDiffers(s, step)))
+      out.push({
+        section: 'messages',
+        field: 'experiment',
+        message: 'Write variant B for at least one step, or turn the A/B test off.',
+      });
+    const b = s.experiment.variantB.initial;
+    if (b.body.trim() && !b.subject.trim())
+      out.push({ section: 'messages', field: 'experiment.subject', message: 'Write a subject for variant B.' });
+  }
   if (!sch.startDate)
     out.push({ section: 'schedule', field: 'startDate', message: 'Choose the first day messages may go out.' });
   if (sch.startDate && today && sch.startDate < today)
@@ -396,27 +541,37 @@ export function changedSections(a: CampaignSettings, b: CampaignSettings): Build
   if (a.purpose !== b.purpose) out.push('details');
   if (!same(a.audience, b.audience)) out.push('audience');
   if (!same(a.senders, b.senders)) out.push('senders');
-  if (!same(a.sequence, b.sequence)) out.push('messages');
+  if (!same(a.sequence, b.sequence) || !same(a.experiment ?? null, b.experiment ?? null)) out.push('messages');
+  if (!same(a.ai ?? null, b.ai ?? null) || !same(a.research ?? null, b.research ?? null)) out.push('writing');
   if (!same(a.schedule, b.schedule) || !same(a.limits, b.limits) || !same(a.gradual ?? null, b.gradual ?? null))
     out.push('schedule');
   return out;
 }
 
-/** Steps whose own content (subject, body, the shared signature or delay) changed. */
+/** Steps whose own content (subject, body, the shared signature or delay) changed, for either variant. */
 export function changedSteps(a: CampaignSettings, b: CampaignSettings): SequenceStep[] {
   const out: SequenceStep[] = [];
   const sig = a.sequence.signature !== b.sequence.signature;
   const initialSubject = a.sequence.initial.subject !== b.sequence.initial.subject;
+  // Starting, ending or replacing the test changes who receives which text: every step returns for review.
+  const experimentSwitched = (a.experiment?.id ?? null) !== (b.experiment?.id ?? null);
   for (const step of ['initial', 'follow_up_1', 'follow_up_2'] as const) {
     const x = stepTemplate(a, step);
     const y = stepTemplate(b, step);
+    const xb = stepTemplateFor(a, step, 'b');
+    const yb = stepTemplateFor(b, step, 'b');
+    const bInitialSubject = stepTemplateFor(a, 'initial', 'b').subject !== stepTemplateFor(b, 'initial', 'b').subject;
     const changed =
       sig ||
+      experimentSwitched ||
       x.subject !== y.subject ||
       x.body !== y.body ||
+      xb.subject !== yb.subject ||
+      xb.body !== yb.body ||
       stepDelay(a, step) !== stepDelay(b, step) ||
       // A follow-up without its own subject replies under the initial subject.
-      (step !== 'initial' && initialSubject && !y.subject.trim());
+      (step !== 'initial' && initialSubject && !y.subject.trim()) ||
+      (step !== 'initial' && bInitialSubject && !yb.subject.trim());
     if (changed) out.push(step);
   }
   return out;

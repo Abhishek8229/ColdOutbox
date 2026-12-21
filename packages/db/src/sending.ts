@@ -332,6 +332,9 @@ export interface NewIntent {
   reason?: string | null;
   dueAt?: Date | null;
   simulated: boolean;
+  /** S07: the person's A/B experiment and variant; both or neither. */
+  experimentId?: string | null;
+  variant?: 'a' | 'b' | null;
 }
 
 /**
@@ -349,13 +352,15 @@ export async function insertIntents(tx: Transaction, workspaceId: string, items:
         ${n.recipientEmail}, ${n.emailHash}, ${n.companyKey ?? null}, ${n.subject}, ${n.body}, ${n.fingerprint ?? null},
         ${n.conversationId ?? null}, ${n.providerThreadId ?? null}, ${n.inReplyTo ?? null},
         ${textArray(n.referenceIds ?? [])}, ${n.replyToProviderMessageId ?? null}, ${n.status}, ${n.reason ?? null},
-        ${n.dueAt ? n.dueAt.toISOString() : null}::timestamptz, ${n.simulated})`,
+        ${n.dueAt ? n.dueAt.toISOString() : null}::timestamptz, ${n.simulated}, ${n.experimentId ?? null}::uuid,
+        ${n.variant ?? null})`,
     );
     const res = await tx.execute<{ id: string }>(sql`
       insert into coldoutbox.send_intents
         (workspace_id, kind, campaign_id, lead_id, step, operation_key, requested_by, mailbox_id, sender_email,
          sender_domain, recipient_email, email_hash, company_key, subject, body, fingerprint, conversation_id,
-         provider_thread_id, in_reply_to, reference_ids, reply_to_provider_message_id, status, reason, due_at, simulated)
+         provider_thread_id, in_reply_to, reference_ids, reply_to_provider_message_id, status, reason, due_at, simulated,
+         experiment_id, variant)
       values ${sql.join(values, sql`, `)}
       on conflict do nothing
       returning id`);

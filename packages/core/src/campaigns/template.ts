@@ -1,5 +1,5 @@
 import type { SequenceStep } from '../leads/followups.ts';
-import { type CampaignSettings, stepTemplate } from './settings.ts';
+import { type CampaignSettings, type Variant, stepTemplateFor } from './settings.ts';
 
 /**
  * Manual email templates (1.15, 1.50): plain text with personalization from
@@ -221,8 +221,10 @@ export function renderDraft(
   recipient: RecipientFacts,
   sender: SenderFacts | null,
   override: { subject: string; body: string } | null = null,
+  variant: Variant = 'a',
 ): RenderedDraft {
-  const t = stepTemplate(settings, step);
+  const t = stepTemplateFor(settings, step, variant);
+  const initialSubject = stepTemplateFor(settings, 'initial', variant).subject;
   const missing = new Set<string>();
   let subject: string;
   let body: string;
@@ -235,7 +237,7 @@ export function renderDraft(
     body = bod.text;
   } else {
     const ownSubject = t.subject.trim() ? t.subject : null;
-    const sub = fill(ownSubject ?? settings.sequence.initial.subject, recipient, sender);
+    const sub = fill(ownSubject ?? initialSubject, recipient, sender);
     sub.missing.forEach((m) => missing.add(m));
     subject = step !== 'initial' && !ownSubject ? (sub.text.trim() ? `Re: ${sub.text.trim()}` : '') : sub.text;
     const bod = fill(t.body, recipient, sender);

@@ -7,6 +7,11 @@
  * too); work is never moved to another mailbox to get around a restriction.
  */
 
+/** A stable 32-bit hash of a string (FNV-1a with a final mix). Same input, same number, on every machine. */
+export function stableHash(value: string): number {
+  return fnv1a(value);
+}
+
 function fnv1a(value: string): number {
   let h = 0x811c9dc5;
   for (let i = 0; i < value.length; i += 1) {

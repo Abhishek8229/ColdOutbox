@@ -91,6 +91,18 @@ export const PERMISSIONS = {
   'placement.test': ['owner', 'operator'],
   /** See in-app notifications (replies, disconnected mailboxes, uncertain sends, safety pauses). */
   'notifications.view': ['owner', 'operator'],
+  /** S07: campaign results and outcome counts. Contact lists inside results also need leads.view. */
+  'results.view': ['owner', 'operator', 'reviewer', 'viewer'],
+  /** Ask the AI writer for a draft (spends from the chosen payer). Reviewers never spend. */
+  'ai.generate': ['owner', 'operator'],
+  /** Save or remove the workspace's own provider key and choose whether replies may get AI suggestions. */
+  'ai.manage': ['owner'],
+  /** Add, read and remove writing samples supplied by the team. */
+  'samples.manage': ['owner', 'operator'],
+  /** Read a company's public page the user named and approve or reject the sentences found. */
+  'research.run': ['owner', 'operator'],
+  /** Set or correct reply labels and record outcomes such as a referral, interview or offer. */
+  'outcomes.record': ['owner', 'operator'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -123,5 +135,5 @@ export const ROLE_DESCRIPTIONS: Record<Role, string> = {
     'Runs the workspace day to day: leads, imports and exports, campaigns, approvals and launches, the emergency stop, the inbox and replies of mailboxes they were given access to, and the activity history.',
   reviewer:
     'Reviews and approves campaign drafts and can see leads and sending status. Cannot edit campaigns, import, export, launch, spend or manage the team.',
-  viewer: 'Can see the workspace and its results only.',
+  viewer: 'Can see the workspace and its campaign results only.',
 };

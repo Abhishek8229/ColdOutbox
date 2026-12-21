@@ -68,7 +68,7 @@ export function AppShell() {
     client.removeQueries({ queryKey: ['workspace', workspaceId] });
     const section = location.pathname.split('/')[3] ?? '';
     void navigate(
-      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability', 'campaigns', 'approvals', 'notifications'].includes(section) ? `/${section}` : ''}`,
+      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability', 'campaigns', 'approvals', 'notifications', 'results', 'writing'].includes(section) ? `/${section}` : ''}`,
     );
   };
 
@@ -156,6 +156,16 @@ export function AppShell() {
                   Approvals
                 </NavLink>
               </>
+            ) : null}
+            {permissions.has('results.view') ? (
+              <NavLink to={`/w/${workspaceId}/results`} className="tab">
+                Results
+              </NavLink>
+            ) : null}
+            {permissions.has('samples.manage') ? (
+              <NavLink to={`/w/${workspaceId}/writing`} className="tab">
+                Writing and AI
+              </NavLink>
             ) : null}
             {permissions.has('inbox.read') ? (
               <NavLink to={`/w/${workspaceId}/inbox`} className="tab">
