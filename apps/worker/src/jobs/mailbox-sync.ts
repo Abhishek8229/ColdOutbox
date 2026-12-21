@@ -8,6 +8,7 @@ import {
   findMailbox,
   finishSyncRun,
   loadCredential,
+  notify,
   pendingBodies,
   recordActivity,
   saveBody,
@@ -47,6 +48,8 @@ export interface MailboxSyncDeps {
   logger: Logger;
   /** Tests shorten the budget to exercise continuation. */
   runBudgetMs?: number;
+  /** S06: confirm sent messages, cancel steps after replies, notify, apply the safety rule. */
+  afterSync?: (workspaceId: string, mailboxId: string) => Promise<void>;
 }
 
 export type SyncRunOutcome = 'synced' | 'more' | 'busy' | 'stopped' | 'authorization_lost' | 'retry_later';
@@ -136,6 +139,16 @@ export async function runMailboxSync(
         details: { provider: mailbox.provider },
         correlationId: `sync-${leaseId.slice(0, 8)}`,
       });
+      // S06: an in-app notification (1.56), without the address.
+      await notify(tx, workspaceId, {
+        kind: 'mailbox_disconnected',
+        severity: 'urgent',
+        title: 'A mailbox needs reconnecting',
+        body: 'The provider refused ColdOutbox’s authorization. Sync and sending from this mailbox stopped until an owner reconnects it.',
+        link: `/w/${workspaceId}/mailboxes`,
+        mailboxId: null,
+        dedupeKey: `disconnected:${mailboxId}:${new Date().toISOString().slice(0, 10)}`,
+      });
       return true;
     });
     if (!recorded) return 'stopped';
@@ -206,6 +219,13 @@ export async function runMailboxSync(
       await finishSyncRun(tx, workspaceId, mailboxId, leaseId, { ok: true }, more ? 0 : settings.syncMinutes * 60);
       if (more) await enqueueMailboxSync(tx, deps.boss, workspaceId, mailboxId, { startAfterSeconds: 1 });
     });
+    if (deps.afterSync) {
+      try {
+        await deps.afterSync(workspaceId, mailboxId);
+      } catch (err) {
+        log.error({ err }, 'processing after mailbox sync failed; it runs again after the next sync');
+      }
+    }
     return more ? 'more' : 'synced';
   } catch (error) {
     if (error instanceof SyncStopped) {

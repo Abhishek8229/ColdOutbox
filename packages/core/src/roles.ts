@@ -75,6 +75,22 @@ export const PERMISSIONS = {
   'campaigns.approve': ['owner', 'operator', 'reviewer'],
   /** Record or withdraw a person's permission evidence (basis and reference). */
   'permissions.record': ['owner', 'operator'],
+  /** S06: see sending state, upcoming messages, holds and outcomes. Never message content of the inbox. */
+  'sending.view': ['owner', 'operator', 'reviewer'],
+  /** Launch, pause, resume and cancel a campaign's sending. Reviewers approve but never launch. */
+  'campaigns.launch': ['owner', 'operator'],
+  /** Use the emergency stop. Any operator can stop work immediately. */
+  'sending.stop': ['owner', 'operator'],
+  /** Resume after a stop or safety pause, once the cause is resolved. */
+  'sending.resume': ['owner', 'operator'],
+  /** Set the workspace's daily sending limit (never above the platform ceiling). */
+  'sending.limits': ['owner'],
+  /** Send a manually written reply from a mailbox the person may read. */
+  'inbox.reply': ['owner', 'operator'],
+  /** Send a manual inbox placement test to an authorized test address and record what was observed. */
+  'placement.test': ['owner', 'operator'],
+  /** See in-app notifications (replies, disconnected mailboxes, uncertain sends, safety pauses). */
+  'notifications.view': ['owner', 'operator'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;
@@ -104,8 +120,8 @@ export const ROLE_LABELS: Record<Role, string> = {
 export const ROLE_DESCRIPTIONS: Record<Role, string> = {
   owner: 'Manages the team, ownership and mailbox connections, and can do everything an operator can.',
   operator:
-    'Runs the workspace day to day: leads, imports and exports, campaigns and approvals, the inbox of mailboxes they were given access to, and the activity history.',
+    'Runs the workspace day to day: leads, imports and exports, campaigns, approvals and launches, the emergency stop, the inbox and replies of mailboxes they were given access to, and the activity history.',
   reviewer:
-    'Reviews and approves campaign drafts and can see leads. Cannot edit campaigns, import, export, launch, spend or manage the team.',
+    'Reviews and approves campaign drafts and can see leads and sending status. Cannot edit campaigns, import, export, launch, spend or manage the team.',
   viewer: 'Can see the workspace and its results only.',
 };

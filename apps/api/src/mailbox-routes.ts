@@ -162,6 +162,7 @@ function summary(
     statusReason: row.statusReason,
     statusText: row.statusReason ? STATUS_REASON_TEXT[row.statusReason] : null,
     simulated: row.simulated,
+    canSend: row.grantedScopes.some((s) => /gmail\.send$|mail\.send$/i.test(s)),
     connectedBy: row.connectedByName,
     connectedByYou,
     connectedAt: row.connectedAt.toISOString(),
@@ -331,6 +332,8 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
           codeChallenge: base64url(createHash('sha256').update(verifier).digest()),
           redirectUri,
           ...(loginHint ? { loginHint } : {}),
+          // S06: send permission only when the owner chose Allow sending for this mailbox.
+          ...(input.sending ? { sending: true } : {}),
         });
       } catch (error) {
         request.log.warn({ kind: isMailProviderError(error) ? error.kind : 'unknown' }, 'consent URL not built');

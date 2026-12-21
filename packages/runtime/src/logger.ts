@@ -29,8 +29,11 @@ function serializeError(err: unknown): Record<string, unknown> {
 const SECRET_QUERY =
   /([?&](?:code|state|session_state|id_token|access_token|token|client_info|code_verifier)=)[^&#]*/gi;
 
+/** S06: one-click opt-out links carry their token in the path. */
+const SECRET_PATH = /(\/opt-out\/)[^/?#]+/gi;
+
 export function scrubUrl(url: string): string {
-  return url.replace(SECRET_QUERY, `$1${REDACTED}`);
+  return url.replace(SECRET_QUERY, `$1${REDACTED}`).replace(SECRET_PATH, `$1${REDACTED}`);
 }
 
 /**

@@ -2,6 +2,7 @@ import type { MailboxSettings } from '@coldoutbox/runtime';
 import {
   GOOGLE_ENDPOINTS,
   createGoogleOAuth,
+  openGmailSender,
   openGmailSession,
   simulatedGoogleEndpoints,
   type GoogleEndpoints,
@@ -9,6 +10,7 @@ import {
 import {
   MICROSOFT_ENDPOINTS,
   createMicrosoftOAuth,
+  openGraphSender,
   openGraphSession,
   simulatedMicrosoftEndpoints,
   type MicrosoftEndpoints,
@@ -16,8 +18,9 @@ import {
 import { MailProviderError, type MailProviders } from './types.ts';
 
 export * from './types.ts';
-export { GMAIL_READONLY, classifyGoogleError, gmailBody, normalizeGmailMessage } from './google.ts';
-export { GRAPH_SCOPES, classifyMsalError, isConsumerTenant, normalizeGraphMessage } from './microsoft.ts';
+export { buildMime } from './mime.ts';
+export { GMAIL_READONLY, GMAIL_SEND, classifyGoogleError, gmailBody, normalizeGmailMessage } from './google.ts';
+export { GRAPH_SCOPES, GRAPH_SEND, classifyMsalError, isConsumerTenant, normalizeGraphMessage } from './microsoft.ts';
 
 /**
  * The mailbox providers this configuration enables, or null when mailbox
@@ -46,6 +49,14 @@ export function createMailProviders(settings: MailboxSettings): MailProviders | 
     openGraph(credential) {
       if (!microsoftClient) throw new MailProviderError('unexpected');
       return openGraphSession(microsoftClient, microsoft, credential);
+    },
+    openSender(provider, credential) {
+      if (provider === 'google') {
+        if (!googleClient) throw new MailProviderError('unexpected');
+        return openGmailSender(googleClient, google, credential);
+      }
+      if (!microsoftClient) throw new MailProviderError('unexpected');
+      return openGraphSender(microsoftClient, microsoft, credential);
     },
   };
 }

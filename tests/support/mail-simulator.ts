@@ -114,7 +114,25 @@ export interface ConsentChoice {
   account: string;
   /** Untick the mail permission on the consent screen. */
   withoutMail?: boolean;
+  /** S06: untick the send permission, when it was asked for. */
+  withoutSend?: boolean;
   deny?: boolean;
+}
+
+/** S06: a message a mailbox sent through the double (Gmail messages.send or Graph sendMail). */
+export interface SimSent {
+  provider: SimProvider;
+  mailbox: string;
+  id: string;
+  threadId: string;
+  to: string;
+  subject: string;
+  text: string;
+  messageId: string | null;
+  inReplyTo: string | null;
+  references: string[];
+  headers: Record<string, string>;
+  at: Date;
 }
 
 export interface SimRequest {
@@ -126,6 +144,30 @@ export interface SimRequest {
 }
 
 const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
+const GMAIL_SEND_SCOPE = 'https://www.googleapis.com/auth/gmail.send';
+
+/** Parse the plain-text MIME message ColdOutbox builds (single-line headers, base64 UTF-8 body). */
+export function parseSimpleMime(raw: string): { headers: Record<string, string>; text: string } {
+  const [head = '', ...rest] = raw.split(/\r?\n\r?\n/);
+  const headers: Record<string, string> = {};
+  for (const line of head.split(/\r?\n/)) {
+    const i = line.indexOf(':');
+    if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim();
+  }
+  const decodeWord = (v: string) =>
+    v.replace(/=\?UTF-8\?B\?([^?]+)\?=/gi, (_m, b64: string) => Buffer.from(b64, 'base64').toString('utf8'));
+  for (const k of ['subject', 'from']) if (headers[k]) headers[k] = decodeWord(headers[k] ?? '');
+  const body = rest.join('\n\n');
+  const text = /base64/i.test(headers['content-transfer-encoding'] ?? '')
+    ? Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8').replace(/\r\n/g, '\n')
+    : body;
+  return { headers, text };
+}
+
+const bareAddress = (v: string | undefined): string => {
+  const m = /<([^>]+)>/.exec(v ?? '');
+  return (m?.[1] ?? v ?? '').trim().toLowerCase();
+};
 const MS_LOGIN = 'https://login.microsoftonline.com';
 const ORG_TENANT = '72f988bf-0000-4000-8000-0000000000aa';
 
@@ -156,6 +198,12 @@ function send(res: ServerResponse, status: number, body: unknown, headers: Recor
 export class MailSimulator {
   readonly mailboxes = new Map<string, SimMailbox>();
   readonly requests: SimRequest[] = [];
+  /** S06: every message sent through the double, in order. */
+  readonly sent: SimSent[] = [];
+  /** S06: the next n send calls store the message, then drop the connection (a lost response). */
+  loseSendResponses = 0;
+  /** S06: placement of copies delivered to other simulated mailboxes: inbox or junk. */
+  placementFolder: 'inbox' | 'junkemail' = 'inbox';
   readonly googleClient = SIMULATED_GOOGLE_CLIENT;
   readonly microsoftClient = SIMULATED_MICROSOFT_CLIENT;
   /** The next consent screen answers itself with this choice (automated tests). */
@@ -506,6 +554,26 @@ export class MailSimulator {
         this.expireAccessTokens();
         send(res, 200, { ok: true });
         return;
+      case '/__control/lead-reply': {
+        const m = this.leadReplies(
+          email,
+          typeof body.lead === 'string' ? body.lead : '',
+          typeof body.text === 'string' ? body.text : 'Thanks, happy to talk.',
+        );
+        send(res, m ? 200 : 404, m ? { id: m.id } : { error: 'nothing sent to that lead from this mailbox' });
+        return;
+      }
+      case '/__control/bounce':
+        send(res, 200, { id: this.bounce(email, typeof body.recipient === 'string' ? body.recipient : '').id });
+        return;
+      case '/__control/lose-sends':
+        this.loseSendResponses = typeof body.count === 'number' ? body.count : 1;
+        send(res, 200, { ok: true });
+        return;
+      case '/__control/placement':
+        this.placementFolder = body.folder === 'junkemail' ? 'junkemail' : 'inbox';
+        send(res, 200, { ok: true });
+        return;
       default:
         send(res, 404, { error: 'unknown control' });
     }
@@ -520,14 +588,20 @@ export class MailSimulator {
     const path = url.pathname;
     if (path.startsWith('/gmail/v1/users/me/')) {
       await this.held('google', path);
-      this.gmail(req, res, url, path.slice('/gmail/v1/users/me/'.length));
+      const body = req.method === 'POST' ? await readBody(req) : '';
+      this.gmail(req, res, url, path.slice('/gmail/v1/users/me/'.length), body);
+      return;
+    }
+    if (path === '/mailbox' && req.method === 'GET') {
+      this.mailboxPage(res, url.searchParams.get('email') ?? '');
       return;
     }
     if (path.startsWith('/google/')) return this.google(req, res, url);
     if (path.startsWith('/microsoft/login/')) return this.microsoftLogin(req, res, url);
     if (path.startsWith('/microsoft/graph/v1.0/')) {
       await this.held('microsoft', path);
-      this.graph(req, res, url);
+      const body = req.method === 'POST' ? await readBody(req) : '';
+      this.graph(req, res, url, body);
       return;
     }
     if (path === '/consent' && req.method === 'POST') return this.consentSubmit(req, res);
@@ -576,11 +650,15 @@ export class MailSimulator {
     const label = provider === 'google' ? 'Google Workspace' : 'Microsoft 365';
     const scope =
       provider === 'google' ? 'Read your email messages and settings (gmail.readonly)' : 'Read your mail (Mail.Read)';
+    const wantsSend = (params.get('scope') ?? '')
+      .split(/\s+/)
+      .some((s) => s === GMAIL_SEND_SCOPE || /Mail\.Send/i.test(s));
+    const sendScope = provider === 'google' ? 'Send email on your behalf (gmail.send)' : 'Send mail as you (Mail.Send)';
     const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Simulated ${label} consent</title>
 <style>body{font:16px system-ui,sans-serif;max-width:36rem;margin:2rem auto;padding:0 1rem}button{font:inherit;padding:.5rem 1rem;margin:.25rem 0;display:block}fieldset{margin:1rem 0}</style></head>
 <body><main><h1>Simulated ${label} consent</h1><p>This is ColdOutbox's local provider double. No real account is used.</p>
 <form method="post" action="/consent">${hidden}<input type="hidden" name="provider" value="${provider}">
-<fieldset><legend>Permissions requested by ColdOutbox</legend><label><input type="checkbox" name="mail" value="1" checked> ${esc(scope)}</label></fieldset>
+<fieldset><legend>Permissions requested by ColdOutbox</legend><label><input type="checkbox" name="mail" value="1" checked> ${esc(scope)}</label>${wantsSend ? `<br><label><input type="checkbox" name="send" value="1" checked> ${esc(sendScope)}</label>` : ''}</fieldset>
 <fieldset><legend>Choose an account</legend>${accounts
       .map((a) => `<button type="submit" name="account" value="${esc(a.email)}">Continue as ${esc(a.email)}</button>`)
       .join('')}</fieldset>
@@ -595,6 +673,7 @@ export class MailSimulator {
       account: form.get('account') ?? '',
       deny: form.get('deny') === '1',
       withoutMail: form.get('mail') !== '1',
+      withoutSend: form.get('send') !== '1',
     });
   }
 
@@ -612,8 +691,11 @@ export class MailSimulator {
     const mailbox = this.mailbox(choice.account);
     const requested = (params.get('scope') ?? '').split(/\s+/).filter(Boolean);
     const mailScopes = provider === 'google' ? [GMAIL_SCOPE] : ['Mail.Read'];
+    const sendScopes = provider === 'google' ? [GMAIL_SEND_SCOPE] : ['Mail.Send'];
     const scopes = requested.filter(
-      (s) => !(choice.withoutMail && mailScopes.includes(s.replace(/^https:\/\/graph\.microsoft\.com\//, ''))),
+      (s) =>
+        !(choice.withoutMail && mailScopes.includes(s.replace(/^https:\/\/graph\.microsoft\.com\//, ''))) &&
+        !(choice.withoutSend && sendScopes.includes(s.replace(/^https:\/\/graph\.microsoft\.com\//, ''))),
     );
     const code = token('code');
     this.codes.set(code, {
@@ -650,6 +732,175 @@ export class MailSimulator {
     const accessToken = token('at');
     this.access.set(accessToken, { grant, expires: Date.now() + this.accessTokenSeconds * 1000 });
     return accessToken;
+  }
+
+  // ----- S06: sending ------------------------------------------------------
+
+  /**
+   * Store a message a mailbox sent: in its Sent folder, in the thread its
+   * reply headers (or Gmail thread ID) point to, and as a copy in the inbox of
+   * any other simulated mailbox it was addressed to, with the
+   * Authentication-Results a receiving server would add.
+   */
+  private recordSent(mb: SimMailbox, raw: string, threadId: string | null): SimMessage {
+    const { headers, text } = parseSimpleMime(raw);
+    const to = bareAddress(headers.to);
+    const inReplyTo = headers['in-reply-to'] ?? undefined;
+    const references = (headers.references ?? '').split(/\s+/).filter(Boolean);
+    const parent = inReplyTo
+      ? [...mb.messages.values()].find((m) => m.messageIdHeader === inReplyTo && !m.deleted)
+      : undefined;
+    const extra = Object.entries(headers)
+      .filter(([k]) => k.startsWith('list-unsubscribe'))
+      .map(([name, value]) => ({ name, value }));
+    const msg = this.deliver(mb.email, {
+      from: { address: mb.email, name: mb.displayName },
+      to: [{ address: to }],
+      subject: headers.subject ?? '',
+      text,
+      ...((threadId ?? parent?.threadId) ? { threadId: threadId ?? parent?.threadId ?? '' } : {}),
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(references.length ? { references } : {}),
+      ...(headers['message-id'] ? { messageIdHeader: headers['message-id'] } : {}),
+      ...(extra.length ? { headers: extra } : {}),
+      date: new Date(),
+    });
+    this.sent.push({
+      provider: mb.provider,
+      mailbox: mb.email,
+      id: msg.id,
+      threadId: msg.threadId,
+      to,
+      subject: msg.subject,
+      text,
+      messageId: headers['message-id'] ?? null,
+      inReplyTo: inReplyTo ?? null,
+      references,
+      headers,
+      at: new Date(),
+    });
+    const target = this.mailboxes.get(to);
+    if (target && target !== mb) {
+      const domain = mb.email.split('@')[1] ?? 'example.test';
+      this.deliver(target.email, {
+        from: { address: mb.email, name: mb.displayName },
+        to: [{ address: to }],
+        subject: msg.subject,
+        text,
+        messageIdHeader: msg.messageIdHeader,
+        folder: this.placementFolder,
+        date: new Date(),
+        headers: [
+          {
+            name: 'Authentication-Results',
+            value: `mx.simulator.test; spf=pass smtp.mailfrom=${domain}; dkim=pass header.d=${domain}; dmarc=pass header.from=${domain}`,
+          },
+        ],
+      });
+    }
+    return msg;
+  }
+
+  /** A lead answers the latest message a mailbox sent them (manual testing). */
+  leadReplies(mailbox: string, lead: string, text: string): SimMessage | null {
+    const mb = this.mailbox(mailbox);
+    const latest = [...mb.messages.values()]
+      .filter((m) => !m.deleted && m.from.address === mb.email && m.to.some((t) => t.address === lead.toLowerCase()))
+      .sort((a, b) => b.date.getTime() - a.date.getTime())[0];
+    if (!latest) return null;
+    return this.deliver(mailbox, {
+      from: { address: lead.toLowerCase() },
+      to: [{ address: mb.email }],
+      subject: `Re: ${latest.subject.replace(/^re:\s*/i, '')}`,
+      text,
+      threadId: latest.threadId,
+      inReplyTo: latest.messageIdHeader,
+      references: [...(latest.references ?? []), latest.messageIdHeader],
+      // Real time, after the message it answers was sent.
+      date: new Date(),
+    });
+  }
+
+  /** A permanent delivery failure report for an address, as a receiving server sends it. */
+  bounce(mailbox: string, recipient: string): SimMessage {
+    return this.deliver(mailbox, {
+      from: { address: 'mailer-daemon@googlemail.com', name: 'Mail Delivery Subsystem' },
+      subject: 'Delivery Status Notification (Failure)',
+      text: `Address not found\nYour message wasn't delivered to ${recipient} because the address couldn't be found.\n550 5.1.1 The email account that you tried to reach does not exist.`,
+      headers: [{ name: 'X-Failed-Recipients', value: recipient }],
+      date: new Date(),
+    });
+  }
+
+  private loseResponse(res: ServerResponse): boolean {
+    if (this.loseSendResponses <= 0) return false;
+    this.loseSendResponses -= 1;
+    res.socket?.destroy();
+    return true;
+  }
+
+  private gmailSend(res: ServerResponse, grant: Grant, body: string): void {
+    if (!grant.scopes.includes(GMAIL_SEND_SCOPE)) {
+      send(res, 403, {
+        error: { code: 403, status: 'PERMISSION_DENIED', errors: [{ reason: 'insufficientPermissions' }] },
+      });
+      return;
+    }
+    const input = JSON.parse(body || '{}') as { raw?: string; threadId?: string };
+    if (!input.raw) {
+      send(res, 400, { error: { code: 400, message: 'Invalid raw message' } });
+      return;
+    }
+    const raw = Buffer.from(input.raw, 'base64url').toString('utf8');
+    const to = bareAddress(parseSimpleMime(raw).headers.to);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+      send(res, 400, { error: { code: 400, message: 'Invalid To header' } });
+      return;
+    }
+    const msg = this.recordSent(grant.mailbox, raw, input.threadId ?? null);
+    if (this.loseResponse(res)) return;
+    send(res, 200, { id: msg.id, threadId: msg.threadId, labelIds: ['SENT'] });
+  }
+
+  private graphSendMail(res: ServerResponse, grant: Grant, body: string): void {
+    if (!grant.scopes.some((s) => s.toLowerCase() === 'mail.send')) {
+      send(res, 403, { error: { code: 'ErrorAccessDenied', message: 'Access is denied.' } });
+      return;
+    }
+    const raw = Buffer.from(body.replace(/\s+/g, ''), 'base64').toString('utf8');
+    const to = bareAddress(parseSimpleMime(raw).headers.to);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) {
+      send(res, 400, { error: { code: 'ErrorInvalidRecipients', message: 'Invalid recipient.' } });
+      return;
+    }
+    this.recordSent(grant.mailbox, raw, null);
+    if (this.loseResponse(res)) return;
+    res.writeHead(202, { 'content-length': '0' });
+    res.end();
+  }
+
+  /** A read-only page listing one simulated mailbox's messages, for checking a placement test by hand. */
+  private mailboxPage(res: ServerResponse, email: string): void {
+    const mb = this.mailboxes.get(email.toLowerCase());
+    if (!mb) {
+      send(res, 404, '<!doctype html><title>Not found</title><p>No such simulated mailbox.</p>');
+      return;
+    }
+    const folderName = (id: string) => mb.folders.find((f) => f.id === id)?.name ?? 'Other';
+    const rows = [...mb.messages.values()]
+      .filter((m) => !m.deleted)
+      .sort((a, b) => b.date.getTime() - a.date.getTime())
+      .slice(0, 100)
+      .map(
+        (m) =>
+          `<tr><td>${esc(folderName(m.folderId))}</td><td>${esc(m.from.address)}</td><td>${esc(m.subject)}</td><td>${esc(m.date.toISOString())}</td><td><code>${esc((m.headers ?? []).map((h) => `${h.name}: ${h.value}`).join('\n'))}</code></td></tr>`,
+      )
+      .join('');
+    send(
+      res,
+      200,
+      `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Simulated mailbox ${esc(mb.email)}</title><style>body{font:15px system-ui,sans-serif;margin:2rem}td,th{border-bottom:1px solid #ccc;padding:.3rem .5rem;text-align:left;vertical-align:top}code{white-space:pre-wrap;font-size:12px}</style></head><body><main><h1>Simulated mailbox ${esc(mb.email)}</h1><p>Local provider double. No real account.</p><table><thead><tr><th>Folder</th><th>From</th><th>Subject</th><th>Date</th><th>Headers</th></tr></thead><tbody>${rows}</tbody></table></main></body></html>`,
+    );
   }
 
   // ----- Google -----------------------------------------------------------
@@ -729,7 +980,7 @@ export class MailSimulator {
     send(res, 404, { error: { code: 404, message: 'Not found' } });
   }
 
-  private gmail(req: IncomingMessage, res: ServerResponse, url: URL, rest: string): void {
+  private gmail(req: IncomingMessage, res: ServerResponse, url: URL, rest: string, body = ''): void {
     const grant = this.bearer(req, 'google');
     this.requests.push({
       provider: 'google',
@@ -743,6 +994,10 @@ export class MailSimulator {
       return;
     }
     if (this.fault('google', `/gmail/${rest}`, res)) return;
+    if (rest === 'messages/send' && req.method === 'POST') {
+      this.gmailSend(res, grant, body);
+      return;
+    }
     if (!grant.scopes.includes(GMAIL_SCOPE)) {
       send(res, 403, {
         error: { code: 403, status: 'PERMISSION_DENIED', errors: [{ reason: 'insufficientPermissions' }] },
@@ -980,7 +1235,7 @@ export class MailSimulator {
 
   // ----- Microsoft Graph --------------------------------------------------
 
-  private graph(req: IncomingMessage, res: ServerResponse, url: URL): void {
+  private graph(req: IncomingMessage, res: ServerResponse, url: URL, body = ''): void {
     const path = url.pathname.slice('/microsoft/graph/v1.0'.length);
     const grant = this.bearer(req, 'microsoft');
     this.requests.push({
@@ -1011,8 +1266,29 @@ export class MailSimulator {
       });
       return;
     }
+    if (path === '/me/sendMail' && req.method === 'POST') {
+      this.graphSendMail(res, grant, body);
+      return;
+    }
     if (!grant.scopes.some((s) => s.toLowerCase() === 'mail.read')) {
       send(res, 403, { error: { code: 'ErrorAccessDenied', message: 'Access is denied.' } });
+      return;
+    }
+    const sentSearch = /^\/me\/mailFolders\/sentitems\/messages$/.exec(path);
+    if (sentSearch) {
+      const wanted = /internetMessageId eq '([^']+)'/.exec(url.searchParams.get('$filter') ?? '')?.[1];
+      const sentFolder = mb.folders.find((f) => f.wellKnown === 'sentitems')?.id;
+      const found = [...mb.messages.values()].filter(
+        (m) => !m.deleted && m.folderId === sentFolder && wanted !== undefined && m.messageIdHeader === wanted,
+      );
+      send(res, 200, {
+        value: found.slice(0, 1).map((m) => ({
+          id: idOf(m),
+          conversationId: m.threadId,
+          internetMessageId: m.messageIdHeader,
+          toRecipients: m.to.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
+        })),
+      });
       return;
     }
     const folderView = (f: Folder) => ({

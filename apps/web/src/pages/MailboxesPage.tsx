@@ -27,7 +27,7 @@ const STATUS_TONE: Record<MailboxSummary['status'], Tone> = {
 };
 
 type Pending =
-  | { kind: 'connect'; provider: MailProviderValue; reconnect?: MailboxSummary }
+  | { kind: 'connect'; provider: MailProviderValue; reconnect?: MailboxSummary; sending?: boolean }
   | { kind: 'disconnect'; mailbox: MailboxSummary }
   | { kind: 'remove'; mailbox: MailboxSummary }
   | null;
@@ -74,7 +74,7 @@ export function MailboxesPage() {
   const action = useMutation({
     mutationFn: async (p: NonNullable<Pending>) => {
       if (p.kind === 'connect') {
-        const { authorizationUrl } = await startMailboxConnect(workspace.id, p.provider, p.reconnect?.id);
+        const { authorizationUrl } = await startMailboxConnect(workspace.id, p.provider, p.reconnect?.id, p.sending);
         // The provider's own consent screen; it sends the browser back to ColdOutbox.
         window.location.assign(authorizationUrl);
         return null;
@@ -298,7 +298,13 @@ function ConnectAndConfirmDialogs({
     return (
       <ConfirmDialog
         open
-        title={pending.reconnect ? `Reconnect ${pending.reconnect.email}` : `Connect a ${label} mailbox`}
+        title={
+          pending.sending && pending.reconnect
+            ? `Allow sending from ${pending.reconnect.email}`
+            : pending.reconnect
+              ? `Reconnect ${pending.reconnect.email}`
+              : `Connect a ${label} mailbox`
+        }
         confirmLabel={`Continue to ${google ? 'Google' : 'Microsoft'}`}
         tone="primary"
         busy={busy}
@@ -319,7 +325,17 @@ function ConnectAndConfirmDialogs({
             workspace. Personal and other mail is left in the mailbox and never stored.
           </li>
           <li>Message text it keeps is stored encrypted and shown as plain text. Images and links are never loaded.</li>
-          <li>It does not send, delete, label or mark anything as read.</li>
+          {pending.sending ? (
+            <li>
+              {google
+                ? 'Google will also ask to let ColdOutbox send email as this mailbox (gmail.send).'
+                : 'Microsoft will also ask to let ColdOutbox send mail as you (Mail.Send).'}{' '}
+              ColdOutbox sends only messages a person approved or wrote and confirmed, one at a time, from this mailbox
+              only. It never forwards, warms up or sends anything automatically on its own.
+            </li>
+          ) : (
+            <li>It does not send, delete, label or mark anything as read.</li>
+          )}
           <li>You can disconnect at any time here, and remove the app in your account settings.</li>
         </ul>
       </ConfirmDialog>
@@ -454,6 +470,13 @@ function MailboxRow({
           <Badge tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</Badge>
           <Badge tone="info">{providerLabel(m.provider)}</Badge>
           {m.simulated ? <Badge tone="muted">Simulated</Badge> : null}
+          {m.status === 'connected' ? (
+            m.canSend ? (
+              <Badge tone="ok">Can send</Badge>
+            ) : (
+              <Badge tone="muted">Read-only</Badge>
+            )
+          ) : null}
         </p>
         {m.aliases.length > 0 ? (
           <p className="faint">
@@ -513,6 +536,17 @@ function MailboxRow({
             }}
           >
             Reconnect
+          </button>
+        ) : null}
+        {canManage && m.status === 'connected' && !m.canSend && canReconnect ? (
+          <button
+            type="button"
+            className="btn btn--secondary btn--small"
+            onClick={() => {
+              onAction({ kind: 'connect', provider: m.provider, reconnect: m, sending: true });
+            }}
+          >
+            Allow sending
           </button>
         ) : null}
         {canManage && m.status === 'connected' ? (

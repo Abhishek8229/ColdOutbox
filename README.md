@@ -118,7 +118,11 @@ To try this without a real mailbox, follow [the simulator setup](docs/mailboxes.
 
 ### Campaigns and approvals
 
-**Campaigns** builds a campaign step by step: audience from lists or leads, explicitly chosen sending mailboxes, the initial email with zero, one or two follow-ups, the schedule and limits, then pre-launch checks, permission evidence and a simulation. **Approvals** reviews the exact drafts under each campaign's own supervision. Nothing is scheduled or sent. See [docs/campaigns.md](docs/campaigns.md), including how to try it with the mailbox simulator.
+**Campaigns** builds a campaign step by step: audience from lists or leads, explicitly chosen sending mailboxes, the initial email with zero, one or two follow-ups, the schedule and limits, then pre-launch checks, permission evidence and a simulation. **Approvals** reviews the exact drafts under each campaign's own supervision. See [docs/campaigns.md](docs/campaigns.md).
+
+### Sending, replies and placement tests
+
+Sending is off unless the operator sets `OUTBOUND_SENDING` (`off` by default, `simulated` for the local mailbox double, `live` only after the provider checks). A campaign's **Sending** page launches the eligible, approved people after a confirmation, shows what is scheduled, held, sent or uncertain and why, and pauses, resumes or cancels. The worker checks every message again just before it goes out. **Emergency stop** in the top bar stops all new sending in the workspace. The inbox sends confirmed manual replies and hands an interested conversation off for forwarding by hand. **Notifications** lists new replies, disconnected mailboxes, uncertain sends and safety pauses. **Deliverability → Manual placement tests** sends one message to an authorized test address and records what a person saw. See [docs/sending.md](docs/sending.md), including how to try everything with the mailbox simulator.
 
 ### Development status page
 
@@ -184,9 +188,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 
 ## Current limitations
 
-- Mailbox connections and sync have been checked with the simulator only. Live consent, sync, renewal and revocation remain unverified. Sending and manual replies are still planned; campaigns can be prepared, approved and simulated but not launched.
+- Mailbox connections, sync, sending, manual replies and placement tests (S06) have been checked with the simulator only. Live consent, sync, sending, renewal and revocation remain unverified, and `OUTBOUND_SENDING` stays `off` by default.
 - Delivery reports, automatic replies, DNS results and HetrixTools results (S04) have been checked with synthetic data and simulated providers only.
-- Campaign checks, approvals and the forecast (S05) have been checked with synthetic leads and simulated mailboxes only. The workspace daily ceiling is fixed until dispatch arrives.
+- Campaign checks, approvals, the forecast (S05) and dispatch (S06) have been checked with synthetic leads and simulated mailboxes only.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.

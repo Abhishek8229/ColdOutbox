@@ -3,6 +3,7 @@ import { useEffect, useId, useRef } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router';
 import type { Session, WorkspaceDetail } from '@coldoutbox/contracts';
 import { ApiError, getWorkspace, setActiveWorkspace } from '../api.ts';
+import { EmergencyStop, NotificationsTab, StoppedBanner } from './sending.tsx';
 import { useSession, useSignedInSession } from '../session.tsx';
 import { ErrorNotice, Splash, initials } from './common.tsx';
 import { SignOutButton } from './SignOutButton.tsx';
@@ -67,7 +68,7 @@ export function AppShell() {
     client.removeQueries({ queryKey: ['workspace', workspaceId] });
     const section = location.pathname.split('/')[3] ?? '';
     void navigate(
-      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability', 'campaigns', 'approvals'].includes(section) ? `/${section}` : ''}`,
+      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability', 'campaigns', 'approvals', 'notifications'].includes(section) ? `/${section}` : ''}`,
     );
   };
 
@@ -107,6 +108,8 @@ export function AppShell() {
               </select>
             </div>
           ) : null}
+
+          {known && !lostAccess && detail.data ? <EmergencyStop workspace={detail.data} /> : null}
 
           <details className="account">
             <summary className="account__summary">
@@ -182,6 +185,7 @@ export function AppShell() {
                 Activity
               </NavLink>
             ) : null}
+            {permissions.has('notifications.view') && detail.data ? <NotificationsTab workspace={detail.data} /> : null}
           </nav>
         ) : null}
       </header>
@@ -209,7 +213,10 @@ export function AppShell() {
         ) : detail.isError ? (
           <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />
         ) : (
-          <Outlet context={{ workspace: detail.data, session } satisfies WorkspaceOutlet} />
+          <>
+            <StoppedBanner workspace={detail.data} />
+            <Outlet context={{ workspace: detail.data, session } satisfies WorkspaceOutlet} />
+          </>
         )}
       </main>
 

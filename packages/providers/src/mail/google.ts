@@ -11,8 +11,11 @@ import {
   parseMessageIds,
   safeBody,
 } from '@coldoutbox/core';
+import { buildMime } from './mime.ts';
 import {
   MailProviderError,
+  MailSendError,
+  type MailSender,
   type ConnectedAccount,
   type GmailHistoryPage,
   type GmailSession,
@@ -36,6 +39,8 @@ import {
  */
 
 export const GMAIL_READONLY = 'https://www.googleapis.com/auth/gmail.readonly';
+/** S06: send permission, asked for only when an owner chooses to allow sending from a mailbox. */
+export const GMAIL_SEND = 'https://www.googleapis.com/auth/gmail.send';
 
 export interface GoogleEndpoints {
   authUrl: string;
@@ -147,12 +152,17 @@ export function classifyGoogleError(error: unknown, context: 'api' | 'history' |
   return new MailProviderError('unexpected', status === undefined ? {} : { status });
 }
 
-function oauthClient(client: { clientId: string; clientSecret: string }, endpoints: GoogleEndpoints) {
+function oauthClient(
+  client: { clientId: string; clientSecret: string },
+  endpoints: GoogleEndpoints,
+  options: { retryOn401?: boolean } = {},
+) {
   return new OAuth2Client({
     clientId: client.clientId,
     clientSecret: client.clientSecret,
     // An access token can stop working before its stated expiry; refresh once on 401 and retry.
-    forceRefreshOnFailure: true,
+    // Never for sending: a submission is made exactly once (S06).
+    forceRefreshOnFailure: options.retryOn401 ?? true,
     endpoints: {
       oauth2AuthBaseUrl: endpoints.authUrl,
       oauth2TokenUrl: endpoints.tokenUrl,
@@ -253,7 +263,7 @@ export function createGoogleOAuth(
           // A refresh token is returned only at first consent; asking again guarantees one on reconnection.
           prompt: 'consent',
           include_granted_scopes: true,
-          scope: [GMAIL_READONLY],
+          scope: request.sending ? [GMAIL_READONLY, GMAIL_SEND] : [GMAIL_READONLY],
           state: request.state,
           redirect_uri: request.redirectUri,
           code_challenge_method: CodeChallengeMethod.S256,
@@ -451,6 +461,107 @@ export function openGmailSession(
         historyId: res.data.historyId,
         nextPageToken: res.data.nextPageToken ?? null,
       };
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// S06: sending through users.messages.send
+// ---------------------------------------------------------------------------
+
+/**
+ * One mailbox's sending session. prepare() refreshes the access token on its
+ * own, so a token problem is known before anything is submitted. send() makes
+ * exactly one users.messages.send call with library retries and the 401
+ * refresh-and-retry turned off; a network error, timeout or 5xx answer is
+ * reported as an uncertain submission, never retried here.
+ */
+export function openGmailSender(
+  client: { clientId: string; clientSecret: string },
+  endpoints: GoogleEndpoints,
+  raw: string,
+): MailSender {
+  const credential = parseCredential(raw);
+  const auth = oauthClient(client, endpoints, { retryOn401: false });
+  auth.setCredentials({
+    refresh_token: credential.refreshToken,
+    access_token: credential.accessToken,
+    expiry_date: credential.expiryDate,
+  });
+  let changed = false;
+  auth.on('tokens', (tokens) => {
+    if (tokens.access_token) credential.accessToken = tokens.access_token;
+    if (tokens.expiry_date) credential.expiryDate = tokens.expiry_date;
+    if (tokens.refresh_token) credential.refreshToken = tokens.refresh_token;
+    changed = true;
+  });
+  const gm = api(auth, endpoints);
+  return {
+    updatedCredential() {
+      if (!changed) return null;
+      changed = false;
+      return JSON.stringify(credential);
+    },
+    async prepare() {
+      try {
+        const token = await auth.getAccessToken();
+        if (!token.token) throw new MailProviderError('auth_revoked');
+      } catch (error) {
+        const e = classifyGoogleError(error, 'api');
+        throw new MailSendError(e.kind, 'before_submit', { status: e.status, retryAfterSeconds: e.retryAfterSeconds });
+      }
+    },
+    async send(message) {
+      const raw = Buffer.from(buildMime(message), 'utf8').toString('base64url');
+      try {
+        const res = await gm.users.messages.send(
+          { userId: 'me', requestBody: { raw, ...(message.threadId ? { threadId: message.threadId } : {}) } },
+          REQUEST,
+        );
+        return {
+          providerMessageId: res.data.id ?? null,
+          providerThreadId: res.data.threadId ?? null,
+          internetMessageId: message.messageId,
+        };
+      } catch (error) {
+        const e = classifyGoogleError(error, 'api');
+        const status = e.status;
+        // An explicit 4xx answer is a refusal; anything else may have gone out.
+        const kind =
+          status === 400
+            ? 'invalid_recipient'
+            : status === 401 || status === 403
+              ? 'permission_missing'
+              : e.kind === 'rate_limited'
+                ? 'rate_limited'
+                : status !== null && status >= 400 && status < 500
+                  ? 'refused'
+                  : e.kind;
+        throw new MailSendError(kind, 'submit', { status, retryAfterSeconds: e.retryAfterSeconds });
+      }
+    },
+    async check(ref) {
+      const id = ref.providerMessageId;
+      if (!id) return null;
+      try {
+        const res = await gm.users.messages.get(
+          { userId: 'me', id, format: 'metadata', metadataHeaders: ['Message-ID', 'To'] },
+          REQUEST,
+        );
+        const m = normalizeGmailMessage(res.data);
+        if (!m) return null;
+        return {
+          inSent: (res.data.labelIds ?? []).includes('SENT'),
+          providerMessageId: m.providerMessageId,
+          providerThreadId: m.providerThreadId,
+          internetMessageId: m.internetMessageId,
+          to: m.to.map((a) => a.address),
+        };
+      } catch (error) {
+        const e = classifyGoogleError(error, 'api');
+        if (e.kind === 'not_found') return null;
+        throw e;
+      }
     },
   };
 }

@@ -2,7 +2,7 @@
 
 This guide covers the S05 screens: **Campaigns** (the step-by-step builder) and **Approvals**. Requirement IDs are from [PRD.md](../PRD.md): 1.15, 1.16, 1.38, 1.39, 1.40, 1.45, 1.46, 1.47, 1.48, 1.50, 2.13 and 2.14.
 
-**Status.** Everything here works without AI, payment or operator credentials and was checked with synthetic leads and simulated mailboxes. **Nothing in S05 schedules, reserves or sends anything.** There are no send jobs, intents, attempts or counters yet; the Launch button stays disabled with an explanation until the worker's dispatch arrives in S06. Every check and approval runs again at dispatch.
+**Status.** Everything here works without AI, payment or operator credentials and was checked with synthetic leads and simulated mailboxes. Preparing, approving and simulating never schedules, reserves or sends anything. Launching and sending arrived in S06 and are described in [docs/sending.md](sending.md); every check and approval runs again at dispatch.
 
 ## The builder (1.38, 1.39, 1.40)
 
@@ -57,7 +57,7 @@ Eligibility, approval and sending readiness are shown separately, with counts an
 
 **Permission evidence.** An imported, checked or "VALID" address is never permission. A person records the basis (they asked to be contacted, an existing relationship, a referral, or an assessment that the message is expected and lawful) and where the evidence is kept. It is stored per address hash (`contact_permissions`), applies across the workspace, is due for review after a year and can be withdrawn with a reason. Recording it for everyone missing it at once requires confirming the same basis applies to each person. Owners and operators record evidence (`permissions.record`).
 
-**Sending readiness.** Real readiness is always zero in S05, with the reasons: sending is not available yet, the mailboxes have read-only access, and first syncs that follow-ups will need. Simulated readiness counts eligible people whose every planned draft is approved.
+**Sending readiness.** Simulated readiness counts eligible people whose every planned draft is approved. Real readiness (S06) counts those of them whose mailbox is connected with send permission, and is zero while OUTBOUND_SENDING is off; the reasons say what is missing.
 
 ## Simulation (2.13)
 

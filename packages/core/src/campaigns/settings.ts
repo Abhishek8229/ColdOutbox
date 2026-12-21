@@ -88,7 +88,21 @@ export interface CampaignSettings {
     campaignDaily: number;
     companyDaily: number;
   };
+  /**
+   * S06, optional gradual sending (2.08). Absent means off, the default. When
+   * present, the campaign's daily allowance starts at `startDaily` and grows
+   * by `stepDaily` each day after launch, never above any other limit, and it
+   * stops growing (freezes) at the first warning.
+   */
+  gradual?: GradualSending;
 }
+
+export interface GradualSending {
+  startDaily: number;
+  stepDaily: number;
+}
+
+export const GRADUAL_LIMITS = { startMax: 200, stepMax: 50 } as const;
 
 export type CampaignLimits = CampaignSettings['limits'];
 
@@ -104,7 +118,7 @@ export const LIMIT_CEILINGS: CampaignLimits = {
   companyDaily: 20,
 };
 
-/** The workspace's combined daily ceiling across all campaigns. Fixed in S05; editable limits arrive with dispatch. */
+/** The platform's combined daily ceiling across a workspace. From S06 an owner may set a lower workspace limit. */
 export const WORKSPACE_DAILY_CEILING = 2000;
 
 /** Each contact receives at most one message from a campaign per day, and steps are at least a day apart. */
@@ -252,6 +266,15 @@ export function normalizeSettings(input: unknown): CampaignSettings {
     : [];
   const limit = (key: keyof CampaignLimits) =>
     clampInt(lim[key], 1, LIMIT_CEILINGS[key], Math.min(DEFAULT_LIMITS[key], LIMIT_CEILINGS[key]));
+  // Gradual sending is kept only when switched on, so settings saved before it existed keep their fingerprint.
+  const g = (s.gradual ?? null) as Record<string, unknown> | null;
+  const gradual: GradualSending | null =
+    g && typeof g === 'object' && g.enabled !== false
+      ? {
+          startDaily: clampInt(g.startDaily, 1, GRADUAL_LIMITS.startMax, 5),
+          stepDaily: clampInt(g.stepDaily, 1, GRADUAL_LIMITS.stepMax, 2),
+        }
+      : null;
   return {
     purpose: line(s.purpose, 300),
     audience: { listIds: uniqueIds((s.audience as Record<string, unknown> | undefined)?.listIds, 50) },
@@ -278,6 +301,7 @@ export function normalizeSettings(input: unknown): CampaignSettings {
       campaignDaily: limit('campaignDaily'),
       companyDaily: limit('companyDaily'),
     },
+    ...(gradual ? { gradual } : {}),
   };
 }
 
@@ -373,7 +397,8 @@ export function changedSections(a: CampaignSettings, b: CampaignSettings): Build
   if (!same(a.audience, b.audience)) out.push('audience');
   if (!same(a.senders, b.senders)) out.push('senders');
   if (!same(a.sequence, b.sequence)) out.push('messages');
-  if (!same(a.schedule, b.schedule) || !same(a.limits, b.limits)) out.push('schedule');
+  if (!same(a.schedule, b.schedule) || !same(a.limits, b.limits) || !same(a.gradual ?? null, b.gradual ?? null))
+    out.push('schedule');
   return out;
 }
 

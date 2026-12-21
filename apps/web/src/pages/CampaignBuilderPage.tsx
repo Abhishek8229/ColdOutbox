@@ -9,6 +9,7 @@ import {
   BUILDER_SECTION_LABELS,
   ELIGIBILITY_TEXT,
   LEAD_PLACEHOLDERS,
+  GRADUAL_LIMITS,
   LIMIT_CEILINGS,
   LIMIT_TEXT,
   PERMISSION_BASES,
@@ -1482,6 +1483,59 @@ function ScheduleSection({
           </li>
         </ul>
       </fieldset>
+
+      <fieldset className="stack stack--tight">
+        <legend className="subhead">Gradual sending (optional)</legend>
+        <p className="faint">
+          Off by default. When on, the campaign starts with a small daily allowance and adds a few messages each day,
+          never above the limits above. It stops growing at the first warning (a delivery failure or a sending hold)
+          until a person resumes. No artificial messages are ever sent, and no rate guarantees safe delivery.
+        </p>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={Boolean(settings.gradual)}
+            disabled={!canEdit}
+            onChange={(e) => {
+              const on = e.target.checked;
+              change((s) => {
+                const next = { ...s };
+                if (on) next.gradual = { startDaily: 5, stepDaily: 2 };
+                else delete next.gradual;
+                return next;
+              });
+            }}
+          />{' '}
+          Increase the daily allowance gradually
+        </label>
+        {settings.gradual ? (
+          <div className="form-grid">
+            {(
+              [
+                ['startDaily', 'Messages on the first day', GRADUAL_LIMITS.startMax],
+                ['stepDaily', 'Added each day after that', GRADUAL_LIMITS.stepMax],
+              ] as const
+            ).map(([k, label, max]) => (
+              <div key={k} className="field">
+                <label htmlFor={`${id}-gradual-${k}`}>{label}</label>
+                <input
+                  id={`${id}-gradual-${k}`}
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={max}
+                  value={settings.gradual?.[k] ?? 1}
+                  disabled={!canEdit}
+                  onChange={(e) => {
+                    const v = Math.max(1, Math.min(max, Math.trunc(Number(e.target.value) || 1)));
+                    change((s) => (s.gradual ? { ...s, gradual: { ...s.gradual, [k]: v } } : s));
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </fieldset>
     </div>
   );
 }
@@ -1729,12 +1783,13 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
             </table>
           </div>
           <div className="actions">
-            <button type="button" className="btn btn--primary" disabled aria-describedby={`${id}-launch`}>
-              Launch campaign
-            </button>
-            <span id={`${id}-launch`} className="faint">
-              Launching is not available yet. Sending arrives in a later stage; until then campaigns are prepared,
-              approved and simulated only.
+            <Link className="btn btn--primary" to={`/w/${detail.workspaceId}/campaigns/${detail.id}/sending`}>
+              {detail.sending.runState === 'not_launched' ? 'Review and launch' : 'Open sending'}
+            </Link>
+            <span className="faint">
+              {detail.sending.available
+                ? 'Launching shows exactly who is ready and asks you to confirm. Every message is checked again just before it goes out.'
+                : detail.sending.explanation}
             </span>
           </div>
         </>

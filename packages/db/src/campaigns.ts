@@ -48,7 +48,16 @@ export interface CampaignRow {
   updatedAt: string;
   updatedByName: string | null;
   archivedAt: string | null;
+  /** S06 sending state. */
+  runState: RunState;
+  launchedAt: string | null;
+  pausedAt: string | null;
+  pauseReason: 'manual' | 'safety' | null;
+  safetyEvidence: Record<string, unknown> | null;
+  gradualFrozenAt: string | null;
 }
+
+export type RunState = 'not_launched' | 'running' | 'paused' | 'cancelled' | 'completed';
 
 type CampaignDbRow = {
   id: string;
@@ -66,6 +75,12 @@ type CampaignDbRow = {
   updated_at: string;
   updated_by_name: string | null;
   archived_at: string | null;
+  run_state: RunState;
+  launched_at: string | null;
+  paused_at: string | null;
+  pause_reason: 'manual' | 'safety' | null;
+  safety_evidence: Record<string, unknown> | null;
+  gradual_frozen_at: string | null;
 };
 
 const toCampaign = (r: CampaignDbRow): CampaignRow => ({
@@ -84,11 +99,19 @@ const toCampaign = (r: CampaignDbRow): CampaignRow => ({
   updatedAt: r.updated_at,
   updatedByName: r.updated_by_name,
   archivedAt: r.archived_at,
+  runState: r.run_state,
+  launchedAt: r.launched_at,
+  pausedAt: r.paused_at,
+  pauseReason: r.pause_reason,
+  safetyEvidence: r.safety_evidence,
+  gradualFrozenAt: r.gradual_frozen_at,
 });
 
 const CAMPAIGN_COLUMNS = sql`c.id, c.workspace_id, c.name, c.status, c.approval_mode, c.settings, c.revision, c.change_seq,
   c.marks, c.audience_count, c.created_at::text as created_at, cu.display_name as created_by_name,
-  c.updated_at::text as updated_at, uu.display_name as updated_by_name, c.archived_at::text as archived_at`;
+  c.updated_at::text as updated_at, uu.display_name as updated_by_name, c.archived_at::text as archived_at,
+  c.run_state, c.launched_at::text as launched_at, c.paused_at::text as paused_at, c.pause_reason, c.safety_evidence,
+  c.gradual_frozen_at::text as gradual_frozen_at`;
 
 export async function getCampaign(
   tx: Transaction,

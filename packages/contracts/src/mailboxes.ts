@@ -64,6 +64,8 @@ export const mailboxSummary = z.object({
   statusReason: z.string().nullable(),
   statusText: z.string().nullable(),
   simulated: z.boolean(),
+  /** S06: the mailbox was connected with send permission (gmail.send or Mail.Send). */
+  canSend: z.boolean(),
   connectedBy: z.string().nullable(),
   connectedByYou: z.boolean(),
   connectedAt: isoDateTime,
@@ -109,6 +111,8 @@ export type MailboxOverview = z.infer<typeof mailboxOverview>;
 export const connectMailboxRequest = z.object({
   provider: mailProvider,
   reconnectMailboxId: z.uuid().optional(),
+  /** S06: also ask for send permission. Off unless the owner chose to allow sending from this mailbox. */
+  sending: z.boolean().optional(),
 });
 export type ConnectMailboxRequest = z.infer<typeof connectMailboxRequest>;
 

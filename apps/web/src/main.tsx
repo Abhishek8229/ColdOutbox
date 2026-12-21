@@ -7,6 +7,7 @@ import './styles/leads.css';
 import './styles/mail.css';
 import './styles/protection.css';
 import './styles/campaigns.css';
+import './styles/sending.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';

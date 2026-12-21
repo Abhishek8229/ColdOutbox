@@ -1,0 +1,603 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useId, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
+import type { CampaignRun, IntentRowView } from '@coldoutbox/contracts';
+import { STEP_LABELS } from '@coldoutbox/core';
+import {
+  campaignRunAction,
+  getCampaign,
+  getCampaignMessages,
+  getCampaignRun,
+  launchCampaign,
+  resolveMessage,
+} from '../api.ts';
+import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { Badge, n, plural, type Tone } from '../components/leads.tsx';
+
+const RUN_LABEL: Record<CampaignRun['runState'], { label: string; tone: Tone }> = {
+  not_launched: { label: 'Not launched', tone: 'muted' },
+  running: { label: 'Sending', tone: 'ok' },
+  paused: { label: 'Paused', tone: 'warn' },
+  cancelled: { label: 'Cancelled', tone: 'down' },
+  completed: { label: 'Finished', tone: 'info' },
+};
+
+const STATUS_TONE: Record<IntentRowView['status'], Tone> = {
+  waiting: 'muted',
+  scheduled: 'info',
+  held: 'warn',
+  submitting: 'info',
+  accepted: 'info',
+  sent: 'ok',
+  unknown: 'down',
+  failed: 'down',
+  cancelled: 'muted',
+};
+
+const TABS = [
+  ['upcoming', 'Upcoming'],
+  ['held', 'On hold'],
+  ['unknown', 'Uncertain'],
+  ['sent', 'Sent'],
+  ['failed', 'Refused'],
+  ['cancelled', 'Cancelled'],
+  ['all', 'All'],
+] as const;
+
+/**
+ * A campaign's sending (S06): launch after the checks, pause, resume and
+ * cancel, what is scheduled, held, sent or uncertain and why. Every message is
+ * checked again by the worker just before it goes out; this page shows the
+ * server's answer.
+ */
+export function CampaignSendingPage() {
+  const { workspace } = useWorkspaceOutlet();
+  const { campaignId = '' } = useParams();
+  const client = useQueryClient();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('status') ?? 'upcoming';
+  const page = Number(params.get('page') ?? '1') || 1;
+  const key = [...workspaceKey(workspace.id), 'campaign-sending', campaignId] as const;
+  const detail = useQuery({
+    queryKey: [...key, 'detail'],
+    queryFn: () => getCampaign(workspace.id, campaignId),
+  });
+  const run = useQuery({
+    queryKey: [...key, 'run'],
+    queryFn: () => getCampaignRun(workspace.id, campaignId),
+    refetchInterval: (q) => (q.state.data?.runState === 'running' ? 10_000 : 30_000),
+  });
+  const messages = useQuery({
+    queryKey: [...key, 'messages', tab, page],
+    queryFn: () => getCampaignMessages(workspace.id, campaignId, tab, page),
+    refetchInterval: run.data?.runState === 'running' ? 10_000 : false,
+  });
+  useDocumentTitle(`Sending · ${detail.data?.name ?? 'Campaign'}`);
+  const refresh = () => client.invalidateQueries({ queryKey: key });
+
+  if (detail.isPending || run.isPending) return <SkeletonRows rows={5} label="Loading sending" />;
+  if (detail.isError) return <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />;
+  if (run.isError) return <ErrorNotice error={run.error} onRetry={() => void run.refetch()} />;
+  const d = detail.data;
+  const r = run.data;
+  const state = RUN_LABEL[r.runState];
+
+  return (
+    <div className="stack">
+      <header className="page-head">
+        <p className="eyebrow">
+          <Link to={`/w/${workspace.id}/campaigns`}>Campaigns</Link> /{' '}
+          <Link to={`/w/${workspace.id}/campaigns/${d.id}?step=review`}>{d.name}</Link>
+        </p>
+        <h1>Sending</h1>
+        <p className="lead">
+          <Badge tone={state.tone}>{state.label}</Badge>{' '}
+          {r.launchedAt ? `Launched ${formatDateTime(r.launchedAt)}. ` : ''}
+          {r.nextDueAt && r.runState === 'running' ? `Next message due ${formatDateTime(r.nextDueAt)}.` : ''}
+        </p>
+      </header>
+
+      {r.outbound !== 'live' ? <p className="notice">{d.sending.explanation}</p> : null}
+      {r.workspaceStopped ? (
+        <p className="notice notice--error">
+          The emergency stop is on for this workspace. Nothing leaves until someone resumes sending.
+        </p>
+      ) : null}
+      {r.safety ? <SafetyCard run={r} /> : null}
+
+      <LaunchCard
+        workspaceId={workspace.id}
+        campaignId={d.id}
+        revision={d.revision}
+        run={r}
+        mailboxes={d.mailboxes.filter((m) => m.selected).map((m) => m.email)}
+        onDone={refresh}
+      />
+
+      <RunControls workspaceId={workspace.id} campaignId={d.id} run={r} onDone={refresh} />
+
+      <section className="card" aria-labelledby="counts-title">
+        <div className="card__head">
+          <h2 id="counts-title" className="card__title">
+            Messages
+          </h2>
+          {r.gradual.enabled ? (
+            <p className="readout">
+              Gradual sending: {n(r.gradual.todayLimit)} today{r.gradual.frozen ? ', frozen after a warning' : ''}
+            </p>
+          ) : null}
+        </div>
+        <div className="tiles tiles--compact">
+          {(
+            [
+              ['scheduled', 'Scheduled'],
+              ['waiting', 'Waiting for previous step'],
+              ['held', 'On hold'],
+              ['submitting', 'Sending now'],
+              ['accepted', 'Accepted, not yet in Sent'],
+              ['sent', 'Sent'],
+              ['unknown', 'Uncertain'],
+              ['failed', 'Refused'],
+              ['cancelled', 'Cancelled'],
+            ] as const
+          ).map(([k, label]) => (
+            <div key={k} className="tile">
+              <p className="tile__figure">{n(r.counts[k])}</p>
+              <p className="tile__text">{label}</p>
+            </div>
+          ))}
+        </div>
+        <p className="faint">
+          A provider accepting a message is not proof of delivery, and never means it reached the inbox. A message
+          counts as sent once it appears in the mailbox’s Sent folder in its conversation.
+        </p>
+        {r.reasons.length > 0 ? (
+          <>
+            <h3 className="subhead">Reasons</h3>
+            <ul className="flag-list">
+              {r.reasons.map((x) => (
+                <li key={`${x.status}-${x.reason}`}>
+                  <span className="flag-list__count">{n(x.count)}</span> {x.label}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+      </section>
+
+      <section className="card" aria-labelledby="list-title">
+        <div className="card__head">
+          <h2 id="list-title" className="card__title">
+            Message list
+          </h2>
+        </div>
+        <div className="segmented" role="group" aria-label="Show">
+          {TABS.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className="btn btn--secondary btn--small"
+              aria-pressed={tab === value}
+              onClick={() => {
+                setParams({ status: value });
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {messages.isPending ? (
+          <SkeletonRows rows={3} label="Loading messages" />
+        ) : messages.isError ? (
+          <ErrorNotice error={messages.error} onRetry={() => void messages.refetch()} />
+        ) : messages.data.rows.length === 0 ? (
+          <p className="faint">No messages here.</p>
+        ) : (
+          <>
+            <div className="table-scroll">
+              <table className="grid">
+                <thead>
+                  <tr>
+                    <th scope="col">Person</th>
+                    <th scope="col">Step</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">When</th>
+                    <th scope="col">Mailbox</th>
+                    <th scope="col">
+                      <span className="visually-hidden">Actions</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {messages.data.rows.map((m) => (
+                    <MessageRow
+                      key={m.id}
+                      workspaceId={workspace.id}
+                      message={m}
+                      canResolve={r.can.resolve}
+                      onDone={refresh}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {messages.data.pageCount > 1 ? (
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--small"
+                  disabled={page <= 1}
+                  onClick={() => {
+                    setParams({ status: tab, page: String(page - 1) });
+                  }}
+                >
+                  Previous
+                </button>
+                <span className="readout">
+                  Page {n(page)} of {n(messages.data.pageCount)}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--small"
+                  disabled={page >= messages.data.pageCount}
+                  onClick={() => {
+                    setParams({ status: tab, page: String(page + 1) });
+                  }}
+                >
+                  Next
+                </button>
+              </div>
+            ) : null}
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function SafetyCard({ run }: { run: CampaignRun }) {
+  const s = run.safety;
+  if (!s) return null;
+  return (
+    <section className="notice notice--error" aria-labelledby="safety-title">
+      <h2 id="safety-title" className="card__title">
+        Paused by a safety rule
+      </h2>
+      <p>
+        {plural(s.failures, 'permanent address failure')} among the last {plural(s.sample, 'person', 'people')} whose
+        first message was accepted. The campaign stays paused until a person reviews the evidence and resumes it, saying
+        what was checked. Rule {s.rule}
+        {s.at ? `, ${formatDateTime(s.at)}` : ''}. These thresholds are product safeguards, not provider allowances.
+      </p>
+    </section>
+  );
+}
+
+function LaunchCard({
+  workspaceId,
+  campaignId,
+  revision,
+  run,
+  mailboxes,
+  onDone,
+}: {
+  workspaceId: string;
+  campaignId: string;
+  revision: number;
+  run: CampaignRun;
+  mailboxes: string[];
+  onDone: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const titleId = useId();
+  const first = run.runState === 'not_launched' || run.runState === 'completed';
+  const launch = useMutation({
+    mutationFn: () =>
+      launchCampaign(workspaceId, campaignId, { expectedRevision: revision, confirmPeople: run.readiness.ready }),
+    onSuccess: async () => {
+      setOpen(false);
+      await onDone();
+    },
+  });
+  const rd = run.readiness;
+  return (
+    <section className="card" aria-labelledby={titleId}>
+      <div className="card__head">
+        <h2 id={titleId} className="card__title">
+          {first ? 'Launch' : 'Apply new approvals'}
+        </h2>
+        <p className="readout">
+          {plural(rd.ready, 'person', 'people')} ready · {plural(rd.messages, 'planned message')}
+          {rd.alreadyLaunched > 0 ? ` · ${n(rd.alreadyLaunched)} already launched` : ''}
+        </p>
+      </div>
+      <p className="faint">
+        Only people who are eligible, have every planned message approved and an assigned mailbox with send permission
+        are launched. An imported address is never permission. New list members and later approvals join only when you
+        apply them here.
+      </p>
+      {rd.blockers.length > 0 ? (
+        <ul className="notice notice--warn plain-list" aria-label="Not ready">
+          {rd.blockers.map((b) => (
+            <li key={b}>{b}</li>
+          ))}
+        </ul>
+      ) : null}
+      {rd.notes.length > 0 ? (
+        <ul className="plain-list faint">
+          {rd.notes.map((b) => (
+            <li key={b}>{b}</li>
+          ))}
+        </ul>
+      ) : null}
+      <div className="actions">
+        <button
+          type="button"
+          className="btn btn--primary"
+          disabled={!run.can.launch}
+          onClick={() => {
+            setOpen(true);
+          }}
+        >
+          {first ? 'Launch campaign' : 'Apply approvals'}
+        </button>
+      </div>
+      <ConfirmDialog
+        open={open}
+        title={first ? 'Launch this campaign?' : 'Apply new approvals?'}
+        confirmLabel={first ? `Launch for ${plural(rd.ready, 'person', 'people')}` : 'Apply approvals'}
+        tone="primary"
+        busy={launch.isPending}
+        error={launch.isError ? errorText(launch.error) : null}
+        onConfirm={() => {
+          launch.mutate();
+        }}
+        onClose={() => {
+          setOpen(false);
+        }}
+      >
+        <ul className="plain-list">
+          <li>
+            {plural(rd.ready, 'eligible, approved person', 'eligible, approved people')}, at most{' '}
+            {plural(rd.messages, 'message')} in total.
+          </li>
+          <li>
+            From {mailboxes.length > 0 ? mailboxes.join(', ') : 'no mailbox'}. A message never moves to another mailbox.
+          </li>
+          <li>
+            Follow-ups go only after the previous step is in the Sent folder, in the same conversation. A reply, bounce,
+            opt-out or stop cancels or holds the rest.
+          </li>
+          <li>Every limit, hold and approval is checked again just before each message goes out.</li>
+        </ul>
+        <p className="faint">Added under every campaign message: “{run.footer}”</p>
+      </ConfirmDialog>
+    </section>
+  );
+}
+
+function RunControls({
+  workspaceId,
+  campaignId,
+  run,
+  onDone,
+}: {
+  workspaceId: string;
+  campaignId: string;
+  run: CampaignRun;
+  onDone: () => Promise<void>;
+}) {
+  const [pending, setPending] = useState<'pause' | 'resume' | 'cancel' | null>(null);
+  const [note, setNote] = useState('');
+  const noteId = useId();
+  const act = useMutation({
+    mutationFn: (a: 'pause' | 'resume' | 'cancel') =>
+      campaignRunAction(workspaceId, campaignId, a, note.trim() || undefined),
+    onSuccess: async () => {
+      setPending(null);
+      setNote('');
+      await onDone();
+    },
+  });
+  if (!run.can.pause && !run.can.resume && !run.can.cancel) return null;
+  const needsNote = pending === 'resume' && run.pauseReason === 'safety';
+  return (
+    <div className="actions">
+      {run.can.pause ? (
+        <button
+          type="button"
+          className="btn btn--secondary"
+          onClick={() => {
+            setPending('pause');
+          }}
+        >
+          Pause sending
+        </button>
+      ) : null}
+      {run.can.resume ? (
+        <button
+          type="button"
+          className="btn btn--primary"
+          onClick={() => {
+            setPending('resume');
+          }}
+        >
+          Resume sending
+        </button>
+      ) : null}
+      {run.can.cancel ? (
+        <button
+          type="button"
+          className="btn btn--danger"
+          onClick={() => {
+            setPending('cancel');
+          }}
+        >
+          Cancel sending
+        </button>
+      ) : null}
+      <ConfirmDialog
+        open={pending !== null}
+        title={
+          pending === 'pause'
+            ? 'Pause this campaign?'
+            : pending === 'resume'
+              ? 'Resume this campaign?'
+              : 'Cancel this campaign’s sending?'
+        }
+        confirmLabel={pending === 'pause' ? 'Pause' : pending === 'resume' ? 'Resume' : 'Cancel sending'}
+        tone={pending === 'cancel' ? 'danger' : 'primary'}
+        busy={act.isPending}
+        confirmDisabled={needsNote && note.trim().length < 3}
+        error={act.isError ? errorText(act.error) : null}
+        onConfirm={() => {
+          if (pending) act.mutate(pending);
+        }}
+        onClose={() => {
+          setPending(null);
+        }}
+      >
+        <p>
+          {pending === 'pause'
+            ? 'Nothing more from this campaign goes out until someone resumes it. A message already handed to a provider may still arrive.'
+            : pending === 'resume'
+              ? 'Scheduled and held messages are checked again one by one before they go out; anything still blocked stays held with its reason.'
+              : 'Every message not yet sent is cancelled for good and the people are released for other campaigns. Sent messages keep their history.'}
+        </p>
+        {pending === 'resume' || pending === 'pause' ? (
+          <div className="field">
+            <label htmlFor={noteId}>
+              {needsNote ? 'What you checked (required after a safety pause)' : 'Note (optional)'}
+            </label>
+            <input
+              id={noteId}
+              className="input"
+              maxLength={300}
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value);
+              }}
+            />
+          </div>
+        ) : null}
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+function MessageRow({
+  workspaceId,
+  message: m,
+  canResolve,
+  onDone,
+}: {
+  workspaceId: string;
+  message: IntentRowView;
+  canResolve: boolean;
+  onDone: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [outcome, setOutcome] = useState<'sent' | 'not_sent'>('not_sent');
+  const [note, setNote] = useState('');
+  const noteId = useId();
+  const resolve = useMutation({
+    mutationFn: () => resolveMessage(workspaceId, m.id, outcome, note.trim()),
+    onSuccess: async () => {
+      setOpen(false);
+      await onDone();
+    },
+  });
+  const when = m.sentAt ?? m.acceptedAt ?? m.submittedAt ?? m.dueAt;
+  return (
+    <tr>
+      <th scope="row">
+        {m.leadName ?? m.recipient}
+        <span className="cell-sub">{m.recipient}</span>
+      </th>
+      <td>{m.step ? STEP_LABELS[m.step] : '—'}</td>
+      <td>
+        <Badge tone={STATUS_TONE[m.status]}>{m.statusLabel}</Badge>
+        {m.reasonText ? <span className="cell-sub">{m.reasonText}</span> : null}
+      </td>
+      <td>{when ? formatDateTime(when) : <span className="faint">After the previous step</span>}</td>
+      <td>
+        {m.sender}
+        {m.simulated ? <span className="cell-sub">Simulated</span> : null}
+      </td>
+      <td>
+        {canResolve && (m.status === 'unknown' || m.status === 'accepted') ? (
+          <>
+            <button
+              type="button"
+              className="btn btn--secondary btn--small"
+              onClick={() => {
+                setOpen(true);
+              }}
+            >
+              Record outcome
+            </button>
+            <ConfirmDialog
+              open={open}
+              title="What did the mailbox show?"
+              confirmLabel="Record"
+              tone="primary"
+              busy={resolve.isPending}
+              confirmDisabled={note.trim().length < 3}
+              error={resolve.isError ? errorText(resolve.error) : null}
+              onConfirm={() => {
+                resolve.mutate();
+              }}
+              onClose={() => {
+                setOpen(false);
+              }}
+            >
+              <p>
+                Check the Sent folder of {m.sender} for this message to {m.recipient}. ColdOutbox never sends it again
+                automatically. A missing Sent item alone does not prove it was not sent.
+              </p>
+              <fieldset className="stack stack--tight">
+                <legend className="visually-hidden">Outcome</legend>
+                <label className="check">
+                  <input
+                    type="radio"
+                    name={`${noteId}-outcome`}
+                    checked={outcome === 'sent'}
+                    onChange={() => {
+                      setOutcome('sent');
+                    }}
+                  />{' '}
+                  It is in the Sent folder: it was sent
+                </label>
+                <label className="check">
+                  <input
+                    type="radio"
+                    name={`${noteId}-outcome`}
+                    checked={outcome === 'not_sent'}
+                    onChange={() => {
+                      setOutcome('not_sent');
+                    }}
+                  />{' '}
+                  It was not sent: cancel it and the steps after it
+                </label>
+              </fieldset>
+              <div className="field">
+                <label htmlFor={noteId}>What you checked</label>
+                <input
+                  id={noteId}
+                  className="input"
+                  maxLength={300}
+                  value={note}
+                  onChange={(e) => {
+                    setNote(e.target.value);
+                  }}
+                />
+              </div>
+            </ConfirmDialog>
+          </>
+        ) : null}
+      </td>
+    </tr>
+  );
+}

@@ -26,3 +26,5 @@ export * from './protection.ts';
 export * from './deliverability.ts';
 export * from './companies.ts';
 export * from './campaigns.ts';
+export * from './campaign-evaluate.ts';
+export * from './sending.ts';

@@ -49,6 +49,7 @@ import { AppError, blocklistSettings, isAppError, mailboxSettings, type Logger }
 import type pg from 'pg';
 import { registerAuthRoutes } from './auth-routes.ts';
 import { registerCampaignRoutes } from './campaign-routes.ts';
+import { registerSendingRoutes } from './sending-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
 import { registerProtectionRoutes } from './protection-routes.ts';
 import {
@@ -218,6 +219,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   // block cross-site requests before any handler, signed in or not.
   app.addHook('onRequest', async (request, reply) => {
     if (!request.url.startsWith('/api/') || !isUnsafeMethod(request.method)) return;
+    // S06: a recipient's one-click opt-out comes from their mail provider, without a session; the token is the authority.
+    if (request.url.startsWith(`${API_PREFIX}/opt-out/`)) return;
     const problem = checkOrigin(config, request.headers);
     if (problem) {
       request.log.info({ problem }, 'request from another origin refused');
@@ -451,7 +454,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     throw new Error('Simulated blocklist results cannot be used in production.');
   registerDeliverabilityRoutes(app, { tools, config, boss, blocklist });
   registerProtectionRoutes(app, { tools });
-  registerCampaignRoutes(app, { tools });
+  registerCampaignRoutes(app, { tools, outbound: mail.settings.outbound });
+  registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

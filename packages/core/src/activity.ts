@@ -77,6 +77,25 @@ export const ACTIVITY_ACTIONS = [
   'warning.acknowledged',
   'permission.recorded',
   'permission.withdrawn',
+  'sending.stopped',
+  'sending.resumed',
+  'sending.limit_changed',
+  'campaign.launched',
+  'campaign.approvals_applied',
+  'campaign.paused',
+  'campaign.resumed',
+  'campaign.cancelled',
+  'campaign.safety_paused',
+  'send.uncertain',
+  'send.refused',
+  'send.resolved',
+  'reply.requested',
+  'conversation.interested',
+  'placement.address_added',
+  'placement.address_removed',
+  'placement.requested',
+  'placement.observed',
+  'lead.opted_out',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -172,6 +191,25 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'warning.acknowledged': 'Quality warning acknowledged',
   'permission.recorded': 'Permission evidence recorded',
   'permission.withdrawn': 'Permission evidence withdrawn',
+  'sending.stopped': 'Emergency stop',
+  'sending.resumed': 'Sending resumed',
+  'sending.limit_changed': 'Workspace daily limit changed',
+  'campaign.launched': 'Campaign launched',
+  'campaign.approvals_applied': 'Approvals applied to a running campaign',
+  'campaign.paused': 'Campaign sending paused',
+  'campaign.resumed': 'Campaign sending resumed',
+  'campaign.cancelled': 'Campaign sending cancelled',
+  'campaign.safety_paused': 'Campaign paused by a safety rule',
+  'send.uncertain': 'Uncertain send held',
+  'send.refused': 'Provider refused a message',
+  'send.resolved': 'Uncertain send resolved',
+  'reply.requested': 'Manual reply confirmed',
+  'conversation.interested': 'Conversation marked interested',
+  'placement.address_added': 'Test address authorized',
+  'placement.address_removed': 'Test address removed',
+  'placement.requested': 'Placement test confirmed',
+  'placement.observed': 'Placement test result recorded',
+  'lead.opted_out': 'Recipient opted out',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -270,6 +308,36 @@ export const activityReason = {
   permissionRecorded: (n: number, basis: string) =>
     `Permission evidence recorded for ${counted(n, 'address', 'addresses')}: ${basis}.`,
   permissionWithdrawn: () => 'Permission evidence withdrawn, with a reason.',
+  sendingStopped: (inFlight: number) =>
+    `Emergency stop: no new message leaves this workspace. ${counted(inFlight, 'message')} already handed to a provider may still arrive.`,
+  sendingResumed: (scheduled: number, unresolved: number) =>
+    `Sending resumed after a stop. ${counted(scheduled, 'scheduled message')} will be checked again before each one goes out; ${counted(unresolved, 'uncertain message')} stay held.`,
+  limitChanged: (limit: number) => `Workspace daily limit set to ${count(limit)} messages.`,
+  campaignLaunched: (people: number, messages: number) =>
+    `Launched for ${counted(people, 'eligible, approved person', 'eligible, approved people')} (${counted(messages, 'planned message')}). Every message is checked again just before it goes out.`,
+  approvalsApplied: (added: number, refreshed: number) =>
+    `Approvals applied to the running campaign: ${counted(added, 'person', 'people')} added, ${counted(refreshed, 'held message')} returned to the schedule.`,
+  campaignPaused: () => 'Sending paused by a person. Nothing more goes out until it is resumed.',
+  campaignResumed: () => 'Sending resumed by a person. Every message is checked again before it goes out.',
+  campaignCancelled: (cancelled: number) =>
+    `Campaign sending cancelled. ${counted(cancelled, 'planned message')} will never be sent.`,
+  safetyPaused: (failures: number, sample: number) =>
+    `Paused automatically: ${counted(failures, 'permanent address failure')} among the last ${counted(sample, 'person', 'people')} contacted. A person must review it before resuming.`,
+  sendUncertain: () =>
+    'A message may or may not have reached the provider. It is held and never sent again automatically.',
+  sendRefused: (reason: string) => `The provider refused a message (${reason}). Nothing was sent.`,
+  sendResolved: (sent: boolean) =>
+    sent
+      ? 'An uncertain message was confirmed as sent by a person who checked the mailbox.'
+      : 'An uncertain message was recorded as not sent by a person who checked the mailbox. It is never resent.',
+  replyRequested: () => 'A manually written reply was confirmed and handed to the worker to send.',
+  interested: (messages: number) =>
+    `Marked as interested. One conversation (${counted(messages, 'message')}) opened for a person to forward in the provider's own interface. Nothing was forwarded automatically.`,
+  placementAddressAdded: () => 'An authorized test address was added for manual inbox placement tests.',
+  placementAddressRemoved: () => 'An authorized test address was removed.',
+  placementRequested: () => 'A manual inbox placement test was confirmed and handed to the worker to send.',
+  placementObserved: (folder: string) => `Placement test result recorded by a person: ${folder}.`,
+  optedOut: () => 'The recipient asked to stop through the opt-out link. The address is on the do-not-contact list.',
 };
 
 function count(n: number): string {

@@ -1,0 +1,1562 @@
+import { createHash } from 'node:crypto';
+import { z } from 'zod';
+import {
+  API_PREFIX,
+  campaignRun,
+  conversationOutbound,
+  errorBody,
+  intentPage,
+  interestedRequest,
+  launchRequest,
+  launchResult,
+  limitRequest,
+  notificationList,
+  observationRequest,
+  placementOverview,
+  placementRequest,
+  queuedIntent,
+  replyRequest,
+  resolveRequest,
+  resumePreview,
+  resumeRequest,
+  resumeResult,
+  runActionRequest,
+  sendingOverview,
+  stopRequest,
+  stopResult,
+  testAddressRequest,
+  type CampaignRun,
+  type ConversationOutbound,
+} from '@coldoutbox/contracts';
+import {
+  DISPATCH_REASON_TEXT,
+  INTENT_STATUS_TEXT,
+  LIMIT_SCOPE_TEXT,
+  OPT_OUT_FOOTER,
+  PLACEMENT_FOLDER_TEXT,
+  TEST_PROVIDER_TEXT,
+  WORKSPACE_DAILY_CEILING,
+  activityReason,
+  addressKey,
+  can,
+  cleanNote,
+  domainOf,
+  gradualDailyLimit,
+  isPersonalGoogleAddress,
+  nextSendTime,
+  plannedSteps,
+  replySubject,
+  settingsProblems,
+  spreadDueTimes,
+  todayIn,
+  type AuthResult,
+  type IntentStatus,
+  type PlacementFolder,
+} from '@coldoutbox/core';
+import {
+  addRecipientOptOut,
+  addTestAddress,
+  armIntent,
+  cancelOpenSteps,
+  claimOutreach,
+  claimedElsewhere,
+  emailHash,
+  evaluate,
+  findMailbox,
+  findOptOutToken,
+  fullyApproved,
+  getCampaign,
+  getIntent,
+  getSendingState,
+  heldCampaignIntents,
+  holdLaterSteps,
+  insertIntents,
+  insertPlacementTest,
+  intentByOperation,
+  intentCounts,
+  isSuppressed,
+  isTestAddress,
+  latestHandoff,
+  leadAddressExists,
+  leadIntents,
+  listIntents,
+  listMailboxOverview,
+  listNotifications,
+  listPlacementTests,
+  listTestAddresses,
+  loadContext,
+  dismissNotifications,
+  mailboxForSending,
+  markIntentSent,
+  readableMailboxIds,
+  rearmScheduled,
+  reasonCounts,
+  recordActivity,
+  recordHandoff,
+  recordObservation,
+  refreshHeldIntent,
+  releaseClaims,
+  removeTestAddress,
+  replyTarget,
+  reservationTotal,
+  leadEmailKey,
+  runningCampaignIds,
+  setDbContext,
+  resumeWorkspaceSending,
+  setIntentState,
+  setRunState,
+  setWorkspaceDailyLimit,
+  stopWorkspaceSending,
+  unfreezeGradual,
+  useOptOutToken,
+  withDbContext,
+  type CampaignContext,
+  type CampaignRow,
+  type Database,
+  type EvaluatedRecipient,
+  type IntentRow,
+  type NewIntent,
+  type Transaction,
+} from '@coldoutbox/db';
+import { AppError } from '@coldoutbox/runtime';
+import type { FastifyRequest } from 'fastify';
+import type { ApiApp } from './app.ts';
+import { sendingExplanation, type OutboundMode } from './campaign-routes.ts';
+import type { SessionTools, WorkspaceAccess } from './session.ts';
+import { workspaceParams } from './workspace-routes.ts';
+
+/**
+ * S06 routes: the emergency stop and workspace limit, campaign launch, pause,
+ * resume and cancel, the list of upcoming and finished messages, resolving an
+ * uncertain send, manual replies, the interested handoff, notifications,
+ * manual placement tests and the public one-click opt-out.
+ *
+ * The API never submits mail. It writes send intents and the worker sends
+ * them after repeating every check immediately before submission.
+ */
+
+const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
+const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
+const errorSchema = json(errorBody);
+const errors = { 401: errorSchema, 403: errorSchema, 404: errorSchema, 409: errorSchema, 422: errorSchema };
+
+const idParams = (...names: string[]) => ({
+  type: 'object',
+  properties: Object.fromEntries(names.map((n) => [n, { type: 'string', format: 'uuid' }])),
+  required: names,
+});
+const campaignParams = idParams('workspaceId', 'campaignId');
+type CampaignParams = { workspaceId: string; campaignId: string };
+
+const PAGE_SIZE = 50;
+const actor = (request: FastifyRequest) => request.auth?.session.displayName ?? 'Member';
+const iso = (v: string | null | undefined): string | null => (v ? new Date(v).toISOString() : null);
+
+const sendingOff = () =>
+  new AppError(
+    'sending_off',
+    'Sending is turned off on this server (OUTBOUND_SENDING=off). Nothing can be launched or sent.',
+    409,
+  );
+const stopped = () =>
+  new AppError(
+    'workspace_stopped',
+    'The emergency stop is on for this workspace. Resume sending first; nothing new leaves while it is on.',
+    409,
+  );
+
+function reasonText(reason: string | null): string | null {
+  if (!reason) return null;
+  if (reason in DISPATCH_REASON_TEXT) return DISPATCH_REASON_TEXT[reason as keyof typeof DISPATCH_REASON_TEXT];
+  if (reason.startsWith('limit_')) {
+    const text = (LIMIT_SCOPE_TEXT as Record<string, string | undefined>)[reason.slice(6)];
+    return `${text ?? 'A limit was reached.'} It goes out at the next allowed time.`;
+  }
+  if (reason === 'spacing') return 'Spaced out from the mailbox’s previous message.';
+  if (reason === 'waiting_for_sync') return 'Waiting for the mailbox to be refreshed, so replies are seen first.';
+  if (reason === 'waiting_for_sent_folder') return 'Waiting for the previous step to appear in the Sent folder.';
+  if (reason === 'no_outcome_recorded')
+    return 'The worker stopped before the provider’s answer was recorded. It is never resent automatically.';
+  return `Provider answer: ${reason.replace(/_/g, ' ')}.`;
+}
+
+const activity = (
+  tx: Transaction,
+  request: FastifyRequest,
+  access: WorkspaceAccess,
+  action: string,
+  reason: string,
+  subject: { type: 'campaign' | 'workspace' | 'conversation' | 'mailbox'; id: string; label: string },
+) =>
+  recordActivity(tx, {
+    workspaceId: access.workspaceId,
+    actorUserId: access.userId,
+    actorName: actor(request),
+    action,
+    reason,
+    subjectType: subject.type,
+    subjectId: subject.id,
+    subjectLabel: subject.label.slice(0, 200),
+    correlationId: request.id,
+  });
+
+function toIntentRow(i: IntentRow & { leadName?: string | null }) {
+  return {
+    id: i.id,
+    kind: i.kind,
+    step: i.step,
+    status: i.status,
+    statusLabel: INTENT_STATUS_TEXT[i.status],
+    reason: i.reason,
+    reasonText: reasonText(i.reason),
+    recipient: i.recipientEmail,
+    leadId: i.leadId,
+    leadName: i.leadName ?? null,
+    sender: i.senderEmail,
+    subject: i.subject,
+    dueAt: i.status === 'scheduled' ? i.dueAt : null,
+    submittedAt: i.submittedAt,
+    acceptedAt: i.acceptedAt,
+    sentAt: i.sentAt,
+    attempts: i.attempts,
+    simulated: i.simulated,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Launch plan: who would be launched now, and why not everyone
+// ---------------------------------------------------------------------------
+
+interface LaunchPlan {
+  ready: EvaluatedRecipient[];
+  refreshable: { intent: IntentRow; subject: string; body: string; fingerprint: string }[];
+  alreadyLaunched: number;
+  claimedElsewhere: number;
+  blockers: string[];
+  notes: string[];
+}
+
+async function launchPlan(
+  tx: Transaction,
+  ctx: CampaignContext,
+  outbound: OutboundMode,
+  stoppedNow: boolean,
+): Promise<LaunchPlan> {
+  const c = ctx.campaign;
+  const evaluated = await evaluate(tx, ctx);
+  const blockers: string[] = [];
+  const notes: string[] = [];
+  if (outbound === 'off') blockers.push(sendingExplanation(outbound));
+  if (stoppedNow) blockers.push('The emergency stop is on for this workspace.');
+  if (c.status !== 'draft') blockers.push('The campaign is archived.');
+  if (c.runState === 'cancelled')
+    blockers.push('The campaign’s sending was cancelled. Create a new campaign to write again.');
+  for (const p of settingsProblems(
+    c.name,
+    ctx.settings,
+    c.audienceCount,
+    todayIn(ctx.settings.schedule.timeZone, Date.now()),
+  ))
+    if (c.runState === 'not_launched' || p.section !== 'schedule' || p.field !== 'startDate') blockers.push(p.message);
+  if (nextSendTime(ctx.settings, Date.now()) === null)
+    blockers.push('No sending window is left before the end date. Change the schedule first.');
+
+  const launched = new Map<string, IntentRow[]>();
+  const rows = await listIntents(tx, c.workspaceId, { campaignId: c.id, kind: 'campaign', limit: 100_000, offset: 0 });
+  for (const i of rows.rows) if (i.leadId) launched.set(i.leadId, [...(launched.get(i.leadId) ?? []), i]);
+  const candidates = evaluated.filter((r) => r.eligibility.status === 'eligible' && fullyApproved(r));
+  const fresh = candidates.filter((r) => !launched.has(r.row.leadId));
+  const elsewhere = await claimedElsewhere(
+    tx,
+    c.workspaceId,
+    c.id,
+    fresh.map((r) => r.row.emailHash),
+  );
+  const ready = fresh.filter((r) => {
+    const m = r.sender;
+    if (!m || m.status !== 'connected' || !m.canSend) return false;
+    if (m.simulated !== (outbound === 'simulated')) return false;
+    return !elsewhere.has(r.row.emailHash);
+  });
+  const noSend = fresh.filter((r) => r.sender && !r.sender.canSend).length;
+  if (noSend > 0)
+    notes.push(
+      `${noSend.toLocaleString('en')} eligible, approved ${noSend === 1 ? 'person is' : 'people are'} assigned to a mailbox without send permission. An owner can choose Allow sending on the Mailboxes page.`,
+    );
+  const mismatch = fresh.filter((r) => r.sender && r.sender.simulated !== (outbound === 'simulated')).length;
+  if (mismatch > 0 && outbound !== 'off')
+    notes.push(
+      `${mismatch.toLocaleString('en')} assigned to a mailbox that does not match this server’s sending mode.`,
+    );
+  if (elsewhere.size > 0)
+    notes.push(
+      `${elsewhere.size.toLocaleString('en')} already being contacted by another campaign. Two campaigns never write to the same person.`,
+    );
+  const held = evaluated.length - candidates.length;
+  if (held > 0)
+    notes.push(
+      `${held.toLocaleString('en')} ${held === 1 ? 'person is' : 'people are'} not eligible or not fully approved and stay out. See the pre-launch checks.`,
+    );
+
+  // Held, unsent steps whose current version is approved now: Apply approvals puts them back.
+  const refreshable: LaunchPlan['refreshable'] = [];
+  const byLead = new Map(evaluated.map((r) => [r.row.leadId, r]));
+  for (const i of await heldCampaignIntents(tx, c.workspaceId, c.id)) {
+    const r = i.leadId ? byLead.get(i.leadId) : undefined;
+    const s = r?.steps.find((x) => x.step === i.step);
+    if (!r || !s || r.eligibility.status !== 'eligible' || s.state !== 'approved') continue;
+    if (r.sender?.id !== i.mailboxId) continue;
+    refreshable.push({ intent: i, subject: s.subject, body: s.body, fingerprint: s.fingerprint });
+  }
+  if (ready.length === 0 && refreshable.length === 0 && blockers.length === 0)
+    blockers.push(
+      launched.size > 0
+        ? 'Everyone eligible and approved is already launched.'
+        : 'Nobody is ready yet: a person must be eligible, have every planned message approved and a mailbox with send permission.',
+    );
+  return {
+    ready,
+    refreshable,
+    alreadyLaunched: launched.size,
+    claimedElsewhere: elsewhere.size,
+    blockers,
+    notes,
+  };
+}
+
+async function runView(
+  tx: Transaction,
+  access: WorkspaceAccess,
+  campaign: CampaignRow,
+  outbound: OutboundMode,
+): Promise<CampaignRun> {
+  const state = await getSendingState(tx, access.workspaceId);
+  const ctx = await loadContext(tx, campaign);
+  const plan = await launchPlan(tx, ctx, outbound, state.stoppedAt !== null);
+  const counts = await intentCounts(tx, access.workspaceId, { campaignId: campaign.id });
+  const reasons = await reasonCounts(tx, access.workspaceId, campaign.id);
+  const upcoming = await listIntents(tx, access.workspaceId, {
+    campaignId: campaign.id,
+    statuses: ['scheduled'],
+    limit: 1,
+    offset: 0,
+  });
+  const steps = plannedSteps(ctx.settings);
+  const safety = campaign.safetyEvidence as { rule?: string; failures?: number; sample?: number; at?: string } | null;
+  const canLaunch = can(access.role, 'campaigns.launch');
+  const r = campaign.runState;
+  return {
+    campaignId: campaign.id,
+    revision: campaign.revision,
+    runState: r,
+    launchedAt: iso(campaign.launchedAt),
+    pausedAt: iso(campaign.pausedAt),
+    pauseReason: campaign.pauseReason,
+    safety:
+      campaign.pauseReason === 'safety' && safety
+        ? {
+            rule: safety.rule ?? '',
+            failures: safety.failures ?? 0,
+            sample: safety.sample ?? 0,
+            at: safety.at ?? null,
+          }
+        : null,
+    gradual: {
+      enabled: Boolean(ctx.settings.gradual),
+      todayLimit: gradualDailyLimit(
+        ctx.settings,
+        campaign.launchedAt ? Date.parse(campaign.launchedAt) : Date.now(),
+        campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
+        Date.now(),
+      ),
+      frozen: campaign.gradualFrozenAt !== null,
+    },
+    outbound,
+    workspaceStopped: state.stoppedAt !== null,
+    readiness: {
+      ready: plan.ready.length,
+      messages: plan.ready.length * steps.length,
+      alreadyLaunched: plan.alreadyLaunched,
+      claimedElsewhere: plan.claimedElsewhere,
+      blockers: plan.blockers,
+      notes: plan.notes,
+    },
+    counts,
+    reasons: reasons.map((x) => ({
+      status: x.status,
+      reason: x.reason,
+      label: reasonText(x.reason) ?? x.reason,
+      count: x.n,
+    })),
+    nextDueAt: upcoming.rows[0]?.dueAt ?? null,
+    footer: OPT_OUT_FOOTER,
+    can: {
+      launch:
+        canLaunch &&
+        plan.blockers.length === 0 &&
+        (plan.ready.length > 0 || plan.refreshable.length > 0) &&
+        (r === 'not_launched' || r === 'running' || r === 'paused' || r === 'completed'),
+      pause: canLaunch && r === 'running',
+      resume: can(access.role, 'sending.resume') && r === 'paused',
+      cancel: canLaunch && (r === 'running' || r === 'paused'),
+      resolve: can(access.role, 'sending.resume'),
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Opt-out page (public, no login)
+// ---------------------------------------------------------------------------
+
+function page(title: string, body: string): string {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title>
+<style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:3rem auto;padding:0 1rem;color:#1d2433}button{font:inherit;padding:.6rem 1.1rem;border-radius:.4rem;border:1px solid #1d2433;background:#1d2433;color:#fff;cursor:pointer}button:focus-visible{outline:3px solid #6b8afd;outline-offset:2px}</style></head>
+<body><main><h1>${title}</h1>${body}</main></body></html>`;
+}
+
+const TOKEN = /^[A-Za-z0-9_-]{20,64}$/;
+
+// ---------------------------------------------------------------------------
+// Routes
+// ---------------------------------------------------------------------------
+
+export function registerSendingRoutes(
+  app: ApiApp,
+  deps: { tools: SessionTools; db: Database; outbound: OutboundMode },
+): void {
+  const { tools, db, outbound } = deps;
+  const ws = `${API_PREFIX}/workspaces/:workspaceId`;
+  const one = `${ws}/campaigns/:campaignId`;
+
+  const loadCampaign = async (tx: Transaction, access: WorkspaceAccess, id: string, lock = false) => {
+    const c = await getCampaign(tx, access.workspaceId, id, { lock });
+    if (!c) throw new AppError('campaign_not_found', 'This campaign does not exist in this workspace.', 404);
+    return c;
+  };
+
+  // ----- Workspace sending: overview, emergency stop, resume, limit --------
+
+  const overview = async (tx: Transaction, access: WorkspaceAccess) => {
+    const state = await getSendingState(tx, access.workspaceId);
+    const counts = await intentCounts(tx, access.workspaceId);
+    const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
+    const notes = can(access.role, 'notifications.view')
+      ? await listNotifications(tx, access.workspaceId, readable, { includeDismissed: false, limit: 1 })
+      : { open: 0, urgent: 0 };
+    return {
+      outbound,
+      outboundExplanation: sendingExplanation(outbound),
+      stop: {
+        stopped: state.stoppedAt !== null,
+        stoppedAt: state.stoppedAt,
+        stoppedBy: state.stoppedByName,
+        note: state.stopNote,
+        resumedAt: state.resumedAt,
+        resumedBy: state.resumedByName,
+        inFlight: counts.submitting,
+      },
+      dailyLimit: state.dailyLimit,
+      ceiling: WORKSPACE_DAILY_CEILING,
+      reserved24h: await reservedLastDay(tx, access.workspaceId),
+      counts,
+      notifications: { open: notes.open, urgent: notes.urgent },
+      can: {
+        stop: can(access.role, 'sending.stop'),
+        resume: can(access.role, 'sending.resume'),
+        setLimit: can(access.role, 'sending.limits'),
+      },
+    };
+  };
+
+  app.get<{ Params: { workspaceId: string } }>(
+    `${ws}/sending`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 200: json(sendingOverview), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'workspace.view', (tx, access) => overview(tx, access)),
+  );
+
+  // The emergency stop commits at once and never waits behind other work.
+  app.post<{ Params: { workspaceId: string } }>(
+    `${ws}/sending/stop`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, body: jsonInput(stopRequest), response: { 200: json(stopResult), ...errors } },
+    },
+    async (request) => {
+      const input = stopRequest.parse(request.body ?? {});
+      return tools.inWorkspace(request, request.params.workspaceId, 'sending.stop', async (tx, access) => {
+        const result = await stopWorkspaceSending(tx, {
+          workspaceId: access.workspaceId,
+          userId: access.userId,
+          note: cleanNote(input.note) ?? null,
+        });
+        if (result.changed) {
+          await activity(tx, request, access, 'sending.stopped', activityReason.sendingStopped(result.inFlight), {
+            type: 'workspace',
+            id: access.workspaceId,
+            label: 'Emergency stop',
+          });
+        }
+        return { stopped: true, inFlight: result.inFlight, parked: result.parked };
+      });
+    },
+  );
+
+  app.get<{ Params: { workspaceId: string } }>(
+    `${ws}/sending/resume-preview`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 200: json(resumePreview), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'sending.resume', async (tx, access) => {
+        const state = await getSendingState(tx, access.workspaceId);
+        const counts = await intentCounts(tx, access.workspaceId);
+        const running = (await listCampaignsRunning(tx, access.workspaceId)).length;
+        return {
+          stopped: state.stoppedAt !== null,
+          scheduled: counts.scheduled,
+          held: counts.held,
+          unknown: counts.unknown,
+          submitting: counts.submitting,
+          runningCampaigns: running,
+          explanation:
+            'Resuming puts scheduled messages back on the schedule. Each one is checked again just before it goes out, and limits pace them, so a backlog never leaves at once. Uncertain messages stay held.',
+        };
+      }),
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    `${ws}/sending/resume`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: workspaceParams,
+        body: jsonInput(resumeRequest),
+        response: { 200: json(resumeResult), ...errors },
+      },
+    },
+    async (request) => {
+      resumeRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'sending.resume', async (tx, access) => {
+        const result = await resumeWorkspaceSending(tx, { workspaceId: access.workspaceId, userId: access.userId });
+        if (result.changed) {
+          const counts = await intentCounts(tx, access.workspaceId);
+          await activity(
+            tx,
+            request,
+            access,
+            'sending.resumed',
+            activityReason.sendingResumed(result.rearmed, counts.unknown),
+            { type: 'workspace', id: access.workspaceId, label: 'Emergency stop' },
+          );
+        }
+        return { resumed: result.changed, rearmed: result.rearmed };
+      });
+    },
+  );
+
+  app.put<{ Params: { workspaceId: string } }>(
+    `${ws}/sending/limit`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: workspaceParams,
+        body: jsonInput(limitRequest),
+        response: { 200: json(sendingOverview), ...errors },
+      },
+    },
+    async (request) => {
+      const input = limitRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'sending.limits', async (tx, access) => {
+        await setWorkspaceDailyLimit(tx, access.workspaceId, Math.min(input.dailyLimit, WORKSPACE_DAILY_CEILING));
+        await activity(tx, request, access, 'sending.limit_changed', activityReason.limitChanged(input.dailyLimit), {
+          type: 'workspace',
+          id: access.workspaceId,
+          label: 'Sending limit',
+        });
+        return overview(tx, access);
+      });
+    },
+  );
+
+  // ----- Campaign run --------------------------------------------------------
+
+  app.get<{ Params: CampaignParams }>(
+    `${one}/sending`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(campaignRun), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'sending.view', async (tx, access) =>
+        runView(tx, access, await loadCampaign(tx, access, request.params.campaignId), outbound),
+      ),
+  );
+
+  // Launch, or apply new approvals to a running campaign. Only the eligible, approved set, after confirmation.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/launch`,
+    {
+      preHandler: tools.requireSession,
+      config: { rateLimit: { max: 20, timeWindow: 60_000 } },
+      schema: {
+        params: campaignParams,
+        body: jsonInput(launchRequest),
+        response: { 200: json(launchResult), ...errors },
+      },
+    },
+    async (request) => {
+      const input = launchRequest.parse(request.body);
+      if (outbound === 'off') throw sendingOff();
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.launch', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        if (campaign.revision !== input.expectedRevision)
+          throw new AppError(
+            'stale_revision',
+            'Someone changed this campaign after you opened it. Reload and check the launch again; nothing was launched.',
+            409,
+          );
+        const state = await getSendingState(tx, access.workspaceId, 'share');
+        if (state.stoppedAt) throw stopped();
+        const ctx = await loadContext(tx, campaign);
+        const plan = await launchPlan(tx, ctx, outbound, false);
+        if (plan.blockers.length > 0) throw new AppError('cannot_launch', plan.blockers[0] ?? 'Not ready.', 409);
+        if (plan.ready.length !== input.confirmPeople)
+          throw new AppError(
+            'launch_changed',
+            `The number of people ready changed from ${input.confirmPeople.toLocaleString('en')} to ${plan.ready.length.toLocaleString('en')} since you looked. Review it again; nothing was launched.`,
+            409,
+          );
+        const steps = plannedSteps(ctx.settings);
+        const now = Date.now();
+        // Spread first sends per mailbox through the sending windows; the worker still checks every limit.
+        const byMailbox = new Map<string, EvaluatedRecipient[]>();
+        for (const r of plan.ready) {
+          const id = r.sender?.id ?? '';
+          byMailbox.set(id, [...(byMailbox.get(id) ?? []), r]);
+        }
+        const domainsCount = new Map<string, number>();
+        for (const id of byMailbox.keys()) {
+          const d = plan.ready.find((r) => r.sender?.id === id)?.sender?.domain ?? '';
+          domainsCount.set(d, (domainsCount.get(d) ?? 0) + 1);
+        }
+        const perMailbox = (domain: string) =>
+          Math.max(
+            1,
+            Math.min(
+              ctx.settings.limits.mailboxDaily,
+              Math.floor(ctx.settings.limits.domainDaily / Math.max(1, domainsCount.get(domain) ?? 1)),
+              Math.floor(gradualDailyLimit(ctx.settings, now, null, now) / Math.max(1, byMailbox.size)),
+            ),
+          );
+        let added = 0;
+        const toArm: { id: string; at: Date }[] = [];
+        for (const [mailboxId, people] of byMailbox) {
+          const domain = people[0]?.sender?.domain ?? '';
+          const times = spreadDueTimes(ctx.settings, now, people.length, perMailbox(domain));
+          for (const [k, r] of people.entries()) {
+            const m = r.sender;
+            if (!m) continue;
+            if (
+              !(await claimOutreach(tx, {
+                workspaceId: access.workspaceId,
+                emailHash: r.row.emailHash,
+                campaignId: campaign.id,
+                leadId: r.row.leadId,
+              }))
+            )
+              continue;
+            const due = times[k];
+            const items: NewIntent[] = r.steps
+              .filter((s) => steps.includes(s.step))
+              .map((s) => ({
+                kind: 'campaign' as const,
+                campaignId: campaign.id,
+                leadId: r.row.leadId,
+                step: s.step,
+                mailboxId,
+                senderEmail: m.email,
+                senderDomain: m.domain,
+                recipientEmail: r.row.email,
+                emailHash: r.row.emailHash,
+                companyKey: r.row.personal ? null : r.row.companyGroup,
+                subject: s.subject,
+                body: s.body,
+                fingerprint: s.fingerprint,
+                status: s.step === 'initial' ? (due === undefined ? 'held' : 'scheduled') : 'waiting',
+                reason: s.step === 'initial' && due === undefined ? 'schedule_ended' : null,
+                dueAt: s.step === 'initial' && due !== undefined ? new Date(due) : null,
+                simulated: m.simulated,
+              }));
+            const ids = await insertIntents(tx, access.workspaceId, items);
+            if (ids.length > 0) added += 1;
+            const initial = await leadIntents(tx, access.workspaceId, campaign.id, r.row.leadId);
+            const first = initial.find((i) => i.step === 'initial' && i.status === 'scheduled');
+            if (first?.dueAt) toArm.push({ id: first.id, at: new Date(first.dueAt) });
+          }
+        }
+        let refreshed = 0;
+        for (const x of plan.refreshable) {
+          const previousSent =
+            x.intent.step === 'initial'
+              ? true
+              : (await leadIntents(tx, access.workspaceId, campaign.id, x.intent.leadId ?? '')).some(
+                  (i) =>
+                    i.step === (x.intent.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
+                );
+          const due =
+            x.intent.step === 'initial'
+              ? new Date(nextSendTime(ctx.settings, now) ?? now)
+              : previousSent
+                ? new Date(now)
+                : null;
+          if (
+            await refreshHeldIntent(tx, {
+              workspaceId: access.workspaceId,
+              intentId: x.intent.id,
+              subject: x.subject,
+              body: x.body,
+              fingerprint: x.fingerprint,
+              status: due ? 'scheduled' : 'waiting',
+              dueAt: due,
+            })
+          ) {
+            refreshed += 1;
+            if (due) toArm.push({ id: x.intent.id, at: due });
+          }
+        }
+        const first = campaign.runState === 'not_launched' || campaign.runState === 'completed';
+        if (first)
+          await setRunState(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            state: 'running',
+            userId: access.userId,
+            launch: true,
+          });
+        const runningNow = first || campaign.runState === 'running';
+        if (runningNow) for (const a of toArm) await armIntent(tx, access.workspaceId, a.id, a.at);
+        await activity(
+          tx,
+          request,
+          access,
+          first ? 'campaign.launched' : 'campaign.approvals_applied',
+          first
+            ? activityReason.campaignLaunched(added, added * steps.length)
+            : activityReason.approvalsApplied(added, refreshed),
+          { type: 'campaign', id: campaign.id, label: campaign.name },
+        );
+        const fresh = await loadCampaign(tx, access, campaign.id);
+        return { added, refreshed, run: await runView(tx, access, fresh, outbound) };
+      });
+    },
+  );
+
+  const runAction = (path: 'pause' | 'resume' | 'cancel') =>
+    app.post<{ Params: CampaignParams }>(
+      `${one}/sending/${path}`,
+      {
+        preHandler: tools.requireSession,
+        schema: {
+          params: campaignParams,
+          body: jsonInput(runActionRequest),
+          response: { 200: json(campaignRun), ...errors },
+        },
+      },
+      async (request) => {
+        const input = runActionRequest.parse(request.body ?? {});
+        const permission = path === 'resume' ? 'sending.resume' : 'campaigns.launch';
+        return tools.inWorkspace(request, request.params.workspaceId, permission, async (tx, access) => {
+          const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+          const base = { workspaceId: access.workspaceId, campaignId: campaign.id, userId: access.userId };
+          const label = { type: 'campaign' as const, id: campaign.id, label: campaign.name };
+          if (path === 'pause') {
+            if (campaign.runState !== 'running')
+              throw new AppError('not_running', 'This campaign is not sending, so it cannot be paused.', 409);
+            await setRunState(tx, { ...base, state: 'paused', pauseReason: 'manual' });
+            await activity(tx, request, access, 'campaign.paused', activityReason.campaignPaused(), label);
+          } else if (path === 'resume') {
+            if (campaign.runState !== 'paused') throw new AppError('not_paused', 'This campaign is not paused.', 409);
+            const note = cleanNote(input.note);
+            if (campaign.pauseReason === 'safety' && (!note || note.length < 3))
+              throw new AppError(
+                'review_required',
+                'A safety pause needs a review. Say what you checked, in a few words, before resuming.',
+                422,
+              );
+            const state = await getSendingState(tx, access.workspaceId);
+            await setRunState(tx, { ...base, state: 'running', safetyEvidence: null });
+            if (campaign.pauseReason === 'safety') await unfreezeGradual(tx, access.workspaceId, campaign.id);
+            // Held, unsent steps get every check again; anything still blocked is held again with its reason.
+            for (const h of await heldCampaignIntents(tx, access.workspaceId, campaign.id)) {
+              if (h.reason === 'approval_changed') continue;
+              const ready =
+                h.step === 'initial' ||
+                (await leadIntents(tx, access.workspaceId, campaign.id, h.leadId ?? '')).some(
+                  (i) => i.step === (h.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
+                );
+              await setIntentState(tx, access.workspaceId, h.id, {
+                status: ready ? 'scheduled' : 'waiting',
+                reason: null,
+                dueAt: ready ? new Date() : null,
+              });
+            }
+            if (!state.stoppedAt) await rearmScheduled(tx, access.workspaceId, campaign.id);
+            await activity(tx, request, access, 'campaign.resumed', activityReason.campaignResumed(), label);
+          } else {
+            if (campaign.runState !== 'running' && campaign.runState !== 'paused')
+              throw new AppError('not_running', 'This campaign is not sending.', 409);
+            const cancelled = await cancelOpenSteps(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: campaign.id,
+              reason: 'campaign_cancelled',
+            });
+            await releaseClaims(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: campaign.id,
+              reason: 'campaign_cancelled',
+            });
+            await setRunState(tx, { ...base, state: 'cancelled' });
+            await activity(
+              tx,
+              request,
+              access,
+              'campaign.cancelled',
+              activityReason.campaignCancelled(cancelled.length),
+              label,
+            );
+          }
+          return runView(tx, access, await loadCampaign(tx, access, campaign.id), outbound);
+        });
+      },
+    );
+  runAction('pause');
+  runAction('resume');
+  runAction('cancel');
+
+  app.get<{ Params: CampaignParams; Querystring: { status?: string; page?: string } }>(
+    `${one}/sending/messages`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        querystring: {
+          type: 'object',
+          properties: {
+            status: { type: 'string', enum: ['upcoming', 'held', 'unknown', 'sent', 'failed', 'cancelled', 'all'] },
+            page: { type: 'string', pattern: '^[1-9][0-9]{0,4}$' },
+          },
+          additionalProperties: false,
+        },
+        response: { 200: json(intentPage), ...errors },
+      },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'sending.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const status = request.query.status ?? 'upcoming';
+        const statuses: IntentStatus[] | undefined =
+          status === 'upcoming'
+            ? ['scheduled', 'waiting', 'submitting', 'accepted']
+            : status === 'held'
+              ? ['held']
+              : status === 'unknown'
+                ? ['unknown']
+                : status === 'sent'
+                  ? ['sent']
+                  : status === 'failed'
+                    ? ['failed']
+                    : status === 'cancelled'
+                      ? ['cancelled']
+                      : undefined;
+        const page = Number(request.query.page ?? '1');
+        const list = await listIntents(tx, access.workspaceId, {
+          campaignId: campaign.id,
+          ...(statuses ? { statuses } : {}),
+          limit: PAGE_SIZE,
+          offset: (page - 1) * PAGE_SIZE,
+        });
+        return {
+          rows: list.rows.map(toIntentRow),
+          total: list.total,
+          page,
+          pageSize: PAGE_SIZE,
+          pageCount: Math.max(1, Math.ceil(list.total / PAGE_SIZE)),
+        };
+      }),
+  );
+
+  // A person checked the mailbox and records what happened to an uncertain send. It is never resent.
+  app.post<{ Params: { workspaceId: string; intentId: string } }>(
+    `${ws}/sending/intents/:intentId/resolve`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: idParams('workspaceId', 'intentId'),
+        body: jsonInput(resolveRequest),
+        response: { 200: json(queuedIntent), ...errors },
+      },
+    },
+    async (request) => {
+      const input = resolveRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'sending.resume', async (tx, access) => {
+        const intent = await getIntent(tx, access.workspaceId, request.params.intentId, { lock: true });
+        if (!intent) throw new AppError('message_not_found', 'This message does not exist in this workspace.', 404);
+        if (intent.status !== 'unknown' && intent.status !== 'accepted')
+          throw new AppError('not_uncertain', 'Only an uncertain or unconfirmed message can be resolved by hand.', 409);
+        if (input.outcome === 'sent') {
+          await markIntentSent(tx, {
+            workspaceId: access.workspaceId,
+            intentId: intent.id,
+            conversationId: null,
+            providerThreadId: null,
+            internetMessageId: null,
+            sentAt: new Date(intent.submittedAt ?? Date.now()),
+          });
+          // Without evidence of the conversation, later steps cannot stay in the same thread.
+          if (intent.campaignId && intent.leadId && !intent.providerThreadId)
+            await holdLaterSteps(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: intent.campaignId,
+              leadId: intent.leadId,
+              reason: 'no_thread',
+            });
+        } else {
+          await setIntentState(tx, access.workspaceId, intent.id, { status: 'cancelled', reason: 'resolved_not_sent' });
+          if (intent.campaignId && intent.leadId)
+            await cancelOpenSteps(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: intent.campaignId,
+              leadId: intent.leadId,
+              reason: 'previous_step_uncertain',
+            });
+        }
+        await activity(tx, request, access, 'send.resolved', activityReason.sendResolved(input.outcome === 'sent'), {
+          type: intent.campaignId ? 'campaign' : 'mailbox',
+          id: intent.campaignId ?? intent.mailboxId,
+          label: intent.campaignId ? 'Campaign message' : intent.senderDomain,
+        });
+        const after = await getIntent(tx, access.workspaceId, intent.id);
+        return { intentId: intent.id, status: after?.status ?? intent.status, repeated: false };
+      });
+    },
+  );
+
+  // ----- Notifications -------------------------------------------------------
+
+  app.get<{ Params: { workspaceId: string }; Querystring: { all?: string } }>(
+    `${ws}/notifications`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: workspaceParams,
+        querystring: {
+          type: 'object',
+          properties: { all: { type: 'string', enum: ['1', '0'] } },
+          additionalProperties: false,
+        },
+        response: { 200: json(notificationList), ...errors },
+      },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'notifications.view', async (tx, access) => {
+        const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
+        const list = await listNotifications(tx, access.workspaceId, readable, {
+          includeDismissed: request.query.all === '1',
+          limit: 100,
+        });
+        return { notifications: list.rows, open: list.open, urgent: list.urgent };
+      }),
+  );
+
+  app.post<{ Params: { workspaceId: string; notificationId: string } }>(
+    `${ws}/notifications/:notificationId/dismiss`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: idParams('workspaceId', 'notificationId'), response: { 204: { type: 'null' }, ...errors } },
+    },
+    async (request, reply) => {
+      await tools.inWorkspace(request, request.params.workspaceId, 'notifications.view', async (tx, access) => {
+        const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
+        await dismissNotifications(tx, access.workspaceId, readable, access.userId, request.params.notificationId);
+      });
+      return reply.status(204).send();
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    `${ws}/notifications/dismiss-all`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 204: { type: 'null' }, ...errors } },
+    },
+    async (request, reply) => {
+      await tools.inWorkspace(request, request.params.workspaceId, 'notifications.view', async (tx, access) => {
+        const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
+        await dismissNotifications(tx, access.workspaceId, readable, access.userId, null);
+      });
+      return reply.status(204).send();
+    },
+  );
+
+  // ----- Inbox: manual replies and interested handoff ------------------------
+
+  const conversationParams = idParams('workspaceId', 'conversationId');
+  type ConversationParams = { workspaceId: string; conversationId: string };
+  const conversationNotFound = () =>
+    new AppError('conversation_not_found', 'This conversation does not exist, or you cannot read its mailbox.', 404);
+
+  const outboundView = async (
+    tx: Transaction,
+    access: WorkspaceAccess,
+    conversationId: string,
+  ): Promise<ConversationOutbound> => {
+    const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
+    const target = await replyTarget(tx, access.workspaceId, conversationId);
+    if (!target || !readable.includes(target.mailboxId)) throw conversationNotFound();
+    const mailbox = await mailboxForSending(tx, access.workspaceId, target.mailboxId);
+    const full = await findMailbox(tx, access.workspaceId, target.mailboxId);
+    const state = await getSendingState(tx, access.workspaceId);
+    const recipient = await recipientFor(tx, access.workspaceId, target);
+    const blockers: string[] = [];
+    if (!can(access.role, 'inbox.reply')) blockers.push('Your role cannot send replies.');
+    if (outbound === 'off') blockers.push(sendingExplanation(outbound));
+    if (state.stoppedAt) blockers.push('The emergency stop is on for this workspace.');
+    if (!mailbox || mailbox.status !== 'connected') blockers.push('The mailbox is not connected.');
+    else {
+      if (!mailbox.canSend)
+        blockers.push('The mailbox was connected without send permission. An owner can allow sending.');
+      if (mailbox.held) blockers.push('The mailbox is on hold.');
+      if (mailbox.simulated !== (outbound === 'simulated') && outbound !== 'off')
+        blockers.push('The mailbox does not match this server’s sending mode.');
+    }
+    if (!recipient) blockers.push('There is no one to reply to in this conversation.');
+    else if (await isSuppressed(tx, access.workspaceId, emailHash(access.workspaceId, recipient)))
+      blockers.push('The address is on the do-not-contact list.');
+    const replies = await listIntents(tx, access.workspaceId, {
+      kind: 'reply',
+      conversationId,
+      limit: 20,
+      offset: 0,
+    });
+    const handoff = await latestHandoff(tx, access.workspaceId, conversationId);
+    const simulated = full?.simulated ?? true;
+    const provider = full?.provider ?? 'google';
+    const providerLink = simulated
+      ? null
+      : provider === 'google'
+        ? `https://mail.google.com/mail/u/${encodeURIComponent(full?.email ?? '')}/#all/${encodeURIComponent(target.providerThreadId)}`
+        : target.lastMessage
+          ? `https://outlook.office.com/mail/deeplink/read/${encodeURIComponent(target.lastMessage.providerMessageId)}`
+          : null;
+    return {
+      canReply: blockers.length === 0,
+      blockers,
+      sender: full?.email ?? null,
+      recipient,
+      subject: replySubject(target.subject),
+      replies: replies.rows.map((r) => ({
+        id: r.id,
+        status: r.status,
+        statusLabel: INTENT_STATUS_TEXT[r.status],
+        reasonText: reasonText(r.reason),
+        preview: r.body.replace(/\s+/g, ' ').slice(0, 160),
+        createdAt: r.createdAt,
+        sentAt: r.sentAt,
+      })),
+      handoff: handoff
+        ? { markedAt: handoff.markedAt, markedBy: handoff.markedByName, messageCount: handoff.messageCount }
+        : null,
+      canHandoff: can(access.role, 'inbox.reply'),
+      providerLink,
+      provider,
+      simulated,
+      messageCount: target.messageCount,
+    };
+  };
+
+  app.get<{ Params: ConversationParams }>(
+    `${ws}/inbox/conversations/:conversationId/outbound`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: conversationParams, response: { 200: json(conversationOutbound), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'inbox.read', (tx, access) =>
+        outboundView(tx, access, request.params.conversationId),
+      ),
+  );
+
+  // A manually written reply, confirmed by a person, handed to the worker. Same checks as every other send.
+  app.post<{ Params: ConversationParams }>(
+    `${ws}/inbox/conversations/:conversationId/reply`,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 65536,
+      config: { rateLimit: { max: 30, timeWindow: 60_000 } },
+      schema: {
+        params: conversationParams,
+        body: jsonInput(replyRequest),
+        response: { 202: json(queuedIntent), ...errors },
+      },
+    },
+    async (request, reply) => {
+      const input = replyRequest.parse(request.body);
+      const body = input.body.replace(/\r\n?/g, '\n');
+      if (!body.trim()) throw new AppError('body_required', 'Write the reply first.', 422);
+      const result = await tools.inWorkspace(request, request.params.workspaceId, 'inbox.reply', async (tx, access) => {
+        const existing = await intentByOperation(tx, access.workspaceId, input.operationKey);
+        if (existing) {
+          if (existing.conversationId !== request.params.conversationId || existing.body !== body)
+            throw new AppError('operation_conflict', 'This request key was already used for a different reply.', 409);
+          return { intentId: existing.id, status: existing.status, repeated: true };
+        }
+        const view = await outboundView(tx, access, request.params.conversationId);
+        if (!view.canReply) throw new AppError('cannot_reply', view.blockers[0] ?? 'This reply cannot be sent.', 409);
+        const target = await replyTarget(tx, access.workspaceId, request.params.conversationId);
+        const mailbox = target ? await mailboxForSending(tx, access.workspaceId, target.mailboxId) : null;
+        if (!target || !mailbox || !view.recipient) throw conversationNotFound();
+        const last = target.lastMessage;
+        const [id] = await insertIntents(tx, access.workspaceId, [
+          {
+            kind: 'reply',
+            operationKey: input.operationKey,
+            requestedBy: access.userId,
+            mailboxId: mailbox.id,
+            senderEmail: mailbox.email,
+            senderDomain: mailbox.domain,
+            recipientEmail: view.recipient,
+            emailHash: emailHash(access.workspaceId, view.recipient),
+            subject: view.subject,
+            body,
+            conversationId: request.params.conversationId,
+            providerThreadId: target.providerThreadId,
+            inReplyTo: last?.internetMessageId ?? null,
+            referenceIds: [...(last?.references ?? []), ...(last?.internetMessageId ? [last.internetMessageId] : [])],
+            replyToProviderMessageId: last?.providerMessageId ?? null,
+            status: 'scheduled',
+            dueAt: new Date(),
+            simulated: mailbox.simulated,
+          },
+        ]);
+        if (!id) throw new AppError('operation_conflict', 'This reply was already requested.', 409);
+        await armIntent(tx, access.workspaceId, id, new Date());
+        // A person took over the conversation: automatic follow-ups to its leads stop.
+        for (const leadId of target.leadIds)
+          await cancelOpenSteps(tx, { workspaceId: access.workspaceId, leadId, reason: 'manual_reply' });
+        await activity(tx, request, access, 'reply.requested', activityReason.replyRequested(), {
+          type: 'conversation',
+          id: request.params.conversationId,
+          label: 'Manual reply',
+        });
+        return { intentId: id, status: 'scheduled' as const, repeated: false };
+      });
+      return reply.status(202).send(result);
+    },
+  );
+
+  // Interested: a person moves exactly this conversation to their own mail by hand. Nothing is forwarded here.
+  app.post<{ Params: ConversationParams }>(
+    `${ws}/inbox/conversations/:conversationId/interested`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: conversationParams,
+        body: jsonInput(interestedRequest),
+        response: { 200: json(conversationOutbound), ...errors },
+      },
+    },
+    async (request) => {
+      interestedRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'inbox.reply', async (tx, access) => {
+        const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
+        const target = await replyTarget(tx, access.workspaceId, request.params.conversationId);
+        if (!target || !readable.includes(target.mailboxId)) throw conversationNotFound();
+        await recordHandoff(tx, {
+          workspaceId: access.workspaceId,
+          conversationId: request.params.conversationId,
+          mailboxId: target.mailboxId,
+          leadId: target.leadIds[0] ?? null,
+          messageCount: target.messageCount,
+          userId: access.userId,
+        });
+        for (const leadId of target.leadIds)
+          await cancelOpenSteps(tx, { workspaceId: access.workspaceId, leadId, reason: 'interested' });
+        await activity(tx, request, access, 'conversation.interested', activityReason.interested(target.messageCount), {
+          type: 'conversation',
+          id: request.params.conversationId,
+          label: 'Interested',
+        });
+        return outboundView(tx, access, request.params.conversationId);
+      });
+    },
+  );
+
+  // ----- Manual placement tests (2.04) ----------------------------------------
+
+  const placementView = async (tx: Transaction, access: WorkspaceAccess) => {
+    const mailboxes = await listMailboxOverview(tx, access.workspaceId);
+    const facts = await Promise.all(mailboxes.map((m) => mailboxForSending(tx, access.workspaceId, m.id)));
+    const tests = await listPlacementTests(tx, access.workspaceId);
+    const addresses = await listTestAddresses(tx, access.workspaceId);
+    return {
+      addresses: addresses.map((a) => ({ id: a.id, address: a.address, addedAt: a.addedAt, addedBy: a.addedByName })),
+      tests: tests.map((t) => ({
+        id: t.id,
+        sender: t.senderEmail,
+        senderDomain: t.senderDomain,
+        address: t.address,
+        status: t.status,
+        statusLabel: INTENT_STATUS_TEXT[t.status],
+        reasonText: reasonText(t.reason),
+        acceptedAt: t.acceptedAt,
+        observed:
+          t.observedFolder && t.observedOn
+            ? {
+                folder: t.observedFolder as PlacementFolder,
+                folderLabel: PLACEMENT_FOLDER_TEXT[t.observedFolder as PlacementFolder],
+                testProvider:
+                  (TEST_PROVIDER_TEXT as Record<string, string | undefined>)[t.testProvider ?? ''] ?? 'Other provider',
+                observedOn: t.observedOn,
+                spf: (t.spf ?? 'not_checked') as AuthResult,
+                dkim: (t.dkim ?? 'not_checked') as AuthResult,
+                dmarc: (t.dmarc ?? 'not_checked') as AuthResult,
+                note: t.note,
+                observedBy: t.observedByName,
+              }
+            : null,
+        createdAt: t.createdAt,
+        createdBy: t.createdByName,
+      })),
+      mailboxes: facts
+        .filter((m): m is NonNullable<typeof m> => m !== null)
+        .map((m) => ({
+          id: m.id,
+          email: m.email,
+          canSend: m.canSend,
+          connected: m.status === 'connected',
+          simulated: m.simulated,
+        })),
+      outbound,
+      can: {
+        manageAddresses: can(access.role, 'deliverability.manage'),
+        send: can(access.role, 'placement.test') && outbound !== 'off',
+      },
+    };
+  };
+
+  app.get<{ Params: { workspaceId: string } }>(
+    `${ws}/placement-tests`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 200: json(placementOverview), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'deliverability.view', (tx, access) =>
+        placementView(tx, access),
+      ),
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    `${ws}/placement-tests/addresses`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: workspaceParams,
+        body: jsonInput(testAddressRequest),
+        response: { 200: json(placementOverview), ...errors },
+      },
+    },
+    async (request) => {
+      const input = testAddressRequest.parse(request.body);
+      const address = addressKey(input.address);
+      if (!address) throw new AppError('invalid_address', 'Enter one email address.', 422);
+      if (isPersonalGoogleAddress(address))
+        throw new AppError('personal_address', 'Personal Gmail addresses are never used for tests.', 422);
+      return tools.inWorkspace(request, request.params.workspaceId, 'deliverability.manage', async (tx, access) => {
+        if (await leadAddressExists(tx, access.workspaceId, address))
+          throw new AppError(
+            'lead_address',
+            'This address belongs to a lead. A campaign audience is never used as a test audience.',
+            422,
+          );
+        if (await addTestAddress(tx, access.workspaceId, address, access.userId))
+          await activity(tx, request, access, 'placement.address_added', activityReason.placementAddressAdded(), {
+            type: 'workspace',
+            id: access.workspaceId,
+            label: 'Placement test addresses',
+          });
+        return placementView(tx, access);
+      });
+    },
+  );
+
+  app.delete<{ Params: { workspaceId: string; addressId: string } }>(
+    `${ws}/placement-tests/addresses/:addressId`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: idParams('workspaceId', 'addressId'), response: { 200: json(placementOverview), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'deliverability.manage', async (tx, access) => {
+        if (await removeTestAddress(tx, access.workspaceId, request.params.addressId, access.userId))
+          await activity(tx, request, access, 'placement.address_removed', activityReason.placementAddressRemoved(), {
+            type: 'workspace',
+            id: access.workspaceId,
+            label: 'Placement test addresses',
+          });
+        return placementView(tx, access);
+      }),
+  );
+
+  app.post<{ Params: { workspaceId: string } }>(
+    `${ws}/placement-tests`,
+    {
+      preHandler: tools.requireSession,
+      bodyLimit: 32768,
+      config: { rateLimit: { max: 10, timeWindow: 60_000 } },
+      schema: {
+        params: workspaceParams,
+        body: jsonInput(placementRequest),
+        response: { 202: json(queuedIntent), ...errors },
+      },
+    },
+    async (request, reply) => {
+      const input = placementRequest.parse(request.body);
+      if (outbound === 'off') throw sendingOff();
+      const address = addressKey(input.address);
+      if (!address) throw new AppError('invalid_address', 'Enter one email address.', 422);
+      const result = await tools.inWorkspace(
+        request,
+        request.params.workspaceId,
+        'placement.test',
+        async (tx, access) => {
+          const existing = await intentByOperation(tx, access.workspaceId, input.operationKey);
+          if (existing) return { intentId: existing.id, status: existing.status, repeated: true };
+          const state = await getSendingState(tx, access.workspaceId);
+          if (state.stoppedAt) throw stopped();
+          if (!(await isTestAddress(tx, access.workspaceId, address)) || isPersonalGoogleAddress(address))
+            throw new AppError(
+              'test_address_not_allowed',
+              'Tests go only to addresses an owner authorized for placement tests.',
+              422,
+            );
+          const mailbox = await mailboxForSending(tx, access.workspaceId, input.mailboxId);
+          if (!mailbox || mailbox.status !== 'connected')
+            throw new AppError('mailbox_not_connected', 'Choose a connected mailbox.', 409);
+          if (!mailbox.canSend)
+            throw new AppError('no_send_permission', 'This mailbox was connected without send permission.', 409);
+          if (mailbox.held) throw new AppError('mailbox_held', 'This mailbox is on hold.', 409);
+          const [id] = await insertIntents(tx, access.workspaceId, [
+            {
+              kind: 'placement_test',
+              operationKey: input.operationKey,
+              requestedBy: access.userId,
+              mailboxId: mailbox.id,
+              senderEmail: mailbox.email,
+              senderDomain: mailbox.domain,
+              recipientEmail: address,
+              emailHash: emailHash(access.workspaceId, address),
+              subject: input.subject.replace(/[\r\n]+/g, ' ').trim(),
+              body: input.body.replace(/\r\n?/g, '\n'),
+              status: 'scheduled',
+              dueAt: new Date(),
+              simulated: mailbox.simulated,
+            },
+          ]);
+          if (!id) throw new AppError('operation_conflict', 'This test was already requested.', 409);
+          await insertPlacementTest(tx, {
+            workspaceId: access.workspaceId,
+            intentId: id,
+            mailboxId: mailbox.id,
+            senderDomain: domainOf(mailbox.email),
+            address,
+            userId: access.userId,
+          });
+          await armIntent(tx, access.workspaceId, id, new Date());
+          await activity(tx, request, access, 'placement.requested', activityReason.placementRequested(), {
+            type: 'mailbox',
+            id: mailbox.id,
+            label: mailbox.domain,
+          });
+          return { intentId: id, status: 'scheduled' as const, repeated: false };
+        },
+      );
+      return reply.status(202).send(result);
+    },
+  );
+
+  app.post<{ Params: { workspaceId: string; testId: string } }>(
+    `${ws}/placement-tests/:testId/observation`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: idParams('workspaceId', 'testId'),
+        body: jsonInput(observationRequest),
+        response: { 200: json(placementOverview), ...errors },
+      },
+    },
+    async (request) => {
+      const input = observationRequest.parse(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'placement.test', async (tx, access) => {
+        const ok = await recordObservation(tx, {
+          workspaceId: access.workspaceId,
+          testId: request.params.testId,
+          folder: input.folder,
+          testProvider: input.testProvider,
+          observedOn: input.observedOn,
+          spf: input.spf,
+          dkim: input.dkim,
+          dmarc: input.dmarc,
+          note: cleanNote(input.note) ?? null,
+          userId: access.userId,
+        });
+        if (!ok) throw new AppError('test_not_found', 'This placement test does not exist in this workspace.', 404);
+        await activity(
+          tx,
+          request,
+          access,
+          'placement.observed',
+          activityReason.placementObserved(PLACEMENT_FOLDER_TEXT[input.folder]),
+          {
+            type: 'workspace',
+            id: access.workspaceId,
+            label: 'Placement test',
+          },
+        );
+        return placementView(tx, access);
+      });
+    },
+  );
+
+  // ----- Public one-click opt-out (RFC 8058) ----------------------------------
+  //
+  // A GET only shows a confirmation page; it never unsubscribes by itself. A
+  // POST with the token (from that page or from a mail client's one-click
+  // button) adds the address to the do-not-contact list. No login, no
+  // scripts, no redirects; the token is never logged (logger scrubs the path).
+
+  void app.register((scope, _options, ready) => {
+    scope.addContentTypeParser(
+      ['application/x-www-form-urlencoded', 'multipart/form-data'],
+      { parseAs: 'string', bodyLimit: 2048 },
+      (_request, body, done) => {
+        done(null, String(body));
+      },
+    );
+    const tokenParams = {
+      type: 'object',
+      properties: { token: { type: 'string', maxLength: 64 } },
+      required: ['token'],
+    } as const;
+
+    scope.get<{ Params: { token: string } }>(
+      `${API_PREFIX}/opt-out/:token`,
+      { config: { rateLimit: { max: 30, timeWindow: 60_000 } }, schema: { params: tokenParams } },
+      async (request, reply) => {
+        reply
+          .header('referrer-policy', 'no-referrer')
+          .header('cache-control', 'no-store')
+          .type('text/html; charset=utf-8');
+        const token = request.params.token;
+        const found = TOKEN.test(token) ? await lookup(token) : null;
+        if (!found)
+          return reply
+            .status(404)
+            .send(
+              page(
+                'This link is not valid',
+                '<p>The link may be incomplete. You can also reply to the message and ask not to be contacted again.</p>',
+              ),
+            );
+        if (found.usedAt)
+          return page(
+            'You will not hear from us again',
+            '<p>Your request was already recorded. Nothing more will be sent to this address.</p>',
+          );
+        return page(
+          'Stop receiving these messages?',
+          `<p>Confirm, and this address will not be contacted again from this workspace.</p><form method="post"><input type="hidden" name="confirm" value="1"><button type="submit">Yes, stop contacting me</button></form>`,
+        );
+      },
+    );
+
+    scope.post<{ Params: { token: string }; Body: unknown }>(
+      `${API_PREFIX}/opt-out/:token`,
+      { config: { rateLimit: { max: 30, timeWindow: 60_000 } }, schema: { params: tokenParams } },
+      async (request, reply) => {
+        reply
+          .header('referrer-policy', 'no-referrer')
+          .header('cache-control', 'no-store')
+          .type('text/html; charset=utf-8');
+        const token = request.params.token;
+        const body = typeof request.body === 'string' ? request.body : '';
+        const intended = /List-Unsubscribe=One-Click/i.test(body) || /(^|&)confirm=1(&|$)/.test(body);
+        if (!TOKEN.test(token) || !intended)
+          return reply.status(400).send(page('Nothing was changed', '<p>Open the link again and confirm.</p>'));
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        const done = await withDbContext(db, { optOutTokenHash: tokenHash }, async (tx) => {
+          const found = await findOptOutToken(tx, tokenHash);
+          if (!found) return false;
+          await useOptOutToken(tx, tokenHash);
+          await withWorkspace(tx, found.workspaceId, async () => {
+            const added = await addRecipientOptOut(tx, found.workspaceId, found.emailHash);
+            await cancelOpenSteps(tx, {
+              workspaceId: found.workspaceId,
+              emailHash: found.emailHash,
+              reason: 'do_not_contact',
+            });
+            if (added)
+              await recordActivity(tx, {
+                workspaceId: found.workspaceId,
+                actorUserId: null,
+                actorName: 'Recipient',
+                action: 'lead.opted_out',
+                reason: activityReason.optedOut(),
+                subjectType: 'workspace',
+                subjectId: found.workspaceId,
+                subjectLabel: 'Opt-out',
+                correlationId: request.id,
+              });
+          });
+          return true;
+        });
+        if (!done) return reply.status(404).send(page('This link is not valid', '<p>Nothing was changed.</p>'));
+        return page(
+          'You will not hear from us again',
+          '<p>Your request is recorded. Nothing more will be sent to this address.</p>',
+        );
+      },
+    );
+    ready();
+  });
+
+  async function lookup(token: string) {
+    const tokenHash = createHash('sha256').update(token).digest('hex');
+    return withDbContext(db, { optOutTokenHash: tokenHash }, (tx) => findOptOutToken(tx, tokenHash));
+  }
+
+  async function withWorkspace(tx: Transaction, workspaceId: string, fn: () => Promise<void>) {
+    // The token named its workspace; only now is that workspace's context set.
+    await setDbContext(tx, { workspaceId });
+    await fn();
+  }
+}
+
+const reservedLastDay = (tx: Transaction, workspaceId: string) => reservationTotal(tx, workspaceId);
+const listCampaignsRunning = (tx: Transaction, workspaceId: string) => runningCampaignIds(tx, workspaceId);
+
+/** The address a reply goes to: the last person who wrote, or the conversation's lead. */
+async function recipientFor(
+  tx: Transaction,
+  workspaceId: string,
+  target: NonNullable<Awaited<ReturnType<typeof replyTarget>>>,
+): Promise<string | null> {
+  if (target.lastInbound?.from) return target.lastInbound.from;
+  const first = target.leadIds[0];
+  return first ? leadEmailKey(tx, workspaceId, first) : null;
+}

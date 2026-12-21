@@ -95,6 +95,11 @@ export function DeliverabilityPage() {
           sending. ColdOutbox shows the evidence it has and says when evidence is missing. It never invents a reputation
           score.
         </p>
+        <p>
+          <Link className="btn btn--secondary btn--small" to={`/w/${workspace.id}/deliverability/placement-tests`}>
+            Manual placement tests
+          </Link>
+        </p>
       </header>
       <p className="visually-hidden" role="status" aria-live="polite">
         {announcement}
@@ -370,8 +375,9 @@ function DomainHealthCard({
         <div>
           <h4 className="drawer__heading">Message authentication results</h4>
           <p className="faint">
-            Not observed yet. ColdOutbox has no authentication result from a real test message for this domain, so it
-            cannot say that SPF, DKIM or DMARC pass.
+            ColdOutbox records message authentication only from manual placement tests a person observed. Until one is
+            recorded for this domain, it cannot say that SPF, DKIM or DMARC pass. Results are listed under Manual
+            placement tests.
           </p>
         </div>
         <div>
