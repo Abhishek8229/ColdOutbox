@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current stage:** S03 Google and Microsoft mailbox adapters, read-only inbox, in progress on `feat/s03-mailboxes-inbox`
+- **Current stage:** S03 Google and Microsoft mailbox adapters, read-only inbox, complete through pull request [#7](https://github.com/Abhishek8229/ColdOutbox/pull/7) (evidence below; the merge commit and its `main` run are recorded in the pull request). Every provider check is simulated; no real mailbox has been connected.
 - **Previous stage:** S02 Import, field checks and lead tracker, complete. Cleanup and the import history hotfix merged as `32064e8` ([run 50673919800](https://github.com/Abhishek8229/ColdOutbox/actions/runs/50673919800) green on `main`)
 - **Next stage:** S04 Domain checks, protection and recipient history (not started)
 
@@ -10,19 +10,19 @@
 
 Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTURE.md#build-sequence). This list only tracks status.
 
-| Stage | Deliverable                                                          | Status      |
-| ----- | -------------------------------------------------------------------- | ----------- |
-| S00   | Reproducible project and CI                                          | Complete    |
-| S01   | Google-only login, teams, data isolation and provider feasibility    | Complete    |
-| S02   | Import, field checks and lead tracker                                | Complete    |
-| S03   | Google and Microsoft mailbox adapters, read-only inbox               | In progress |
-| S04   | Domain checks, protection and recipient history                      | Not started |
-| S05   | Manual campaigns, approvals and simulation                           | Not started |
-| S06   | Worker dispatch, manual replies and manual placement tests           | Not started |
-| S07   | Results, variants and optional AI                                    | Not started |
-| S08   | Trial, personal keys and one-time top-ups                            | Not started |
-| S09   | Portable installation, abuse controls, restore and release rehearsal | Not started |
-| S10   | Google Postmaster Tools, last                                        | Not started |
+| Stage | Deliverable                                                          | Status                         |
+| ----- | -------------------------------------------------------------------- | ------------------------------ |
+| S00   | Reproducible project and CI                                          | Complete                       |
+| S01   | Google-only login, teams, data isolation and provider feasibility    | Complete                       |
+| S02   | Import, field checks and lead tracker                                | Complete                       |
+| S03   | Google and Microsoft mailbox adapters, read-only inbox               | Complete (simulated providers) |
+| S04   | Domain checks, protection and recipient history                      | Not started                    |
+| S05   | Manual campaigns, approvals and simulation                           | Not started                    |
+| S06   | Worker dispatch, manual replies and manual placement tests           | Not started                    |
+| S07   | Results, variants and optional AI                                    | Not started                    |
+| S08   | Trial, personal keys and one-time top-ups                            | Not started                    |
+| S09   | Portable installation, abuse controls, restore and release rehearsal | Not started                    |
+| S10   | Google Postmaster Tools, last                                        | Not started                    |
 
 ## S00 milestones and CI evidence
 
@@ -51,7 +51,7 @@ Requirement IDs: 1.01 (multiple mailboxes), 1.02 (domain management), 1.04 (conn
 
   Defects found and fixed while testing M1: Google's client did not refresh an access token the provider had already invalidated (it trusted the stated expiry), so a working mailbox would have been marked revoked (now `forceRefreshOnFailure`); the Gmail client library resolves its paths from the root of its base URL; display names kept a stray quote; a Message-ID such as `<c@>` was accepted; subject-only messages next to a conversation started in the same batch were not held for review; a sync that found its mailbox disconnected reported lost authorization; a failed run could put a disconnected mailbox back on the schedule.
 
-- **M2 Unified inbox and contact history.** **Inbox** in the workspace navigation (owners and operators): conversations from every mailbox the person may read, newest first, each with its mailbox, leads, unread count and a one-line plain-text preview; filters by mailbox (grouped by domain), sender or recipient and unread state; search over subject, participant address and lead name or company (wildcards matched literally); cursor pages; a chronological thread with sender, recipients, folder, unread and removed state, and the body as escaped plain text (no element from a message is ever rendered, loaded or made a link). Notices for mailboxes that need reconnecting, mailboxes still being checked and mailboxes hidden for lack of access; empty, loading, error and retry states; a one-column phone layout with a way back to the list. **Possible matches**: messages linked only by subject wait for a person, who links one to the lead (its own conversation, body fetched on the next sync) or dismisses it (details deleted, only a hash of its provider ID kept so later syncs, even a rebuild, skip it); both are recorded in the activity history. **Lead profile**: a Conversations section in the lead panel lists the lead's conversations from readable mailboxes and opens them in the inbox. Defects found and fixed while testing M2: a conversation took the subject of whichever message was saved first ("Re: ..."), now the earliest message's; an unusable sender filter reached PostgreSQL as a NUL character and answered 500; the inbox filters disappeared while a new filter loaded, and quick filter changes could act on the previous URL during the router's transition. Commit and run evidence follow in the pull request.
+- **M2 Unified inbox and contact history.** **Inbox** in the workspace navigation (owners and operators): conversations from every mailbox the person may read, newest first, each with its mailbox, leads, unread count and a one-line plain-text preview; filters by mailbox (grouped by domain), sender or recipient and unread state; search over subject, participant address and lead name or company (wildcards matched literally); cursor pages; a chronological thread with sender, recipients, folder, unread and removed state, and the body as escaped plain text (no element from a message is ever rendered, loaded or made a link). Notices for mailboxes that need reconnecting, mailboxes still being checked and mailboxes hidden for lack of access; empty, loading, error and retry states; a one-column phone layout with a way back to the list. **Possible matches**: messages linked only by subject wait for a person, who links one to the lead (its own conversation, body fetched on the next sync) or dismisses it (details deleted, only a hash of its provider ID kept so later syncs, even a rebuild, skip it); both are recorded in the activity history. **Lead profile**: a Conversations section in the lead panel lists the lead's conversations from readable mailboxes and opens them in the inbox. Defects found and fixed while testing M2: a conversation took the subject of whichever message was saved first ("Re: ..."), now the earliest message's; an unusable sender filter reached PostgreSQL as a NUL character and answered 500; the inbox filters disappeared while a new filter loaded, and quick filter changes could act on the previous URL during the router's transition. Commit `2244a18`, then the review fixes below in `eb279a1` (the race fix for quick filter changes is in that commit too, so `2244a18` alone did not pass local verify). Both were pushed together after the review; run [50800414741](https://github.com/Abhishek8229/ColdOutbox/actions/runs/50800414741) on `eb279a1` passed docs, quality, unit, integration, browser, build-smoke and gate. Local `pnpm verify`: 293 unit, 259 integration, 13 smoke, 89 browser tests, none failed or skipped.
 
 ### S03 review findings, fixed before merge
 
@@ -225,7 +225,9 @@ The Imports page failed with a response serialization error on workspaces with i
 
 ## Known limitations and deferred items
 
-- No mailbox, campaign or sending features yet. Importing and the lead tracker (S02) never schedule email.
+- No campaign, sending, reply or follow-up features yet. Importing, the lead tracker (S02) and mailbox sync (S03) never schedule email.
+- Mailbox adapters (S03) are verified against the local provider double only. Live consent, refresh, revocation and sync with real Google Workspace and Microsoft 365 accounts, Google's acceptance of PKCE for the web client, real throttling and tenant policies are unverified; see [docs/mailboxes.md](docs/mailboxes.md#what-has-not-been-verified). Public Gmail reading needs Google's restricted-scope verification and a CASA assessment; Microsoft multitenant consent may need publisher verification.
+- Mailbox sync polls on a schedule (no push notifications). Microsoft replies linked only by reply headers are recognised when they share a thread or a lead's subject. Deletions during a Gmail rebuild or a Graph folder reset are not reconciled.
 - The import problem report (rows to check) is still built in memory; it is bounded by the 25,000-row import limit.
 - Custom fields in an export come back when their columns are matched as custom fields. An older file puts back list memberships removed since it was exported (lists only grow); the preview counts such leads as updated.
 - Live Google sign-in with two real accounts was checked by the owner on 19 December 2026 (isolation, invitations, role changes, removal and history all correct). That is manual proof; automated tests still use the local test issuer only.
