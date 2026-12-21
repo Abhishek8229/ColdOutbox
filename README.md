@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development. Not usable for email yet.** Stages S00 (engineering foundation), S01 (Continue with Google, private workspaces, teams with roles, data isolation and an activity history) and S02 (spreadsheet import with column matching and a preview, field and domain checks, duplicate handling, a do-not-contact list and the lead tracker with stages, lists, saved views, bulk changes and export) are complete. There is still no mailbox connection, campaign or sending, and importing never schedules email. Signing in never gives ColdOutbox access to your email.
+**Early development. Not usable for email yet.** Stages S00 (engineering foundation), S01 (Continue with Google, private workspaces, teams with roles, data isolation and an activity history) and S02 (spreadsheet import with column matching and a preview, field and domain checks, duplicate handling, a do-not-contact list and the lead tracker with stages, lists, saved views, bulk changes and export) are complete. S03 (Google Workspace and Microsoft 365 mailbox connections and a read-only inbox) is in progress; its adapters have been tested only against a local provider double, never a real mailbox. There is still no campaign or sending, and importing never schedules email. Signing in never gives ColdOutbox access to your email.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -109,6 +109,10 @@ Any owner or operator can mark an address **Do not contact** from the lead panel
 - **Telling them apart.** A **stage** is where a lead is in your process (one per lead). **Lists** are groups you make (many per lead). **Tags** (shown with #) are free labels from files or added by you. A **source** is where the lead came from, set on import. A **saved view** is a set of filters under a name.
 - **Stages and lists page.** Rename, reorder and remove stages, manage lists, and rename tags and sources. Stages, lists and tags never decide whether a lead may be contacted.
 - **Screen space.** On a desktop the table uses the full width of the window; **Hide filters** gives it the sidebar's space too, and **Columns** chooses what is shown.
+
+### Mailboxes
+
+Mailbox connections are off until configured. To try them without any real account, run the local provider double with `pnpm mail:simulator` and follow [docs/mailboxes.md](docs/mailboxes.md#trying-it-locally-with-the-provider-double). The same guide lists every setting, the key rotation procedure (`pnpm mailbox:rotate-keys`) and the steps to register real Google Workspace and Microsoft 365 apps.
 
 ### Development status page
 

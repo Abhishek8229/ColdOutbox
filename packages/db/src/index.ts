@@ -19,3 +19,6 @@ export * from './lead-queries.ts';
 export * from './lead-details.ts';
 export * from './domain-checks.ts';
 export * from './lead-admin.ts';
+export * from './mailboxes.ts';
+export * from './mail-sync.ts';
+export * from './inbox.ts';

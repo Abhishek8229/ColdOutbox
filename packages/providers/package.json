@@ -2,7 +2,7 @@
   "name": "@coldoutbox/providers",
   "version": "0.0.0",
   "private": true,
-  "description": "Small provider adapters with normalized results. S01: Google ID token verification.",
+  "description": "Small provider adapters with normalized results: Google ID tokens, DNS, and Google Workspace and Microsoft 365 mailboxes.",
   "type": "module",
   "exports": {
     ".": {
@@ -23,6 +23,10 @@
     "typescript": "6.0.3"
   },
   "dependencies": {
+    "@azure/msal-node": "7.2.5",
+    "@coldoutbox/core": "workspace:*",
+    "@coldoutbox/runtime": "workspace:*",
+    "@googleapis/gmail": "22.2.0",
     "google-auth-library": "11.4.1"
   }
 }

@@ -113,6 +113,27 @@
       "when": 1797785386604,
       "tag": "0015_s02_cleanup_lead_activity_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797843872568,
+      "tag": "0016_s03_mailboxes_inbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797843900835,
+      "tag": "0017_s03_mailboxes_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797846795409,
+      "tag": "0018_s03_schedule_keeps_disconnected",
+      "breakpoints": true
     }
   ]
 }

@@ -43,6 +43,16 @@ export const ACTIVITY_ACTIONS = [
   'stage.reordered',
   'view.saved',
   'view.deleted',
+  'mailbox.connected',
+  'mailbox.reconnected',
+  'mailbox.disconnected',
+  'mailbox.removed',
+  'mailbox.authorization_lost',
+  'mailbox.history_rebuilt',
+  'mailbox.access_granted',
+  'mailbox.access_removed',
+  'conversation.match_linked',
+  'conversation.match_dismissed',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -58,6 +68,8 @@ export const ACTIVITY_SUBJECTS = [
   'list',
   'stage',
   'view',
+  'mailbox',
+  'conversation',
 ] as const;
 export type ActivitySubject = (typeof ACTIVITY_SUBJECTS)[number];
 
@@ -97,6 +109,16 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'stage.reordered': 'Stages reordered',
   'view.saved': 'View saved',
   'view.deleted': 'View deleted',
+  'mailbox.connected': 'Mailbox connected',
+  'mailbox.reconnected': 'Mailbox reconnected',
+  'mailbox.disconnected': 'Mailbox disconnected',
+  'mailbox.removed': 'Mailbox removed',
+  'mailbox.authorization_lost': 'Mailbox access lost',
+  'mailbox.history_rebuilt': 'Mailbox history checked again',
+  'mailbox.access_granted': 'Message access given',
+  'mailbox.access_removed': 'Message access removed',
+  'conversation.match_linked': 'Possible match linked',
+  'conversation.match_dismissed': 'Possible match dismissed',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -139,6 +161,23 @@ export const activityReason = {
   viewSaved: (name: string) => `Saved the view "${name}".`,
   listAdded: (name: string) => `Added to the list "${name}".`,
   listRemoved: (name: string) => `Removed from the list "${name}".`,
+  mailboxConnected: (provider: string) =>
+    `Connected with read-only access through ${provider}. Only conversations with leads are kept.`,
+  mailboxReconnected: () => 'Authorization renewed by an owner. Sync continues from where it stopped.',
+  mailboxDisconnected: (revoked: boolean) =>
+    revoked
+      ? 'Disconnected by an owner. Access was revoked at the provider and the stored authorization deleted.'
+      : 'Disconnected by an owner. The stored authorization was deleted; the provider offers no revocation for it, so remove ColdOutbox in the account settings too.',
+  mailboxRemoved: (conversations: number) =>
+    `Removed by an owner with ${counted(conversations, 'stored conversation')}. Its authorization was deleted.`,
+  mailboxAuthorizationLost: (reason: string) =>
+    `The provider refused the authorization (${reason}). All sync work stopped.`,
+  mailboxHistoryRebuilt: () =>
+    'The provider no longer had the change history needed, so recent mail is checked again from the start.',
+  accessGranted: (name: string) => `${name} may now read this mailbox's work conversations.`,
+  accessRemoved: (name: string) => `${name} can no longer read this mailbox's conversations.`,
+  matchLinked: () => 'A person confirmed a possible match. The message joined the lead’s conversations.',
+  matchDismissed: () => 'A person said a possible match was not related. Its details were deleted.',
 };
 
 function count(n: number): string {

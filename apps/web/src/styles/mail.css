@@ -1,0 +1,100 @@
+/* Mailboxes and the read-only inbox (S03). Same tokens as the rest of the app. */
+
+.mail-domain__activity {
+  margin: 0;
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+}
+
+.mailbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+
+.mailbox {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.3fr) auto;
+  gap: var(--space-xs) var(--space-lg);
+  align-items: start;
+  padding-block: var(--space-md);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+
+.mailbox > * {
+  min-width: 0;
+}
+
+.mailbox p {
+  margin: 0;
+}
+
+.mailbox__who,
+.mailbox__state {
+  display: grid;
+  gap: var(--space-2xs);
+}
+
+.mailbox__email {
+  font-family: var(--font-outlier);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.mailbox__sync {
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+}
+
+.mailbox__problem {
+  color: var(--color-error);
+  font-size: var(--text-sm);
+}
+
+.mailbox__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-xs);
+}
+
+.mailbox__access {
+  grid-column: 1 / -1;
+  font-size: var(--text-sm);
+}
+
+.mailbox__access summary {
+  cursor: pointer;
+  color: var(--color-ink-2);
+  min-height: 24px;
+}
+
+.mailbox__access[open] {
+  display: grid;
+  gap: var(--space-xs);
+}
+
+.mailbox__access-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding-block: var(--space-3xs);
+}
+
+.mail-disclosure {
+  display: grid;
+  gap: var(--space-xs);
+  padding-left: var(--space-md);
+  list-style: disc;
+}
+
+@media (max-width: 900px) {
+  .mailbox {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mailbox__actions {
+    justify-content: flex-start;
+  }
+}

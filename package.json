@@ -17,6 +17,8 @@
     "db:bootstrap": "node --env-file-if-exists=.env --conditions=@coldoutbox/source packages/db/src/cli/bootstrap.ts",
     "db:migrate": "node --env-file-if-exists=.env --conditions=@coldoutbox/source packages/db/src/cli/migrate.ts",
     "db:check": "node scripts/check-migrations.ts",
+    "mailbox:rotate-keys": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/rotate-mailbox-keys.ts",
+    "mail:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/mail-simulator.ts",
     "dev": "pnpm --parallel --filter \"./apps/*\" dev",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

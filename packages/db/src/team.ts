@@ -20,7 +20,19 @@ export interface ActivityEntry {
   action: string;
   reason: string;
   subjectType:
-    'workspace' | 'invitation' | 'member' | 'import' | 'lead' | 'leads' | 'tag' | 'source' | 'list' | 'stage' | 'view';
+    | 'workspace'
+    | 'invitation'
+    | 'member'
+    | 'import'
+    | 'lead'
+    | 'leads'
+    | 'tag'
+    | 'source'
+    | 'list'
+    | 'stage'
+    | 'view'
+    | 'mailbox'
+    | 'conversation';
   subjectId: string;
   subjectLabel: string;
   details?: Record<string, string>;

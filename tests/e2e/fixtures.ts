@@ -57,10 +57,14 @@ const FAKE_GIS = `(() => {
 /** Install the problem watcher and the fake Google library on a page. */
 export async function preparePage(page: Page, baseURL: string, problems: string[], expected: RegExp[] = []) {
   const origin = new URL(baseURL).origin;
+  // The mailbox provider double serves the simulated consent screens (S03).
+  const simulator = process.env.COLDOUTBOX_E2E_MAIL_SIMULATOR
+    ? new URL(process.env.COLDOUTBOX_E2E_MAIL_SIMULATOR).origin
+    : null;
   const isExpected = (url: string) => expected.some((pattern) => pattern.test(url));
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
-    if (url.origin !== origin && url.protocol !== 'data:') {
+    if (url.origin !== origin && url.origin !== simulator && url.protocol !== 'data:') {
       problems.push(`blocked external request: ${url.href}`);
       return route.abort('blockedbyclient');
     }
