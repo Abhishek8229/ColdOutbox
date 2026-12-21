@@ -295,7 +295,7 @@ export const activityEvents = appSchema.table(
     unique('activity_events_workspace_id_unique').on(table.workspaceId, table.id),
     check(
       'activity_events_subject_type_check',
-      sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view', 'mailbox', 'conversation', 'hold', 'company', 'domain', 'integration')`,
+      sql`${table.subjectType} in ('workspace', 'invitation', 'member', 'import', 'lead', 'leads', 'tag', 'source', 'list', 'stage', 'view', 'mailbox', 'conversation', 'hold', 'company', 'domain', 'integration', 'campaign')`,
     ),
     check(
       'activity_events_text_check',
@@ -1560,5 +1560,293 @@ export const workspaceIntegrations = appSchema.table(
     }),
     check('workspace_integrations_provider_check', inList('provider', INTEGRATION_PROVIDERS)),
     check('workspace_integrations_size_check', sql`octet_length(${table.sealed}) <= 4096`),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S05: manual campaigns, drafts, approvals and permission evidence. Row
+// security in 0023_s05_campaigns_row_security.sql. Nothing here schedules,
+// reserves or sends anything: no send intents, attempts or counters exist
+// before S06. Revisions, hand edits, decisions, acknowledgments and
+// permission evidence are append-only history.
+// ---------------------------------------------------------------------------
+
+export const CAMPAIGN_STATUS_VALUES = ['draft', 'archived'] as const;
+export const APPROVAL_MODE_VALUES = ['individual', 'batch', 'campaign'] as const;
+export const SEQUENCE_STEP_VALUES = ['initial', 'follow_up_1', 'follow_up_2'] as const;
+
+/**
+ * A campaign draft (1.38). `settings` is the current working copy; every save
+ * also writes an immutable campaign_revisions row. `change_seq` counts every
+ * change that can alter a message, and `marks` records the counter value of
+ * the latest change per step, plan and mode, so an approval made before a
+ * change never counts again (1.45–1.47).
+ */
+export const campaigns = appSchema.table(
+  'campaigns',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    name: text('name').notNull(),
+    status: text('status').$type<(typeof CAMPAIGN_STATUS_VALUES)[number]>().notNull().default('draft'),
+    approvalMode: text('approval_mode').$type<(typeof APPROVAL_MODE_VALUES)[number]>().notNull().default('individual'),
+    settings: jsonb('settings').$type<Record<string, unknown>>().notNull(),
+    revision: integer('revision').notNull().default(1),
+    changeSeq: bigint('change_seq', { mode: 'number' }).notNull().default(1),
+    marks: jsonb('marks').$type<Record<string, number>>().notNull().default({}),
+    audienceCount: integer('audience_count').notNull().default(0),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid('updated_by'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('campaigns_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({ name: 'campaigns_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    index('campaigns_workspace_updated_idx').on(table.workspaceId, table.updatedAt.desc()),
+    check('campaigns_name_check', sql`char_length(${table.name}) between 1 and 120`),
+    check('campaigns_status_check', inList('status', CAMPAIGN_STATUS_VALUES)),
+    check('campaigns_mode_check', inList('approval_mode', APPROVAL_MODE_VALUES)),
+    check(
+      'campaigns_settings_check',
+      sql`jsonb_typeof(${table.settings}) = 'object' and jsonb_typeof(${table.marks}) = 'object' and octet_length(${table.settings}::text) <= 131072`,
+    ),
+    check(
+      'campaigns_counts_check',
+      sql`${table.revision} >= 1 and ${table.changeSeq} >= 1 and ${table.audienceCount} >= 0`,
+    ),
+    check('campaigns_archived_check', sql`(${table.status} = 'archived') = (${table.archivedAt} is not null)`),
+  ],
+);
+
+/** Every saved version of a campaign's settings, never changed afterwards. */
+export const campaignRevisions = appSchema.table(
+  'campaign_revisions',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    revision: integer('revision').notNull(),
+    name: text('name').notNull(),
+    approvalMode: text('approval_mode').$type<(typeof APPROVAL_MODE_VALUES)[number]>().notNull(),
+    settings: jsonb('settings').$type<Record<string, unknown>>().notNull(),
+    audienceCount: integer('audience_count').notNull(),
+    changeSeq: bigint('change_seq', { mode: 'number' }).notNull(),
+    changed: jsonb('changed').$type<string[]>().notNull().default([]),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'campaign_revisions_pkey', columns: [table.campaignId, table.revision] }),
+    foreignKey({
+      name: 'campaign_revisions_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    check('campaign_revisions_mode_check', inList('approval_mode', APPROVAL_MODE_VALUES)),
+    check('campaign_revisions_settings_check', sql`jsonb_typeof(${table.settings}) = 'object'`),
+  ],
+);
+
+/**
+ * The people in a campaign: one row per campaign and lead, so nobody is
+ * enrolled twice (1.38). Removal is recorded, never deleted; adding someone
+ * again records the change counter, so earlier approvals do not carry over.
+ * New list members join only when a person updates the audience.
+ */
+export const campaignEnrollments = appSchema.table(
+  'campaign_enrollments',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    source: text('source').$type<'list' | 'manual'>().notNull(),
+    addedSeq: bigint('added_seq', { mode: 'number' }).notNull(),
+    addedBy: uuid('added_by'),
+    addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    removedBy: uuid('removed_by'),
+  },
+  (table) => [
+    primaryKey({ name: 'campaign_enrollments_pkey', columns: [table.campaignId, table.leadId] }),
+    foreignKey({
+      name: 'campaign_enrollments_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_enrollments_lead_fk',
+      columns: [table.workspaceId, table.leadId],
+      foreignColumns: [leads.workspaceId, leads.id],
+    }),
+    index('campaign_enrollments_lead_idx').on(table.workspaceId, table.leadId),
+    index('campaign_enrollments_active_idx').on(table.campaignId, table.addedSeq, table.leadId),
+    check('campaign_enrollments_source_check', sql`${table.source} in ('list', 'manual')`),
+  ],
+);
+
+/** Hand edits of one person's draft for one step. The latest row applies; `reverted` returns to the template. */
+export const campaignDraftEdits = appSchema.table(
+  'campaign_draft_edits',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>().notNull(),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    reverted: boolean('reverted').notNull().default(false),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'campaign_draft_edits_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    index('campaign_draft_edits_draft_idx').on(table.campaignId, table.leadId, table.step, table.seq.desc()),
+    check('campaign_draft_edits_step_check', inList('step', SEQUENCE_STEP_VALUES)),
+    check(
+      'campaign_draft_edits_text_check',
+      sql`char_length(${table.subject}) <= 200 and char_length(${table.body}) <= 12000`,
+    ),
+  ],
+);
+
+/**
+ * Every approval decision (1.45–1.47), never changed afterwards. A message
+ * decision keeps a copy of exactly what was reviewed (sender, recipient,
+ * subject, body) and its fingerprint; a plan decision keeps the plan's
+ * fingerprint and revision. Whether a decision still counts is decided from
+ * the campaign's change counter, not stored here.
+ */
+export const campaignDecisions = appSchema.table(
+  'campaign_decisions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    scope: text('scope').$type<'message' | 'plan'>().notNull(),
+    decision: text('decision').$type<'approved' | 'rejected'>().notNull(),
+    mode: text('mode').$type<(typeof APPROVAL_MODE_VALUES)[number]>().notNull(),
+    seq: bigint('seq', { mode: 'number' }).notNull(),
+    revision: integer('revision').notNull(),
+    fingerprint: text('fingerprint').notNull(),
+    leadId: uuid('lead_id'),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>(),
+    batchId: uuid('batch_id'),
+    senderEmail: text('sender_email'),
+    recipientEmail: text('recipient_email'),
+    subject: text('subject'),
+    body: text('body'),
+    audienceCount: integer('audience_count'),
+    note: text('note'),
+    decidedBy: uuid('decided_by').notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'campaign_decisions_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    index('campaign_decisions_draft_idx').on(table.campaignId, table.leadId, table.step, table.seq.desc()),
+    index('campaign_decisions_recent_idx').on(table.campaignId, table.decidedAt.desc()),
+    check('campaign_decisions_scope_check', sql`${table.scope} in ('message', 'plan')`),
+    check('campaign_decisions_decision_check', sql`${table.decision} in ('approved', 'rejected')`),
+    check('campaign_decisions_mode_check', inList('mode', APPROVAL_MODE_VALUES)),
+    check('campaign_decisions_fingerprint_check', sha256Hex('fingerprint')),
+    check(
+      'campaign_decisions_shape_check',
+      sql`(${table.scope} = 'plan' and ${table.leadId} is null and ${table.step} is null)
+      or (${table.scope} = 'message' and ${table.leadId} is not null and ${table.step} is not null
+          and ${table.subject} is not null and ${table.body} is not null and ${table.senderEmail} is not null
+          and ${table.recipientEmail} is not null)`,
+    ),
+    check('campaign_decisions_step_check', sql`${table.step} is null or ${inList('step', SEQUENCE_STEP_VALUES)}`),
+    check('campaign_decisions_note_check', sql`${table.note} is null or char_length(${table.note}) <= 300`),
+  ],
+);
+
+/**
+ * "I reviewed this warning" for one rule on one exact version (2.14): a step's
+ * template (lead_id null) or one person's hand-edited draft. Changing the text
+ * changes the fingerprint, so the warning is asked again.
+ */
+export const campaignAcknowledgments = appSchema.table(
+  'campaign_acknowledgments',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>().notNull(),
+    leadId: uuid('lead_id'),
+    fingerprint: text('fingerprint').notNull(),
+    code: text('code').notNull(),
+    acknowledgedBy: uuid('acknowledged_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'campaign_acknowledgments_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    uniqueIndex('campaign_acknowledgments_once_unique').on(
+      table.campaignId,
+      table.step,
+      sql`coalesce(lead_id::text, '')`,
+      table.fingerprint,
+      table.code,
+    ),
+    check('campaign_acknowledgments_step_check', inList('step', SEQUENCE_STEP_VALUES)),
+    check('campaign_acknowledgments_fingerprint_check', sha256Hex('fingerprint')),
+    check('campaign_acknowledgments_code_check', sql`char_length(${table.code}) between 1 and 40`),
+  ],
+);
+
+export const PERMISSION_BASIS_VALUES = ['requested', 'relationship', 'referral', 'assessed'] as const;
+
+/**
+ * Permission evidence per address (ARCHITECTURE.md, "Who can be scheduled"),
+ * kept by the workspace's one-way address hash like the do-not-contact list,
+ * so it outlives archiving and re-imports. A person records the basis and a
+ * reference; it is never inferred from an import or a check. Withdrawn, never
+ * deleted; a trigger keeps everything but the withdrawal fixed.
+ */
+export const contactPermissions = appSchema.table(
+  'contact_permissions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    emailHash: text('email_hash').notNull(),
+    basis: text('basis').$type<(typeof PERMISSION_BASIS_VALUES)[number]>().notNull(),
+    reference: text('reference').notNull(),
+    reviewOn: date('review_on', { mode: 'string' }).notNull(),
+    recordedBy: uuid('recorded_by').notNull(),
+    recordedAt: timestamp('recorded_at', { withTimezone: true }).notNull().defaultNow(),
+    withdrawnAt: timestamp('withdrawn_at', { withTimezone: true }),
+    withdrawnBy: uuid('withdrawn_by'),
+    withdrawnNote: text('withdrawn_note'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'contact_permissions_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    uniqueIndex('contact_permissions_active_unique')
+      .on(table.workspaceId, table.emailHash)
+      .where(sql`withdrawn_at is null`),
+    check('contact_permissions_hash_check', sha256Hex('email_hash')),
+    check('contact_permissions_basis_check', inList('basis', PERMISSION_BASIS_VALUES)),
+    check('contact_permissions_reference_check', sql`char_length(${table.reference}) between 3 and 300`),
+    check(
+      'contact_permissions_withdrawn_check',
+      sql`(${table.withdrawnAt} is null) = (${table.withdrawnBy} is null) and (${table.withdrawnAt} is null) = (${table.withdrawnNote} is null)`,
+    ),
   ],
 );

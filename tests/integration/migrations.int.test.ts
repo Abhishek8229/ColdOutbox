@@ -64,6 +64,13 @@ describe('migrations on a fresh database', () => {
     );
     expect(tables.rows.map((r) => r.table_name)).toEqual([
       'activity_events',
+      'campaign_acknowledgments',
+      'campaign_decisions',
+      'campaign_draft_edits',
+      'campaign_enrollments',
+      'campaign_revisions',
+      'campaigns',
+      'contact_permissions',
       'conversation_leads',
       'diagnostic_runs',
       'domain_checks',

@@ -36,7 +36,8 @@ export interface ActivityEntry {
     | 'hold'
     | 'company'
     | 'domain'
-    | 'integration';
+    | 'integration'
+    | 'campaign';
   subjectId: string;
   subjectLabel: string;
   details?: Record<string, string>;

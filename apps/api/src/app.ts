@@ -48,6 +48,7 @@ import { createGoogleIdTokenVerifier, createMailProviders, type GoogleIdTokenVer
 import { AppError, blocklistSettings, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import { registerAuthRoutes } from './auth-routes.ts';
+import { registerCampaignRoutes } from './campaign-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
 import { registerProtectionRoutes } from './protection-routes.ts';
 import {
@@ -450,6 +451,7 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     throw new Error('Simulated blocklist results cannot be used in production.');
   registerDeliverabilityRoutes(app, { tools, config, boss, blocklist });
   registerProtectionRoutes(app, { tools });
+  registerCampaignRoutes(app, { tools });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

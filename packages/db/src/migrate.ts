@@ -155,6 +155,15 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     // S04: recipient history from mail is append-only, and holds are released, never deleted.
     `do $$ begin if to_regclass('${APP_SCHEMA}.recipient_events') is not null then revoke update, delete, truncate on ${app}.recipient_events from ${role}; end if; end $$`,
     `do $$ begin if to_regclass('${APP_SCHEMA}.protection_holds') is not null then revoke delete, truncate on ${app}.protection_holds from ${role}; end if; end $$`,
+    // S05: campaign history is append-only; campaigns, enrollments and permission evidence are never deleted.
+    ...['campaign_revisions', 'campaign_draft_edits', 'campaign_decisions', 'campaign_acknowledgments'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke update, delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
+    ...['campaigns', 'campaign_enrollments', 'contact_permissions'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
     // so the first searches do not run on empty statistics. It calls an owner-owned function for
     // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,

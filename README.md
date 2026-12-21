@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development through S04 (awaiting merge).** You can sign in with Google, manage a private workspace and team, import leads and track their history. The read-only inbox and mailbox sync have been tested with simulated Google Workspace and Microsoft 365 accounts. S04 adds domain health, delivery reports, automatic replies, holds, the workspace do-not-contact list, company profiles, the recycle bin, HetrixTools blocklist results and mailbox readiness, all checked with simulated providers. Live mailbox connections remain unverified. Signing in grants no mailbox access. The app cannot send or schedule email yet.
+**Early development through S05 (awaiting merge).** You can sign in with Google, manage a private workspace and team, import leads and track their history. The read-only inbox and mailbox sync have been tested with simulated Google Workspace and Microsoft 365 accounts. S04 added domain health, delivery reports, automatic replies, holds, the workspace do-not-contact list, company profiles, the recycle bin, HetrixTools blocklist results and mailbox readiness. S05 adds manual campaigns with exact drafts, individual, batch or campaign approval, rule-based quality warnings, pre-launch checks, permission evidence and a workload simulation. Everything was checked with synthetic data and simulated providers. Live mailbox connections remain unverified. Signing in grants no mailbox access. The app cannot send or schedule email yet.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -17,8 +17,6 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 The [product requirements](PRD.md) list all 72 confirmed features. Here are the main capabilities still planned.
 
-- Checks for sending domains, recipient protection and company history.
-- Campaigns with individual, batch or campaign approval, simulation and a per-campaign choice of zero, one or two follow-ups.
 - A worker that rechecks approval, stop state, opt-outs and limits before every send, and holds anything uncertain.
 - Manual replies from the connected mailbox and campaign results based on recorded events.
 - Optional AI drafting. Every manual path works without AI or payment.
@@ -118,6 +116,10 @@ To try this without a real mailbox, follow [the simulator setup](docs/mailboxes.
 
 **Deliverability** shows each sending domain's SPF, DKIM, DMARC and MX records, HetrixTools blocklist results and each mailbox's readiness, kept apart from proof that a real message passed. **Protection** holds the workspace do-not-contact list, holds on people and companies, and recipient history from mail. **Companies** groups leads by company, and **Recycle bin** restores archived leads without clearing a block. See [docs/deliverability.md](docs/deliverability.md), including how to try it locally with simulated providers (`BLOCKLIST_MONITOR=simulated`, `DOMAIN_CHECKS=fixture`).
 
+### Campaigns and approvals
+
+**Campaigns** builds a campaign step by step: audience from lists or leads, explicitly chosen sending mailboxes, the initial email with zero, one or two follow-ups, the schedule and limits, then pre-launch checks, permission evidence and a simulation. **Approvals** reviews the exact drafts under each campaign's own supervision. Nothing is scheduled or sent. See [docs/campaigns.md](docs/campaigns.md), including how to try it with the mailbox simulator.
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.
@@ -148,7 +150,7 @@ The commands below are a reference. Local `pnpm verify` is optional and outside 
 | `pnpm db:check`                  | The committed SQL migrations match the Drizzle schema. Needs no database.                                                                                                                                                                                                                             |
 | `pnpm audit --prod`              | Known advisories in production dependencies. Needs the npm registry, so a new advisory can fail it without a code change.                                                                                                                                                                             |
 | `pnpm test`                      | Unit tests.                                                                                                                                                                                                                                                                                           |
-| `pnpm test:integration`          | Database, migration, row security, sign-in, session, team, import, lead, mailbox, sync, inbox, queue, worker, shutdown and API tests on real PostgreSQL, including the 34-column legacy fixture, a 12,000-row import, an upgrade from a populated S02 database and the local mailbox provider double. |
+| `pnpm test:integration`          | Database, migration, row security, sign-in, session, team, import, lead, mailbox, sync, inbox, queue, worker, shutdown and API tests on real PostgreSQL, including the 34-column legacy fixture, a 12,000-row import, upgrades from populated earlier releases and the local mailbox provider double. |
 | `pnpm build`                     | Production build of every package and the web app.                                                                                                                                                                                                                                                    |
 | `pnpm test:smoke`                | Starts the built API and worker, checks readiness, heartbeat, a synthetic job and clean shutdown.                                                                                                                                                                                                     |
 | `pnpm test:e2e`                  | Browser tests with Playwright on desktop and phone sizes, including accessibility checks with axe-core.                                                                                                                                                                                               |
@@ -167,7 +169,7 @@ apps/
   worker/     Background worker for imports, domain checks, mailbox sync and other queued jobs. No public listener.
 packages/
   contracts/  Request and response schemas shared by the API and the web app.
-  core/       Pure business rules: roles, permissions, membership, lead fields, address checks, merging and follow-up options.
+  core/       Pure business rules: roles, permissions, membership, lead fields, address checks, merging, follow-up options, campaign drafts, approvals and the forecast.
   db/         Schema, migrations, row security, transactions, the pg-boss job queue and query functions.
   providers/  Google ID token verification and adapters for Google Workspace and Microsoft 365 mailboxes.
   runtime/    Configuration validation, logging with redaction and graceful shutdown.
@@ -182,8 +184,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 
 ## Current limitations
 
-- Mailbox connections and sync have been checked with the simulator only. Live consent, sync, renewal and revocation remain unverified. Campaigns, sending and manual replies are still planned.
+- Mailbox connections and sync have been checked with the simulator only. Live consent, sync, renewal and revocation remain unverified. Sending and manual replies are still planned; campaigns can be prepared, approved and simulated but not launched.
 - Delivery reports, automatic replies, DNS results and HetrixTools results (S04) have been checked with synthetic data and simulated providers only.
+- Campaign checks, approvals and the forecast (S05) have been checked with synthetic leads and simulated mailboxes only. The workspace daily ceiling is fixed until dispatch arrives.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
 - No license has been published.
