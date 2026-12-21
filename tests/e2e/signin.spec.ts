@@ -166,8 +166,10 @@ test.describe('keyboard', () => {
 
     const stops: string[] = [];
     await page.locator('body').focus();
-    // Every workspace section in the navigation, including Mailboxes and Inbox (S03).
-    for (let i = 0; i < 11; i += 1) {
+    // Every workspace section in the navigation (S03 added Mailboxes and Inbox, S04 more sections):
+    // Tab until Team, bounded by the number of focusable controls in the header plus the skip link.
+    const bound = (await page.locator('header a, header button, header select, header summary').count()) + 1;
+    for (let i = 0; i < bound && !stops.includes('Team'); i += 1) {
       await page.keyboard.press('Tab');
       const focused = page.locator(':focus');
       stops.push((await focused.getAttribute('aria-label')) ?? (await focused.textContent())?.trim() ?? '');
