@@ -20,6 +20,9 @@
 }
 
 .count-pill {
+  /* Anchors the absolutely positioned visually-hidden label inside the tab
+     strip's scroll container so it cannot widen the page on phones. */
+  position: relative;
   display: inline-block;
   min-inline-size: 1.4em;
   margin-inline-start: var(--space-2xs);
