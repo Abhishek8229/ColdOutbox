@@ -64,9 +64,11 @@ describe('manual drafts', () => {
   });
 
   it('flags placeholders that cannot render, including merge tags pasted from other tools', () => {
-    const codes = templateIssues({ subject: 'Hi {{frist_name}}', body: 'Dear *|FNAME|*, {{ company', signature: '' }).map(
-      (i) => i.code,
-    );
+    const codes = templateIssues({
+      subject: 'Hi {{frist_name}}',
+      body: 'Dear *|FNAME|*, {{ company',
+      signature: '',
+    }).map((i) => i.code);
     expect(codes).toEqual(expect.arrayContaining(['unknown_placeholder', 'broken_placeholder', 'foreign_placeholder']));
   });
 

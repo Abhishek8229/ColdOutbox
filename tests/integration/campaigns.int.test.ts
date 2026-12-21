@@ -272,7 +272,10 @@ describe('campaign drafts', () => {
     });
     plan = planView.parse((await call('GET', `${base()}/plan`)).json());
     expect(plan.blockers).toEqual([]);
-    const stale = await call('POST', `${base()}/plan-approval`, { fingerprint: plan.fingerprint, revision: plan.revision - 1 });
+    const stale = await call('POST', `${base()}/plan-approval`, {
+      fingerprint: plan.fingerprint,
+      revision: plan.revision - 1,
+    });
     expect(stale.statusCode).toBe(409);
     const approved = await call('POST', `${base()}/plan-approval`, {
       fingerprint: plan.fingerprint,
@@ -303,7 +306,13 @@ describe('campaign drafts', () => {
     expect(res.statusCode, res.body).toBe(200);
     const sim = simulationResult.parse(res.json());
     expect(sim.simulated).toBe(true);
-    expect(sim.effects).toEqual({ emailsSent: 0, jobsCreated: 0, capacityReserved: 0, aiUnitsUsed: 0, countersChanged: 0 });
+    expect(sim.effects).toEqual({
+      emailsSent: 0,
+      jobsCreated: 0,
+      capacityReserved: 0,
+      aiUnitsUsed: 0,
+      countersChanged: 0,
+    });
     expect(sim.realReadiness.ready).toBe(false);
     expect(sim.audience.blocked).toBe(1);
     expect(sim.forecast.totals.maxPossible).toBe(sim.audience.included * 3);
@@ -319,7 +328,11 @@ describe('campaign drafts', () => {
       ['GET', `${url}/drafts/${leads.ana ?? ''}`, undefined],
       ['POST', `${url}/simulate`, {}],
       ['POST', `${url}/plan-approval`, { fingerprint: 'a'.repeat(64), revision: 1 }],
-      ['POST', `${url}/drafts/${leads.ana ?? ''}/initial/decision`, { decision: 'approved', fingerprint: 'a'.repeat(64) }],
+      [
+        'POST',
+        `${url}/drafts/${leads.ana ?? ''}/initial/decision`,
+        { decision: 'approved', fingerprint: 'a'.repeat(64) },
+      ],
     ] as const) {
       const res = await call(method, path, payload, other);
       expect(res.statusCode, `${method} ${path}`).toBe(404);
