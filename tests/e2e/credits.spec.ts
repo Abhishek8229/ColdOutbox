@@ -6,14 +6,13 @@
  * manual writing free. Synthetic accounts only.
  */
 import { expectAccessible } from './a11y.ts';
-import { expect, signInAs, test } from './fixtures.ts';
+import { expect, signInAs, test, openSection } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('credits and purchases with everything off', () => {
   test('the screen renders its empty states under Writing and AI', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('credits'));
-    const nav = page.getByRole('navigation', { name: 'Workspace sections' });
-    await nav.getByRole('link', { name: 'Writing and AI', exact: true }).click();
+    await openSection(page, 'Writing and AI');
     await page
       .getByRole('navigation', { name: 'Writing and AI' })
       .getByRole('link', { name: 'Credits and purchases' })

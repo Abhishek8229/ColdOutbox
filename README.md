@@ -61,7 +61,7 @@ Sign-in uses Google Identity Services with your own OAuth **web** client ID. No 
 2. Add these Authorized JavaScript origins: `http://localhost`, `http://localhost:5310` and `http://127.0.0.1:5310`. No redirect URI is needed.
 3. Put the client ID in `.env` as `GOOGLE_CLIENT_ID=...`. `pnpm setup:local` never overwrites it. Restart `pnpm dev` after changing it.
 
-Open <http://localhost:5310/> and choose **Continue with Google**. Keep one sign-in on one host: cookies for `localhost` and `127.0.0.1` are separate. Without a client ID, or with one that does not look like a Google web client ID, the sign-in screen says that sign-in is not set up and nothing else breaks.
+Open <http://localhost:5310/>. Signed out, it shows the product page; choose **Sign in** (or open <http://localhost:5310/sign-in>) and then **Continue with Google**. Keep one sign-in on one host: cookies for `localhost` and `127.0.0.1` are separate. Without a client ID, or with one that does not look like a Google web client ID, the sign-in screen says that sign-in is not set up and nothing else breaks.
 
 Chrome may log "Cross-Origin-Opener-Policy policy would block the window.postMessage call" while the Google popup is open. It comes from a report-only policy on Google's pages, blocks nothing and needs no change. See [the provider record](docs/provider-feasibility.md#console-warning-in-popup-mode-checked-2026-12-19).
 
@@ -71,11 +71,11 @@ Production additionally needs `PUBLIC_ORIGIN` (an `https://` origin). Cookies th
 
 Automated tests never use a real Google account. To check the live flow, use two of your own Google accounts in two separate browser profiles (or one normal and one private window), both on `http://localhost:5310`.
 
-1. **Separate workspaces.** Sign in with account A in profile 1 and account B in profile 2. Each lands in its own private workspace with only itself on the Team page. As an owner, choose **Rename workspace** on the home page to tell the two apart. Copy A's workspace address from the address bar and open it in profile 2: B sees "You no longer have access to this workspace" and nothing of A's.
-2. **Invitation.** In profile 1, open Team, enter B's address, choose a role and select **Create invitation link**. Copy the link. In profile 2, open it, check the workspace, inviter and role, and select **Join**. B now has both workspaces in the Workspace switcher. Opening the same link again says it has already been used.
-3. **Role change.** In profile 1, change B's role on the Team page. In profile 2, reload: the home page shows the new role, and as Viewer or Reviewer the Activity tab disappears.
+1. **Separate workspaces.** Sign in with account A in profile 1 and account B in profile 2. Each lands in its own private workspace with only itself on the Team page. As an owner, open the profile menu (your initials, top right), choose **Workspace settings** and **Rename workspace** to tell the two apart. Copy A's workspace address from the address bar and open it in profile 2: B sees "You no longer have access to this workspace" and nothing of A's.
+2. **Invitation.** In profile 1, open Team, enter B's address, choose a role and select **Create invitation link**. Copy the link. In profile 2, open it, check the workspace, inviter and role, and select **Join**. B now has both workspaces in the workspace switcher at the top of the sidebar. Opening the same link again says it has already been used.
+3. **Role change.** In profile 1, change B's role on the Team page. In profile 2, reload: the home page shows the new role, and as Viewer or Reviewer the Activity icon in the top bar disappears.
 4. **Removal.** In profile 1, select **Remove** next to B and confirm. In profile 2, reload: B no longer has access, and the switcher no longer lists A's workspace.
-5. **History.** In profile 1, open Activity. Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
+5. **History.** In profile 1, open Activity (the history icon in the top bar). Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
 
 ### Importing leads
 

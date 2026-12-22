@@ -4,6 +4,7 @@ import { createOwnWorkspace } from '../api.ts';
 import { ErrorNotice, useDocumentTitle } from '../components/common.tsx';
 import { SignOutButton } from '../components/SignOutButton.tsx';
 import { useSession, useSignedInSession } from '../session.tsx';
+import { Wordmark } from '../components/shell/Brand.tsx';
 
 /** Signed in, but a member of no workspace: removed everywhere, or a new account that has not chosen yet. */
 export function NoWorkspacePage() {
@@ -23,7 +24,7 @@ export function NoWorkspacePage() {
     <div className="shell shell--auth">
       <header className="topbar">
         <div className="container topbar__inner">
-          <p className="wordmark">coldoutbox</p>
+          <Wordmark />
         </div>
       </header>
       <main id="main" className="container page" tabIndex={-1}>

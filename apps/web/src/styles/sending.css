@@ -1,45 +1,5 @@
 /* S06: emergency stop, notifications, sending pages and conversation actions. */
 
-.stop-button {
-  margin-inline-start: auto;
-  white-space: nowrap;
-}
-
-.stop-banner {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-sm);
-  align-items: center;
-  justify-content: space-between;
-  margin-block-end: var(--space-lg);
-}
-
-.stop-banner p {
-  margin: 0;
-  flex: 1 1 24rem;
-}
-
-.count-pill {
-  /* Anchors the absolutely positioned visually-hidden label inside the tab
-     strip's scroll container so it cannot widen the page on phones. */
-  position: relative;
-  display: inline-block;
-  min-inline-size: 1.4em;
-  margin-inline-start: var(--space-2xs);
-  padding: 0 var(--space-2xs);
-  border-radius: var(--radius-pill);
-  background: var(--color-paper-3);
-  color: var(--color-ink);
-  font-size: var(--text-xs);
-  line-height: 1.4;
-  text-align: center;
-}
-
-.count-pill--urgent {
-  background: var(--color-accent-2);
-  color: var(--color-accent-ink);
-}
-
 .notification-list {
   list-style: none;
   margin: 0;
@@ -92,10 +52,4 @@
   background: var(--color-paper-2);
   font-family: var(--font-body);
   font-size: var(--text-sm);
-}
-
-@media (max-width: 720px) {
-  .stop-button {
-    order: 3;
-  }
 }

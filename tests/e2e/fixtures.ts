@@ -184,8 +184,53 @@ export async function startJob(page: Page, button: 'run a synthetic job' | 'run 
 }
 
 /** Sign in through the sign-in screen as `person` and wait for the workspace home. */
-export async function signInAs(page: Page, google: FakeGoogle, person: SyntheticIdentity, path = '/') {
+export async function signInAs(page: Page, google: FakeGoogle, person: SyntheticIdentity, path = '/sign-in') {
   google.as(person);
   await page.goto(path);
   await page.getByRole('button', { name: 'Continue with Google' }).click();
+}
+
+/**
+ * Open a workspace section from the sidebar. On a phone the sidebar is a drawer
+ * behind the menu button, so the button is pressed first, the way a person would.
+ */
+export async function openSection(page: Page, name: string): Promise<void> {
+  // The shell is ready once the profile button shows; only then is the menu button's visibility meaningful.
+  await expect(page.getByRole('button', { name: /account and sign out$/ })).toBeVisible();
+  const menu = page.getByRole('button', { name: 'Open navigation' });
+  if (await menu.isVisible()) await menu.click();
+  const link = page
+    .getByRole('navigation', { name: 'Workspace sections' })
+    // A section may add a count to its name, such as "Inbox 1 unread".
+    .getByRole('link', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`) });
+  const href = await link.getAttribute('href');
+  await link.click();
+  // Sections load on demand, so the address changes only once the section's code has arrived.
+  if (href) await expect(page).toHaveURL((url) => url.pathname === href);
+}
+
+/** Open the profile menu in the top bar. */
+export async function openAccountMenu(page: Page): Promise<void> {
+  await page.getByRole('button', { name: /account and sign out$/ }).click();
+}
+
+/** Sign out from the profile menu. */
+export async function signOutFromMenu(page: Page): Promise<void> {
+  await openAccountMenu(page);
+  await page.getByRole('region', { name: 'Account' }).getByRole('button', { name: 'Sign out' }).click();
+}
+
+/** The workspace switcher at the top of the sidebar: its current name, and switching. */
+export function workspaceSwitcher(page: Page) {
+  return page.getByRole('button', { name: /Switch workspace$/ });
+}
+export async function switchWorkspace(page: Page, name: string): Promise<void> {
+  await expect(page.getByRole('button', { name: /account and sign out$/ })).toBeVisible();
+  const menu = page.getByRole('button', { name: 'Open navigation' });
+  if (await menu.isVisible()) await menu.click();
+  await workspaceSwitcher(page).click();
+  await page
+    .getByRole('region', { name: 'Workspaces' })
+    .getByRole('button', { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`) })
+    .click();
 }

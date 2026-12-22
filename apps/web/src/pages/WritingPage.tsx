@@ -55,7 +55,6 @@ export function WritingPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Writing and AI</h1>
         <p className="lead">
           AI help is optional. Every draft can be written by hand or pasted from another tool, and every AI draft is

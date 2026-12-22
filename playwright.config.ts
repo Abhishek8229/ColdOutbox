@@ -31,7 +31,12 @@ export default defineConfig({
     serviceWorkers: 'block',
   },
   projects: [
-    { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } } },
+    // Phone-only checks (the navigation drawer) are filtered out of the desktop run the same way.
+    {
+      name: 'desktop',
+      use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 800 } },
+      grepInvert: /@phone-only/,
+    },
     // Keyboard checks run at desktop size only. They are filtered out here rather
     // than skipped, so reports never contain skipped tests.
     { name: 'phone', use: { ...devices['Pixel 7'] }, grepInvert: /@desktop-only/ },

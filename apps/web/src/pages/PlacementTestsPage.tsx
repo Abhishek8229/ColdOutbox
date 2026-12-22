@@ -52,8 +52,8 @@ export function PlacementTestsPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">
-          <Link to={`/w/${workspace.id}/deliverability`}>Deliverability</Link> / {workspace.name}
+        <p className="crumbs">
+          <Link to={`/w/${workspace.id}/deliverability`}>Deliverability</Link>
         </p>
         <h1>Manual placement tests</h1>
         <p className="lead">

@@ -3,7 +3,7 @@
  * request ID, readable by owners and operators only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openProfile, signInAs, test } from './fixtures.ts';
+import { expect, openProfile, signInAs, test, openSection } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('activity history', () => {
@@ -12,7 +12,7 @@ test.describe('activity history', () => {
     await expect(page.getByRole('heading', { level: 2, name: 'Recent activity' })).toBeVisible();
     await expect(page.getByText('Workspace created by Hana Example')).toBeVisible();
 
-    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await openSection(page, 'Team');
     await page.getByLabel('Google account email').fill('new.person@example.com');
     await page.getByRole('button', { name: 'Create invitation link' }).click();
     await expect(page.getByLabel('Invitation link')).toBeVisible();
@@ -42,7 +42,7 @@ test.describe('activity history', () => {
   }) => {
     const viewer = syntheticIdentity('ivan');
     await signInAs(page, google, syntheticIdentity('jade'));
-    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await openSection(page, 'Team');
     await page.getByLabel('Google account email').fill(viewer.email);
     await page.getByLabel('Role', { exact: true }).selectOption({ label: 'Viewer' });
     await page.getByRole('button', { name: 'Create invitation link' }).click();

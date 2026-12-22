@@ -26,7 +26,15 @@ import { leadKey } from './LeadDrawer.tsx';
 import { PRIOR_STATE_LABELS, SUPPLIER_CLASS_LABELS, type PriorState, type SupplierClass } from '@coldoutbox/core';
 import { getLeadFacets, queryLeads, requestDomainChecks } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
-import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import {
+  ErrorNotice,
+  LeadAvatar,
+  SkeletonRows,
+  formatDate,
+  formatDateTime,
+  useDocumentTitle,
+} from '../components/common.tsx';
+import { ArchiveIcon, ImportIcon, LayersIcon, LeadsIcon, ListIcon, SettingsIcon } from '../components/icons.ts';
 import {
   ATTENTION_HELP,
   ATTENTION_LABELS,
@@ -365,13 +373,96 @@ function SideLink({
   );
 }
 
-function Sidebar({
+const CLEAR_FILTERS: Record<string, null> = {
+  view: null,
+  attention: null,
+  source: null,
+  tag: null,
+  import: null,
+  supplier: null,
+  prior: null,
+  priority: null,
+  q: null,
+  title: null,
+  company: null,
+  location: null,
+  stage: null,
+  list: null,
+};
+
+/** Views as tabs across the top: every lead, the archive and the saved views, each with its count. */
+function ViewTabs({
   facets,
   settings,
   params,
   update,
-  toggle,
   replace,
+  canSave,
+  saveButton,
+}: {
+  facets: LeadFacetsView | undefined;
+  settings: LeadSettings | undefined;
+  canSave: boolean;
+  saveButton: ReactNode;
+} & ReturnType<typeof useLeadParams>) {
+  const archived = params.get('view') === 'archived';
+  const nothing = !archived && [...params.keys()].every((k) => ['sort', 'dir', 'size', 'lead', 'page'].includes(k));
+  // A saved view is shown as current when the filters on screen are exactly its filters.
+  const filterKey = (q: LeadQueryInput) => {
+    const p = paramsFromQuery(filterOnly(q));
+    p.sort();
+    return p.toString();
+  };
+  const current = filterKey(queryFromParams(params));
+  return (
+    <div className="view-tabs" role="group" aria-label="Lead views">
+      <button
+        type="button"
+        className="tab"
+        aria-pressed={nothing}
+        onClick={() => {
+          update(CLEAR_FILTERS);
+        }}
+      >
+        <LeadsIcon aria-hidden />
+        All leads
+        {facets ? <span className="tab__count">{n(facets.active)}</span> : null}
+      </button>
+      {settings?.views.map((v) => (
+        <button
+          key={v.id}
+          type="button"
+          className="tab"
+          aria-pressed={!nothing && filterKey(v.query) === current}
+          onClick={() => {
+            replace(paramsFromQuery(v.query));
+          }}
+        >
+          <ListIcon aria-hidden />
+          {v.name}
+        </button>
+      ))}
+      <button
+        type="button"
+        className="tab"
+        aria-pressed={archived}
+        onClick={() => {
+          update({ view: archived ? null : 'archived' });
+        }}
+      >
+        <ArchiveIcon aria-hidden />
+        Archived
+        {facets ? <span className="tab__count">{n(facets.archived)}</span> : null}
+      </button>
+      {canSave ? <span className="view-tabs__save">{saveButton}</span> : null}
+    </div>
+  );
+}
+function Sidebar({
+  facets,
+  settings,
+  params,
+  toggle,
   workspaceId,
   canEdit,
 }: {
@@ -386,79 +477,14 @@ function Sidebar({
   const sources = new Set(list(params.get('source')));
   const tags = new Set(list(params.get('tag')));
   const imports = new Set(list(params.get('import')));
-  const archived = params.get('view') === 'archived';
-  const nothing = !archived && [...params.keys()].every((k) => ['sort', 'dir', 'size', 'lead'].includes(k));
   const [moreTags, setMoreTags] = useState(false);
-  // A saved view is shown as current when the filters on screen are exactly its filters.
-  const filterKey = (q: LeadQueryInput) => {
-    const p = paramsFromQuery(filterOnly(q));
-    p.sort();
-    return p.toString();
-  };
-  const current = filterKey(queryFromParams(params));
   if (!facets) return <SkeletonRows rows={6} label="Loading counts" />;
   const tagList = moreTags ? facets.tags : facets.tags.slice(0, 12);
   return (
     <nav className="side" aria-label="Lead views and filters">
-      <h2 className="side__heading">Views</h2>
-      <ul className="side__list">
-        <SideLink
-          active={nothing}
-          count={facets.active}
-          onClick={() => {
-            update({
-              view: null,
-              attention: null,
-              source: null,
-              tag: null,
-              import: null,
-              supplier: null,
-              prior: null,
-              priority: null,
-              q: null,
-              title: null,
-              company: null,
-              location: null,
-              stage: null,
-              list: null,
-            });
-          }}
-        >
-          All leads
-        </SideLink>
-        <SideLink
-          active={archived}
-          count={facets.archived}
-          onClick={() => {
-            update({ view: archived ? null : 'archived' });
-          }}
-        >
-          Archived
-        </SideLink>
-      </ul>
-      {settings && settings.views.length > 0 ? (
-        <>
-          <h2 className="side__heading">Saved views</h2>
-          <p className="side__hint">Filters saved under a name, shared with the workspace.</p>
-          <ul className="side__list">
-            {settings.views.map((v) => (
-              <SideLink
-                key={v.id}
-                active={!nothing && filterKey(v.query) === current}
-                onClick={() => {
-                  replace(paramsFromQuery(v.query));
-                }}
-              >
-                {v.name}
-              </SideLink>
-            ))}
-          </ul>
-        </>
-      ) : null}
       {settings && (settings.lists.length > 0 || canEdit) ? (
         <>
           <h2 className="side__heading">Lists</h2>
-          <p className="side__hint">Groups you make. A lead can be on several.</p>
           <ul className="side__list">
             {settings.lists.map((l) => (
               <SideLink
@@ -482,7 +508,6 @@ function Sidebar({
       {settings && settings.stages.some((s) => s.count > 0) ? (
         <>
           <h2 className="side__heading">Stages</h2>
-          <p className="side__hint">Where each lead is in your process. One per lead.</p>
           <ul className="side__list">
             {settings.stages
               .filter((s) => s.count > 0 || stagesOn.has(s.id))
@@ -523,7 +548,6 @@ function Sidebar({
       {facets.sources.length > 0 ? (
         <>
           <h2 className="side__heading">Sources</h2>
-          <p className="side__hint">Where leads came from, set on import.</p>
           <ul className="side__list">
             {facets.sources
               .filter((s) => s.count > 0 || sources.has(s.id))
@@ -545,7 +569,6 @@ function Sidebar({
       {facets.tags.length > 0 ? (
         <>
           <h2 className="side__heading">Tags</h2>
-          <p className="side__hint">Free labels from files or added by you.</p>
           <ul className="side__list">
             {tagList.map((t) => (
               <SideLink
@@ -632,10 +655,13 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const [sideOpen, setSideOpen] = useState(() => !window.matchMedia('(max-width: 60rem)').matches);
   const [wide, setWide] = useState(() => {
     try {
-      return localStorage.getItem(WIDE_STORE) === '1';
+      const saved = localStorage.getItem(WIDE_STORE);
+      if (saved === '1') return true;
+      if (saved === '0') return false;
     } catch {
-      return false;
+      // No stored choice.
     }
+    return false;
   });
   const toggleWide = () => {
     setWide(!wide);
@@ -709,6 +735,8 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
     queryKey: [...leadsKey(workspace.id), 'facets'],
     queryFn: () => getLeadFacets(workspace.id),
     refetchInterval: 60_000,
+    // Counts change with every import and bulk change elsewhere; always read them fresh on arrival.
+    refetchOnMount: 'always',
   });
 
   const announce = page.data && !page.isPlaceholderData ? `${plural(page.data.total, 'lead')} match.` : '';
@@ -749,7 +777,13 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
             {facets.data ? `${plural(facets.data.active, 'lead')} in this workspace` : 'Loading…'}
             {data && activeFilters > 0 ? ` · ${plural(data.total, 'match', 'matches')}` : ''}
           </p>
-          {facets.data ? <DomainStatus facets={facets.data} /> : null}
+          {facets.data ? (
+            <DomainStatus facets={facets.data} />
+          ) : (
+            <p className="tool-head__lead" aria-hidden="true">
+              &nbsp;
+            </p>
+          )}
           {checks.isSuccess ? (
             <p className="tool-head__lead" role="status">
               {checks.data.dueDomains > 0
@@ -762,7 +796,8 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
         <div className="actions">
           {extras.headActions}
           {canEdit ? (
-            <Link className="btn btn--secondary" to={`/w/${workspace.id}/leads/settings`}>
+            <Link className="btn btn--ghost" to={`/w/${workspace.id}/leads/settings`}>
+              <SettingsIcon aria-hidden />
               Stages and lists
             </Link>
           ) : null}
@@ -802,6 +837,7 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
           ) : null}
           {canImport ? (
             <Link className="btn btn--primary" to={`/w/${workspace.id}/imports/new`}>
+              <ImportIcon aria-hidden />
               Import a file
             </Link>
           ) : null}
@@ -824,327 +860,340 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
           )}
         </section>
       ) : (
-        <div className={wide ? 'leads__layout leads__layout--wide' : 'leads__layout'}>
-          <details
-            id={sideId}
-            className="leads__side"
-            open={sideOpen}
-            onToggle={(e) => {
-              setSideOpen(e.currentTarget.open);
-            }}
-          >
-            <summary className="leads__side-toggle">Views and filters</summary>
-            {facets.isError ? <ErrorNotice error={facets.error} onRetry={() => void facets.refetch()} /> : null}
-            <Sidebar
-              facets={facets.data}
-              settings={settings.data}
-              workspaceId={workspace.id}
-              canEdit={canEdit}
-              {...lp}
-            />
-          </details>
-          <section className="leads__main" aria-label="Lead table">
-            <div className="toolbar">
-              <div className="toolbar__search">
-                <label htmlFor={searchId} className="visually-hidden">
-                  Search leads
+        <>
+          <ViewTabs
+            facets={facets.data}
+            settings={settings.data}
+            canSave={canEdit}
+            saveButton={
+              <SaveViewButton
+                workspaceId={workspace.id}
+                query={{
+                  ...filterOnly(query),
+                  ...(query.sort ? { sort: query.sort } : {}),
+                  ...(query.direction ? { direction: query.direction } : {}),
+                }}
+                onSaved={() => {
+                  void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
+                  setDone('View saved.');
+                }}
+              />
+            }
+            {...lp}
+          />
+          <div className={wide ? 'leads__layout leads__layout--wide' : 'leads__layout'}>
+            <details
+              id={sideId}
+              className="leads__side"
+              open={sideOpen}
+              onToggle={(e) => {
+                setSideOpen(e.currentTarget.open);
+              }}
+            >
+              <summary className="leads__side-toggle">Lists and filters</summary>
+              {facets.isError ? <ErrorNotice error={facets.error} onRetry={() => void facets.refetch()} /> : null}
+              <Sidebar
+                facets={facets.data}
+                settings={settings.data}
+                workspaceId={workspace.id}
+                canEdit={canEdit}
+                {...lp}
+              />
+            </details>
+            <section className="leads__main" aria-label="Lead table">
+              <div className="toolbar">
+                <div className="toolbar__search">
+                  <label htmlFor={searchId} className="visually-hidden">
+                    Search leads
+                  </label>
+                  <input
+                    id={searchId}
+                    type="search"
+                    className="input"
+                    placeholder="Search name, address, company, title, place"
+                    value={search}
+                    onChange={(e) => {
+                      setSearch(e.target.value);
+                    }}
+                  />
+                </div>
+                <FilterPanel params={params} update={update} toggle={lp.toggle} settings={settings.data} />
+                <button
+                  type="button"
+                  className="btn btn--secondary side-switch"
+                  aria-controls={sideId}
+                  aria-expanded={!wide}
+                  onClick={toggleWide}
+                >
+                  <LayersIcon aria-hidden />
+                  {wide ? 'Show filters' : 'Hide filters'}
+                </button>
+                {extras.filters?.(lp)}
+                <span className="toolbar__spacer" />
+                <ColumnMenu keys={columnKeys} setKeys={setColumnKeys} />
+                <label className="toolbar__size">
+                  <span className="visually-hidden">Rows per page</span>
+                  <select
+                    className="select select--compact"
+                    value={query.pageSize ?? 50}
+                    onChange={(e) => {
+                      update({ size: e.target.value });
+                    }}
+                  >
+                    {PAGE_SIZES.map((s) => (
+                      <option key={s} value={s}>
+                        {s} per page
+                      </option>
+                    ))}
+                  </select>
                 </label>
-                <input
-                  id={searchId}
-                  type="search"
-                  className="input"
-                  placeholder="Search name, address, company, title, place"
-                  value={search}
-                  onChange={(e) => {
-                    setSearch(e.target.value);
-                  }}
-                />
               </div>
-              <button
-                type="button"
-                className="btn btn--secondary btn--small side-switch"
-                aria-controls={sideId}
-                aria-expanded={!wide}
-                onClick={toggleWide}
-              >
-                {wide ? 'Show filters' : 'Hide filters'}
-              </button>
-              {extras.filters?.(lp)}
-              <FilterPanel params={params} update={update} toggle={lp.toggle} settings={settings.data} />
-              {canEdit ? (
-                <SaveViewButton
+              <ActiveFilters
+                query={query}
+                facets={facets.data}
+                settings={settings.data}
+                update={update}
+                toggle={lp.toggle}
+              />
+              {done ? (
+                <div className="notice notice--ok notice--dismissable">
+                  <p key={focusDone} ref={doneRef} role="status" tabIndex={-1}>
+                    {done}
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--small"
+                    onClick={() => {
+                      setDone('');
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              ) : null}
+              {canSelect && data && data.rows.length > 0 ? (
+                <label className="check phone-only">
+                  <input
+                    type="checkbox"
+                    checked={allOnPage}
+                    onChange={() => {
+                      const next = new Set(selected);
+                      for (const r of data.rows) {
+                        if (allOnPage) next.delete(r.id);
+                        else next.add(r.id);
+                      }
+                      setSelected(next);
+                    }}
+                  />
+                  Select the leads on this page
+                </label>
+              ) : null}
+              {data && data.rows.length > 1 ? (
+                <div className="phone-only phone-sort">
+                  <label htmlFor={`${baseId}-sort`}>Sort by</label>
+                  <select
+                    id={`${baseId}-sort`}
+                    className="select select--compact"
+                    value={sort}
+                    onChange={(e) => {
+                      const key = e.target.value as LeadSortKey;
+                      update({ sort: key, dir: key === 'created' || key === 'priority' ? 'desc' : 'asc' });
+                    }}
+                  >
+                    {SORT_OPTIONS.map(([key, label]) => (
+                      <option key={key} value={key}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <label htmlFor={`${baseId}-dir`} className="visually-hidden">
+                    Sort direction
+                  </label>
+                  <select
+                    id={`${baseId}-dir`}
+                    className="select select--compact"
+                    value={dir}
+                    onChange={(e) => {
+                      update({ sort, dir: e.target.value });
+                    }}
+                  >
+                    <option value="asc">Ascending</option>
+                    <option value="desc">Descending</option>
+                  </select>
+                </div>
+              ) : null}
+              {canSelect && data ? (
+                <BulkBar
                   workspaceId={workspace.id}
-                  query={{
-                    ...filterOnly(query),
-                    ...(query.sort ? { sort: query.sort } : {}),
-                    ...(query.direction ? { direction: query.direction } : {}),
-                  }}
-                  onSaved={() => {
-                    void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
-                    setDone('View saved.');
+                  permissions={perms}
+                  selected={selected}
+                  setSelected={setSelected}
+                  allMatching={allMatching}
+                  setAllMatching={setAllMatching}
+                  query={query}
+                  filter={filterOnly(query)}
+                  total={data.total}
+                  pageIds={data.rows.map((r) => r.id)}
+                  settings={settings.data}
+                  facets={facets.data}
+                  onDone={(message) => {
+                    setDone(message);
+                    setFocusDone((x) => x + 1);
+                    refreshAll();
                   }}
                 />
               ) : null}
-              <ColumnMenu keys={columnKeys} setKeys={setColumnKeys} />
-              <label className="toolbar__size">
-                <span className="visually-hidden">Rows per page</span>
-                <select
-                  className="select select--compact"
-                  value={query.pageSize ?? 50}
-                  onChange={(e) => {
-                    update({ size: e.target.value });
-                  }}
-                >
-                  {PAGE_SIZES.map((s) => (
-                    <option key={s} value={s}>
-                      {s} per page
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-            <ActiveFilters
-              query={query}
-              facets={facets.data}
-              settings={settings.data}
-              update={update}
-              toggle={lp.toggle}
-            />
-            {done ? (
-              <div className="notice notice--ok notice--dismissable">
-                <p key={focusDone} ref={doneRef} role="status" tabIndex={-1}>
-                  {done}
-                </p>
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--small"
-                  onClick={() => {
-                    setDone('');
-                  }}
-                >
-                  Dismiss
-                </button>
-              </div>
-            ) : null}
-            {canSelect && data && data.rows.length > 0 ? (
-              <label className="check phone-only">
-                <input
-                  type="checkbox"
-                  checked={allOnPage}
-                  onChange={() => {
-                    const next = new Set(selected);
-                    for (const r of data.rows) {
-                      if (allOnPage) next.delete(r.id);
-                      else next.add(r.id);
-                    }
-                    setSelected(next);
-                  }}
-                />
-                Select the leads on this page
-              </label>
-            ) : null}
-            {data && data.rows.length > 1 ? (
-              <div className="phone-only phone-sort">
-                <label htmlFor={`${baseId}-sort`}>Sort by</label>
-                <select
-                  id={`${baseId}-sort`}
-                  className="select select--compact"
-                  value={sort}
-                  onChange={(e) => {
-                    const key = e.target.value as LeadSortKey;
-                    update({ sort: key, dir: key === 'created' || key === 'priority' ? 'desc' : 'asc' });
-                  }}
-                >
-                  {SORT_OPTIONS.map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-                <label htmlFor={`${baseId}-dir`} className="visually-hidden">
-                  Sort direction
-                </label>
-                <select
-                  id={`${baseId}-dir`}
-                  className="select select--compact"
-                  value={dir}
-                  onChange={(e) => {
-                    update({ sort, dir: e.target.value });
-                  }}
-                >
-                  <option value="asc">Ascending</option>
-                  <option value="desc">Descending</option>
-                </select>
-              </div>
-            ) : null}
-            {canSelect && data ? (
-              <BulkBar
-                workspaceId={workspace.id}
-                permissions={perms}
-                selected={selected}
-                setSelected={setSelected}
-                allMatching={allMatching}
-                setAllMatching={setAllMatching}
-                query={query}
-                filter={filterOnly(query)}
-                total={data.total}
-                pageIds={data.rows.map((r) => r.id)}
-                settings={settings.data}
-                facets={facets.data}
-                onDone={(message) => {
-                  setDone(message);
-                  setFocusDone((x) => x + 1);
-                  refreshAll();
-                }}
-              />
-            ) : null}
-            {data ? extras.toolbar?.({ query, total: data.total, rows: data.rows }) : null}
-            {page.isPending ? (
-              <SkeletonRows rows={10} label="Loading leads" />
-            ) : page.isError && !data ? (
-              <ErrorNotice error={page.error} onRetry={() => void page.refetch()} />
-            ) : data && data.total === 0 ? (
-              <div className="empty-state empty-state--inline">
-                <h2>No leads match.</h2>
-                <p>Change or clear the filters to see more.</p>
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  onClick={() => {
-                    update({
-                      view: null,
-                      attention: null,
-                      source: null,
-                      tag: null,
-                      import: null,
-                      supplier: null,
-                      prior: null,
-                      priority: null,
-                      q: null,
-                      title: null,
-                      company: null,
-                      location: null,
-                      stage: null,
-                      list: null,
-                    });
-                  }}
-                >
-                  Clear all filters
-                </button>
-              </div>
-            ) : data ? (
-              <>
-                <div
-                  className="table-scroll table-scroll--leads"
-                  role="region"
-                  aria-label={`Leads, ${plural(data.total, 'result')}`}
-                  tabIndex={0}
-                  aria-busy={page.isFetching}
-                >
-                  <table className="grid grid--leads" aria-rowcount={data.total + 1}>
-                    <thead>
-                      <tr>
-                        {selection ? (
-                          <th scope="col" className="cell-check">
-                            <input
-                              type="checkbox"
-                              aria-label="Select every lead on this page"
-                              checked={allOnPage}
-                              onChange={() => {
-                                const next = new Set(selection.selected);
-                                for (const r of data.rows) {
-                                  if (allOnPage) next.delete(r.id);
-                                  else next.add(r.id);
-                                }
-                                selection.setSelected(next);
-                              }}
-                            />
-                          </th>
-                        ) : null}
-                        <SortHeader label="Name and address" sortKey="name" sort={sort} dir={dir} onSort={setSort} />
-                        {columns.map((c) =>
-                          c.sort ? (
-                            <SortHeader
-                              key={c.key}
-                              label={c.label}
-                              sortKey={c.sort}
-                              sort={sort}
-                              dir={dir}
-                              onSort={setSort}
-                              className={c.core ? '' : 'col--extra'}
-                            />
-                          ) : (
-                            <th key={c.key} scope="col" data-col={c.key} className={c.core ? '' : 'col--extra'}>
-                              {c.label}
-                            </th>
-                          ),
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.rows.map((lead, index) => (
-                        <tr
-                          key={lead.id}
-                          aria-rowindex={(data.page - 1) * data.pageSize + index + 2}
-                          data-selected={selection?.selected.has(lead.id) || undefined}
-                        >
+              {data ? extras.toolbar?.({ query, total: data.total, rows: data.rows }) : null}
+              {page.isPending ? (
+                <SkeletonRows rows={10} label="Loading leads" />
+              ) : page.isError && !data ? (
+                <ErrorNotice error={page.error} onRetry={() => void page.refetch()} />
+              ) : data && data.total === 0 ? (
+                <div className="empty-state empty-state--inline">
+                  <h2>No leads match.</h2>
+                  <p>Change or clear the filters to see more.</p>
+                  <button
+                    type="button"
+                    className="btn btn--secondary"
+                    onClick={() => {
+                      update({
+                        view: null,
+                        attention: null,
+                        source: null,
+                        tag: null,
+                        import: null,
+                        supplier: null,
+                        prior: null,
+                        priority: null,
+                        q: null,
+                        title: null,
+                        company: null,
+                        location: null,
+                        stage: null,
+                        list: null,
+                      });
+                    }}
+                  >
+                    Clear all filters
+                  </button>
+                </div>
+              ) : data ? (
+                <>
+                  <div
+                    className="table-scroll table-scroll--leads"
+                    role="region"
+                    aria-label={`Leads, ${plural(data.total, 'result')}`}
+                    tabIndex={0}
+                    aria-busy={page.isFetching}
+                  >
+                    <table className="grid grid--leads" aria-rowcount={data.total + 1}>
+                      <thead>
+                        <tr>
                           {selection ? (
-                            <td className="cell-check">
+                            <th scope="col" className="cell-check">
                               <input
                                 type="checkbox"
-                                aria-label={`Select ${lead.name ?? lead.email}`}
-                                checked={selection.selected.has(lead.id)}
+                                aria-label="Select every lead on this page"
+                                checked={allOnPage}
                                 onChange={() => {
                                   const next = new Set(selection.selected);
-                                  if (next.has(lead.id)) next.delete(lead.id);
-                                  else next.add(lead.id);
+                                  for (const r of data.rows) {
+                                    if (allOnPage) next.delete(r.id);
+                                    else next.add(r.id);
+                                  }
                                   selection.setSelected(next);
                                 }}
                               />
-                            </td>
+                            </th>
                           ) : null}
-                          <th scope="row" className="cell-lead">
-                            <button
-                              type="button"
-                              className="cell-open"
-                              title={[lead.name, lead.email].filter(Boolean).join(' ')}
-                              onClick={(e) => {
-                                openLead(lead.id, e.currentTarget);
-                              }}
-                            >
-                              <span className="cell-name">{lead.name ?? lead.email}</span>
-                              <span className="cell-sub cell-mono">{lead.email}</span>
-                            </button>
-                          </th>
-                          {columns.map((c) => (
-                            <td
-                              key={c.key}
-                              data-col={c.key}
-                              data-label={c.label}
-                              title={c.title?.(lead)}
-                              className={`${c.className ?? ''} ${c.core ? '' : 'col--extra'}`.trim() || undefined}
-                            >
-                              {c.render(lead)}
-                            </td>
-                          ))}
+                          <SortHeader label="Name and address" sortKey="name" sort={sort} dir={dir} onSort={setSort} />
+                          {columns.map((c) =>
+                            c.sort ? (
+                              <SortHeader
+                                key={c.key}
+                                label={c.label}
+                                sortKey={c.sort}
+                                sort={sort}
+                                dir={dir}
+                                onSort={setSort}
+                                className={c.core ? '' : 'col--extra'}
+                              />
+                            ) : (
+                              <th key={c.key} scope="col" data-col={c.key} className={c.core ? '' : 'col--extra'}>
+                                {c.label}
+                              </th>
+                            ),
+                          )}
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-                <Pager
-                  page={data.page}
-                  pageCount={data.pageCount}
-                  total={data.total}
-                  pageSize={data.pageSize}
-                  onPage={(p) => {
-                    update({ page: p > 1 ? String(p) : null });
-                  }}
-                />
-              </>
-            ) : null}
-          </section>
-        </div>
+                      </thead>
+                      <tbody>
+                        {data.rows.map((lead, index) => (
+                          <tr
+                            key={lead.id}
+                            aria-rowindex={(data.page - 1) * data.pageSize + index + 2}
+                            data-selected={selection?.selected.has(lead.id) || undefined}
+                          >
+                            {selection ? (
+                              <td className="cell-check">
+                                <input
+                                  type="checkbox"
+                                  aria-label={`Select ${lead.name ?? lead.email}`}
+                                  checked={selection.selected.has(lead.id)}
+                                  onChange={() => {
+                                    const next = new Set(selection.selected);
+                                    if (next.has(lead.id)) next.delete(lead.id);
+                                    else next.add(lead.id);
+                                    selection.setSelected(next);
+                                  }}
+                                />
+                              </td>
+                            ) : null}
+                            <th scope="row" className="cell-lead">
+                              <button
+                                type="button"
+                                className="cell-open"
+                                title={[lead.name, lead.email].filter(Boolean).join(' ')}
+                                onClick={(e) => {
+                                  openLead(lead.id, e.currentTarget);
+                                }}
+                              >
+                                <LeadAvatar name={lead.name ?? lead.email} />
+                                <span className="cell-stack">
+                                  <span className="cell-name">{lead.name ?? lead.email}</span>
+                                  <span className="cell-sub cell-mono">{lead.email}</span>
+                                </span>
+                              </button>
+                            </th>
+                            {columns.map((c) => (
+                              <td
+                                key={c.key}
+                                data-col={c.key}
+                                data-label={c.label}
+                                title={c.title?.(lead)}
+                                className={`${c.className ?? ''} ${c.core ? '' : 'col--extra'}`.trim() || undefined}
+                              >
+                                {c.render(lead)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pager
+                    page={data.page}
+                    pageCount={data.pageCount}
+                    total={data.total}
+                    pageSize={data.pageSize}
+                    onPage={(p) => {
+                      update({ page: p > 1 ? String(p) : null });
+                    }}
+                  />
+                </>
+              ) : null}
+            </section>
+          </div>
+        </>
       )}
       <LeadDrawer
         workspaceId={workspace.id}

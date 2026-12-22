@@ -47,7 +47,6 @@ export function NotificationsPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Notifications</h1>
         <p className="lead">
           New replies, mailboxes that need reconnecting, messages whose outcome is uncertain and safety pauses. Each one

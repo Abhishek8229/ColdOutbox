@@ -7,6 +7,7 @@ import { ErrorNotice, Splash, formatDateTime, useDocumentTitle } from '../compon
 import { SignOutButton } from '../components/SignOutButton.tsx';
 import { SESSION_KEY, useSession, useSignedInSession } from '../session.tsx';
 import { SignInPage } from './SignInPage.tsx';
+import { Wordmark } from '../components/shell/Brand.tsx';
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 /** Keyed by the secret so a second link pasted into the same tab never shows the first link's details. Memory only. */
@@ -53,9 +54,7 @@ function Frame({ children }: { children: ReactNode }) {
     <div className="shell shell--auth">
       <header className="topbar">
         <div className="container topbar__inner">
-          <Link to="/" className="wordmark wordmark--link">
-            coldoutbox
-          </Link>
+          <Wordmark />
         </div>
       </header>
       <main id="main" className="container page" tabIndex={-1}>
@@ -186,7 +185,6 @@ function InvitationDecision({ secret }: { secret: string }) {
   const busy = accept.isPending || decline.isPending;
   return (
     <Frame>
-      <p className="eyebrow">Invitation</p>
       <h1>Join {invitation.workspaceName}?</h1>
       <p>
         {invitation.invitedBy} invited you as <strong>{ROLE_LABELS[invitation.role]}</strong>.{' '}

@@ -5,7 +5,7 @@
  * Synthetic files only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openProfile, signInAs, test } from './fixtures.ts';
+import { expect, openProfile, signInAs, test, openSection } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 import type { Page } from '@playwright/test';
 
@@ -19,10 +19,7 @@ const FILE = [
 ].join('\n');
 
 async function uploadFile(page: Page, name: string, body: string) {
-  await page
-    .getByRole('navigation', { name: 'Workspace sections' })
-    .getByRole('link', { name: 'Imports', exact: true })
-    .click();
+  await openSection(page, 'Imports');
   await page.getByRole('link', { name: 'Import a file' }).first().click();
   await expect(page.getByRole('heading', { level: 1, name: 'Import a file' })).toBeVisible();
   await page.locator('input[type=file]').setInputFiles({ name, mimeType: 'text/csv', buffer: Buffer.from(body) });
@@ -39,7 +36,7 @@ async function finishImport(page: Page, source = 'Synthetic supplier') {
 test.describe('importing leads', () => {
   test('match columns, review, confirm and see the result', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('ivy'));
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await expect(page.getByRole('heading', { name: 'No leads yet.' })).toBeVisible();
     await expectAccessible(page);
 
@@ -130,7 +127,7 @@ test.describe('refused files', () => {
 
   test('refuses a file that cannot be read, with a plain reason', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('jules'));
-    await page.getByRole('link', { name: 'Imports', exact: true }).click();
+    await openSection(page, 'Imports');
     await expect(page.getByRole('heading', { name: 'No imports yet.' })).toBeVisible();
     await page.getByRole('link', { name: 'Import a file' }).first().click();
     await page
@@ -155,7 +152,7 @@ test.describe('the lead table', () => {
       );
     await uploadFile(page, 'sixty.csv', rows.join('\n'));
     await finishImport(page);
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await expect(page.getByText('1–50 of 60')).toBeVisible();
     await page.getByRole('button', { name: 'Next' }).click();
     await expect(page.getByText('51–60 of 60')).toBeVisible();
@@ -199,7 +196,11 @@ test.describe('who can see and import leads', () => {
       ['milareviewer', 'Reviewer'],
       ['nedviewer', 'Viewer'],
     ] as const) {
-      await page.getByRole('link', { name: 'Team', exact: true }).click();
+      await openSection(page, 'Team');
+      await expect(page.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
+      // Let the member and invitation lists finish loading, so the reload cancels nothing.
+      await expect(page.getByRole('list', { name: 'Members' })).toBeVisible();
+      await expect(page.getByText('Loading invitations')).toHaveCount(0);
       // A fresh page, so the link field cannot still show the previous invitation.
       await page.reload();
       const who = syntheticIdentity(label);
@@ -215,7 +216,7 @@ test.describe('who can see and import leads', () => {
         await profile.page.getByRole('button', { name: /^Join / }).click();
         await expect(profile.page.getByText(`You are a ${role} here.`)).toBeVisible();
         if (role === 'Reviewer') {
-          await profile.page.getByRole('link', { name: 'Leads', exact: true }).click();
+          await openSection(profile.page, 'Leads');
           await expect(profile.page.getByRole('region', { name: /^Leads, 1 result/ })).toBeVisible();
           await expect(profile.page.getByRole('link', { name: 'Import a file' })).toHaveCount(0);
           await expect(profile.page.getByRole('button', { name: 'Add a lead' })).toHaveCount(0);
@@ -246,7 +247,7 @@ test.describe('lead safety', () => {
       'Email,First Name\nok@fine-mx.test,Ok\ngone@lost-nxdomain.test,Gone\nno@refuse-nullmx.test,No\n',
     );
     await finishImport(page);
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     // Domain checks run in the background with fixed test answers; the counts refresh on reload.
     await expect(async () => {
       await page.reload();
@@ -255,7 +256,7 @@ test.describe('lead safety', () => {
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
     // On a phone the filters start folded away.
     const phone = test.info().project.name === 'phone';
-    if (phone) await page.getByText('Views and filters', { exact: true }).click();
+    if (phone) await page.getByText('Lists and filters', { exact: true }).click();
     const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
     await sidebar.getByRole('button', { name: /Domain cannot receive mail/ }).click();
     const table = page.getByRole('region', { name: /^Leads, 2 results/ });
@@ -291,7 +292,7 @@ test.describe('working with leads', () => {
       'Email,First Name,Last Name,Company\nada@acme.example,Ada,Lovelace,Acme\ngrace@navy.example,Grace,Hopper,Navy\nlin@labs.example,Lin,Wu,Labs\n',
     );
     await finishImport(page);
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
 
     // Select the page, choose a stage, review the server's count, then apply.
@@ -370,7 +371,7 @@ test.describe('a bulk review that cannot count', () => {
     await signInAs(page, google, syntheticIdentity('ugo'));
     await uploadFile(page, 'two.csv', 'Email\na@one.example\nb@two.example\n');
     await finishImport(page);
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await expect(page.getByRole('region', { name: /^Leads, 2 results/ })).toBeVisible();
     await page.route('**/leads/bulk/preview', (route) =>
       route.fulfill({
@@ -414,8 +415,8 @@ test.describe('importing the same file again', () => {
     await expect(page.getByText(/so no lead changed/)).toBeVisible();
     await expectAccessible(page);
 
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
-    if (test.info().project.name === 'phone') await page.getByText('Views and filters', { exact: true }).click();
+    await openSection(page, 'Leads');
+    if (test.info().project.name === 'phone') await page.getByText('Lists and filters', { exact: true }).click();
     const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
     // Two imports of repeat.csv, each with its own time.
     await expect(sidebar.getByRole('button', { name: /^repeat\.csv/ })).toHaveCount(2);
@@ -442,9 +443,9 @@ test.describe('lists from the lead table', () => {
       'Email,First Name\none@l.example,One\ntwo@l.example,Two\nthree@l.example,Three\n',
     );
     await finishImport(page);
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
-    if (phone) await page.getByText('Views and filters', { exact: true }).click();
+    if (phone) await page.getByText('Lists and filters', { exact: true }).click();
     const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
     await expect(sidebar.getByText('No lists yet.', { exact: false })).toBeVisible();
     await expect(sidebar.getByRole('button', { name: 'Create' })).toBeDisabled();
@@ -452,7 +453,7 @@ test.describe('lists from the lead table', () => {
     await sidebar.getByRole('button', { name: 'Create' }).click();
     await expect(sidebar.getByRole('status').filter({ hasText: 'List “Warm intros” created' })).toBeVisible();
     await expect(sidebar.getByRole('button', { name: /^Warm intros/ })).toBeVisible();
-    if (phone) await page.getByText('Views and filters', { exact: true }).click();
+    if (phone) await page.getByText('Lists and filters', { exact: true }).click();
 
     // One lead, from its panel.
     await page.getByRole('button', { name: /^One one@l\.example/ }).click();
@@ -497,7 +498,7 @@ test.describe('lists from the lead table', () => {
       // Review finding: hidden on desktop must never mean unreachable on a narrow screen.
       await page.getByRole('button', { name: 'Hide filters' }).click();
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByText('Views and filters', { exact: true })).toBeVisible();
+      await expect(page.getByText('Lists and filters', { exact: true })).toBeVisible();
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.getByRole('button', { name: 'Show filters' }).click();
     }

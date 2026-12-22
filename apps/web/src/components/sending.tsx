@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
-import { NavLink } from 'react-router';
+import { useId, useState, type ReactNode } from 'react';
 import type { WorkspaceDetail } from '@coldoutbox/contracts';
-import { emergencyStop, getNotifications, getResumePreview, getSendingOverview, resumeSending } from '../api.ts';
-import { workspaceKey } from './AppShell.tsx';
+import { emergencyStop, getResumePreview, getSendingOverview, resumeSending } from '../api.ts';
+import { workspaceKey } from './workspace.ts';
+import { StopIcon } from './icons.ts';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { errorText, formatDateTime } from './common.tsx';
-import { n, plural } from './leads.tsx';
+import { plural } from './leads.tsx';
 
 /**
  * S06 shell pieces: the emergency stop, visible wherever sending is possible
@@ -25,33 +25,75 @@ export function useSendingOverview(workspaceId: string) {
   });
 }
 
-export function EmergencyStop({ workspace }: { workspace: WorkspaceDetail }) {
+/** Whether this person may stop sending right now (allowed and not already stopped). */
+export function useCanStop(workspace: WorkspaceDetail | undefined): boolean {
+  const allowed = workspace?.permissions.includes('sending.stop') ?? false;
+  const overview = useQuery({
+    queryKey: sendingKey(workspace?.id ?? ''),
+    queryFn: () => getSendingOverview(workspace?.id ?? ''),
+    refetchInterval: 20_000,
+    enabled: allowed,
+  });
+  return allowed && overview.data?.stop.stopped === false;
+}
+
+/**
+ * The emergency stop: a red key in the top bar, visible on every screen and on
+ * phones to people allowed to stop. The profile menu opens the same
+ * confirmation through `open` and `onOpenChange`. While stopped, the bar says
+ * so and the banner under it offers the reviewed resume.
+ */
+export function EmergencyStop({
+  workspace,
+  open,
+  onOpenChange,
+}: {
+  workspace: WorkspaceDetail;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const client = useQueryClient();
   const overview = useSendingOverview(workspace.id);
-  const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
   const noteId = useId();
   const stop = useMutation({
     mutationFn: () => emergencyStop(workspace.id, note.trim() || undefined),
     onSuccess: async () => {
-      setOpen(false);
+      onOpenChange(false);
       setNote('');
       await client.invalidateQueries({ queryKey: workspaceKey(workspace.id) });
     },
   });
   if (!workspace.permissions.includes('sending.stop')) return null;
   const data = overview.data;
-  if (!data || data.stop.stopped) return null;
+  if (!data) return null;
+  if (data.stop.stopped) {
+    return (
+      <span className="stop-state" role="status" data-tip="Nothing new leaves this workspace" data-tip-side="bottom">
+        <StopIcon aria-hidden />
+        <span className="stop-state__label">Sending stopped</span>
+      </span>
+    );
+  }
+  const label: ReactNode = (
+    <>
+      <StopIcon aria-hidden />
+      <span className="stop-button__label">Emergency stop</span>
+    </>
+  );
   return (
     <>
       <button
         type="button"
         className="btn btn--danger btn--small stop-button"
+        aria-label="Emergency stop"
+        data-tip="Stop all sending now"
+        data-tip-side="bottom"
         onClick={() => {
-          setOpen(true);
+          onOpenChange(true);
         }}
       >
-        Emergency stop
+        {label}
       </button>
       <ConfirmDialog
         open={open}
@@ -63,7 +105,7 @@ export function EmergencyStop({ workspace }: { workspace: WorkspaceDetail }) {
           stop.mutate();
         }}
         onClose={() => {
-          setOpen(false);
+          onOpenChange(false);
         }}
       >
         <p>
@@ -92,7 +134,6 @@ export function EmergencyStop({ workspace }: { workspace: WorkspaceDetail }) {
     </>
   );
 }
-
 export function StoppedBanner({ workspace }: { workspace: WorkspaceDetail }) {
   const client = useQueryClient();
   const overview = useSendingOverview(workspace.id);
@@ -163,26 +204,5 @@ export function StoppedBanner({ workspace }: { workspace: WorkspaceDetail }) {
         )}
       </ConfirmDialog>
     </div>
-  );
-}
-
-export function NotificationsTab({ workspace }: { workspace: WorkspaceDetail }) {
-  const list = useQuery({
-    queryKey: notificationsKey(workspace.id),
-    queryFn: () => getNotifications(workspace.id),
-    refetchInterval: 30_000,
-  });
-  const open = list.data?.open ?? 0;
-  const urgent = list.data?.urgent ?? 0;
-  return (
-    <NavLink to={`/w/${workspace.id}/notifications`} className="tab">
-      Notifications
-      {open > 0 ? (
-        <span className={urgent > 0 ? 'count-pill count-pill--urgent' : 'count-pill'}>
-          {n(open)}
-          <span className="visually-hidden">{urgent > 0 ? `, ${n(urgent)} urgent` : ' new'}</span>
-        </span>
-      ) : null}
-    </NavLink>
   );
 }

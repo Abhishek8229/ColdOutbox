@@ -158,8 +158,8 @@ export function CampaignBuilderPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">
-          <Link to={`/w/${workspace.id}/campaigns`}>Campaigns</Link> / {workspace.name}
+        <p className="crumbs">
+          <Link to={`/w/${workspace.id}/campaigns`}>Campaigns</Link>
         </p>
         <h1>{d.name}</h1>
         <p className="lead">
@@ -858,7 +858,7 @@ function SendersSection({
                   <span className="cell-sub">
                     {m.canSend
                       ? 'Send permission granted.'
-                      : 'Read-only access: send permission is requested when sending arrives.'}{' '}
+                      : 'Reading only: an owner can allow sending from it under Mailboxes.'}{' '}
                     {m.coverage === 'complete' ? 'First sync finished.' : 'First sync not finished.'}
                   </span>
                 </span>
@@ -1799,7 +1799,7 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
                         {m.simulated ? <Badge tone="info">Simulated</Badge> : null}
                         {m.held ? <Badge tone="down">On hold</Badge> : null}
                         {m.domainHeld ? <Badge tone="down">Domain on hold</Badge> : null}
-                        {m.canSend ? null : <Badge tone="muted">Read-only</Badge>}
+                        {m.canSend ? null : <Badge tone="muted">Reading only</Badge>}
                       </span>
                     </td>
                   </tr>

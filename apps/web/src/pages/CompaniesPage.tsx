@@ -5,6 +5,7 @@ import type { CompanyDetail } from '@coldoutbox/contracts';
 import { PRIOR_STATE_LABELS } from '@coldoutbox/core';
 import { getCompanies, getCompany, holdCompany } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
+import { CompanyIcon, ProtectionIcon } from '../components/icons.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import {
   ErrorNotice,
@@ -62,24 +63,54 @@ function CompanyList() {
         <div>
           <h1 className="tool-head__title">Companies</h1>
           <p className="tool-head__lead">
-            Leads grouped by company domain, or by company name for public mail addresses. Review who you already know
-            there, earlier outreach and holds before choosing a colleague.
+            Leads grouped by company domain, or by name for public mail addresses. Check who you already know there
+            before choosing a colleague.
           </p>
         </div>
       </header>
+      <div className="view-tabs" role="group" aria-label="Company views">
+        <button
+          type="button"
+          className="tab"
+          aria-pressed={!held}
+          onClick={() => {
+            update({ held: null });
+          }}
+        >
+          <CompanyIcon aria-hidden />
+          All companies
+          {list.data && !held ? <span className="tab__count">{n(list.data.total)}</span> : null}
+        </button>
+        <button
+          type="button"
+          className="tab"
+          aria-pressed={held}
+          onClick={() => {
+            update({ held: '1' });
+          }}
+        >
+          <ProtectionIcon aria-hidden />
+          With holds
+          {list.data && held ? <span className="tab__count">{n(list.data.total)}</span> : null}
+        </button>
+      </div>
       <form
-        className="filters-row"
+        className="toolbar"
+        role="search"
         onSubmit={(e) => {
           e.preventDefault();
           update({ q: search.trim() || null });
         }}
       >
-        <div className="field">
-          <label htmlFor={searchId}>Company name or domain</label>
+        <div className="toolbar__search">
+          <label htmlFor={searchId} className="visually-hidden">
+            Company name or domain
+          </label>
           <input
             id={searchId}
             className="input"
             type="search"
+            placeholder="Search companies"
             value={search}
             maxLength={200}
             onChange={(e) => {
@@ -87,7 +118,7 @@ function CompanyList() {
             }}
           />
         </div>
-        <button type="submit" className="btn btn--secondary btn--small">
+        <button type="submit" className="btn btn--secondary">
           Search
         </button>
         <label className="check">
@@ -97,7 +128,7 @@ function CompanyList() {
             onChange={(e) => {
               update({ held: e.target.checked ? '1' : null });
             }}
-          />{' '}
+          />
           Only companies with holds
         </label>
       </form>
@@ -112,7 +143,6 @@ function CompanyList() {
         </section>
       ) : (
         <>
-          <p className="readout">{plural(list.data.total, 'company', 'companies')}</p>
           {list.data.noMailAccess ? (
             <p className="faint">You cannot read any connected mailbox, so conversation counts are not shown.</p>
           ) : null}
@@ -138,10 +168,17 @@ function CompanyList() {
                 {list.data.rows.map((c) => (
                   <tr key={c.key}>
                     <th scope="row" data-label="Company">
-                      <Link className="cell-link" to={`?key=${encodeURIComponent(c.key)}`}>
-                        {c.name ?? displayKey(c.key)}
-                      </Link>
-                      {c.domain && c.name ? <span className="cell-sub">{c.domain}</span> : null}
+                      <span className="company-cell">
+                        <span className="company-badge" aria-hidden="true">
+                          {(c.name ?? displayKey(c.key)).trim().charAt(0).toUpperCase()}
+                        </span>
+                        <span className="cell-stack">
+                          <Link className="cell-link" to={`?key=${encodeURIComponent(c.key)}`}>
+                            {c.name ?? displayKey(c.key)}
+                          </Link>
+                          {c.domain && c.name ? <span className="cell-sub">{c.domain}</span> : null}
+                        </span>
+                      </span>
                     </th>
                     <td data-label="Contacts" className="num">
                       {n(c.contacts)}
@@ -226,7 +263,6 @@ function CompanyProfile({ companyKey }: { companyKey: string }) {
         <Link to={`/w/${workspace.id}/companies`}>← All companies</Link>
       </p>
       <header className="page-head">
-        <p className="eyebrow">Company</p>
         <h1>{title}</h1>
         {d?.domain && d.name ? <p className="lead cell-mono">{d.domain}</p> : null}
       </header>

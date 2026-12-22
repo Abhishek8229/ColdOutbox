@@ -6,8 +6,11 @@
  */
 .boot-failure {
   visibility: hidden;
+  /* Out of the flow, so the page never moves when the app replaces it. */
+  position: absolute;
+  inset: 4rem 0 auto;
   max-inline-size: 40rem;
-  margin: 4rem auto;
+  margin: 0 auto;
   padding: 0 1.5rem;
   font-family: system-ui, sans-serif;
   line-height: 1.5;

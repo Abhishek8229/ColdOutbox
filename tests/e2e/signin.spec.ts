@@ -4,14 +4,33 @@
  * server verifies every token with Google's library and the test keys.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openProfile, signInAs, test } from './fixtures.ts';
+import { expect, openProfile, openSection, signInAs, signOutFromMenu, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
+
+test.describe('the public page', () => {
+  test('introduces ColdOutbox with the product and leads to sign-in', async ({ page }) => {
+    await page.goto('/');
+    await expect(page).toHaveTitle('ColdOutbox: cold email made simple');
+    await expect(page.getByRole('heading', { level: 1, name: 'Cold email made simple.' })).toBeVisible();
+    await expect(page.getByText('Built for inboxes. Almost free.')).toBeVisible();
+    // The product preview switches views with its tabs.
+    const views = page.getByRole('tablist', { name: 'Product views' });
+    await views.getByRole('tab', { name: 'Inbox' }).click();
+    await expect(page.getByRole('tabpanel')).toContainText('Follow-ups for Priya were cancelled');
+    await expect(page.getByRole('textbox')).toHaveCount(0);
+    await expectAccessible(page);
+    await expectNoHorizontalScroll(page);
+    await page.getByRole('link', { name: 'Start free with Google' }).first().click();
+    await expect(page).toHaveURL(/\/sign-in$/);
+    await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
+  });
+});
 
 test.describe('sign-in screen', () => {
   test('explains what signing in means and offers only Google', async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/sign-in');
     await expect(page).toHaveTitle('Sign in · ColdOutbox');
-    await expect(page.getByRole('heading', { level: 1, name: 'cold email made simple.' })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Sign in to ColdOutbox' })).toBeVisible();
     await expect(page.getByText('Signing in gives no access to your email.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
     await expect(page.getByRole('textbox')).toHaveCount(0);
@@ -50,14 +69,13 @@ test.describe('signing in', () => {
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: "Ada's workspace" })).toBeVisible();
 
-    await page.getByRole('link', { name: 'Team' }).click();
+    await openSection(page, 'Team');
     await expect(page.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
     await expect(page.getByRole('list', { name: 'Members' }).getByRole('listitem')).toHaveCount(1);
     await expect(page.getByRole('list', { name: 'Members' }).getByText(ada.email)).toBeVisible();
     await expectAccessible(page);
 
-    await page.locator('summary', { hasText: 'Account and sign out' }).click();
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    await signOutFromMenu(page);
     await expect(page.getByText('You signed out.')).toBeVisible();
     // The button appears once a fresh sign-in attempt is prepared; leaving earlier would abort that request.
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
@@ -75,7 +93,7 @@ test.describe('signing in', () => {
   test('recovers from a cancelled sign-in', async ({ page, google }) => {
     google.as(syntheticIdentity('cancel'));
     google.mode('cancel');
-    await page.goto('/');
+    await page.goto('/sign-in');
     await page.getByRole('button', { name: 'Continue with Google' }).click();
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
@@ -93,7 +111,7 @@ test.describe('a refused sign-in', () => {
   test('is explained and the person can try again', async ({ page, google }) => {
     google.as(syntheticIdentity('retry'));
     google.mode('wrong-audience');
-    await page.goto('/');
+    await page.goto('/sign-in');
     const refused = page.waitForResponse((r) => r.url().endsWith('/api/v1/auth/google/session'));
     await page.getByRole('button', { name: 'Continue with Google' }).click();
     expect((await refused).status()).toBe(401);
@@ -113,8 +131,7 @@ test.describe('sessions across tabs and people', () => {
     const second = await context.newPage();
     await second.goto(page.url());
     await expect(second.getByRole('heading', { level: 1, name: "Tabs' workspace" })).toBeVisible();
-    await second.locator('summary', { hasText: 'Account and sign out' }).click();
-    await second.getByRole('button', { name: 'Sign out' }).click();
+    await signOutFromMenu(second);
     await expect(second.getByText('You signed out.')).toBeVisible();
     await expect(second.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
 
@@ -155,10 +172,12 @@ test.describe('sessions across tabs and people', () => {
 test.describe('keyboard', () => {
   test('reaches sign-in and the workspace controls with visible focus @desktop-only', async ({ page, google }) => {
     google.as(syntheticIdentity('keys'));
-    await page.goto('/');
+    await page.goto('/sign-in');
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('link', { name: 'Skip to sign-in' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.getByRole('link', { name: 'ColdOutbox home' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeFocused();
     await page.keyboard.press('Enter');
@@ -166,16 +185,16 @@ test.describe('keyboard', () => {
 
     const stops: string[] = [];
     await page.locator('body').focus();
-    // Every workspace section in the navigation (S03 added Mailboxes and Inbox, S04 more sections):
-    // Tab until Team, bounded by the number of focusable controls in the header plus the skip link.
-    const bound = (await page.locator('header a, header button, header select, header summary').count()) + 1;
+    // Every workspace section in the sidebar: Tab until Team, bounded by the sidebar's controls plus the skip link.
+    const bound = (await page.locator('#app-sidebar a, #app-sidebar button').count()) + 1;
     for (let i = 0; i < bound && !stops.includes('Team'); i += 1) {
       await page.keyboard.press('Tab');
       const focused = page.locator(':focus');
       stops.push((await focused.getAttribute('aria-label')) ?? (await focused.textContent())?.trim() ?? '');
       expect(await focused.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe('none');
     }
-    expect(stops.slice(0, 2)).toEqual(['Skip to content', 'coldoutbox']);
+    expect(stops.slice(0, 2)).toEqual(['Skip to content', 'ColdOutbox home']);
+    expect(stops[2]).toContain("Keys' workspace");
     expect(stops).toContain('Home');
     expect(stops).toContain('Leads');
     expect(stops).toContain('Imports');
@@ -191,13 +210,12 @@ test.describe('a sign-out that does not reach the server', () => {
     await expect(page.getByRole('heading', { level: 1, name: "Offline's workspace" })).toBeVisible();
     let down = true;
     await page.route('**/api/v1/session/logout', (route) => (down ? route.abort('failed') : route.fallback()));
-    await page.locator('summary', { hasText: 'Account and sign out' }).click();
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    await signOutFromMenu(page);
     await expect(page.getByRole('alert')).toContainText('Sign-out did not finish');
     await expect(page.getByRole('heading', { level: 1, name: "Offline's workspace" })).toBeVisible();
 
     down = false;
-    await page.getByRole('button', { name: 'Sign out' }).click();
+    await page.getByRole('region', { name: 'Account' }).getByRole('button', { name: 'Sign out' }).click();
     await expect(page.getByText('You signed out.')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
   });
@@ -213,7 +231,7 @@ test.describe('no workspace yet', () => {
   }) => {
     const newcomer = syntheticIdentity('newcomer');
     await signInAs(page, google, syntheticIdentity('host'));
-    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await openSection(page, 'Team');
     await page.getByLabel('Google account email').fill(newcomer.email);
     await page.getByRole('button', { name: 'Create invitation link' }).click();
     const link = await page.getByLabel('Invitation link').inputValue();

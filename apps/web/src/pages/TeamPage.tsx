@@ -102,7 +102,6 @@ export function TeamPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Team</h1>
         <p className="lead">
           People who can open this workspace and what each may do.{' '}

@@ -22,6 +22,7 @@ import {
   uploadImportFile,
 } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
+import { UploadIcon } from '../components/icons.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
@@ -118,11 +119,11 @@ export function NewImportPage() {
           </p>
           <h1 className="tool-head__title">Import a file</h1>
           <p className="tool-head__lead">
-            Step 1 of 4: upload. Next you match columns, review exactly what would change and name the lead source.
-            Nothing is saved to your leads until you press Import, and importing never schedules email.
+            Nothing is saved until you press Import, and importing never schedules email.
           </p>
         </div>
       </header>
+      <ImportSteps current={1} />
 
       <section
         className="dropzone"
@@ -137,15 +138,15 @@ export function NewImportPage() {
         }}
         onDrop={onDrop}
       >
-        <h2 id="upload-title" className="card__title">
-          Choose a CSV or .xlsx file
+        <h2 id="upload-title" className="dropzone__title">
+          Drop a CSV or .xlsx file here
         </h2>
-        <p className="tile__text">
-          Exports from GetLeads, Instantly, spreadsheets and other tools all work. Up to {MAX_MB} MB and 25,000 rows per
-          file. Formulas are never run; values are read as text.
+        <p className="dropzone__hint">
+          Up to {MAX_MB} MB and 25,000 rows. Formulas are never run; every value is read as text.
         </p>
         <div className="actions">
           <label htmlFor={inputId} className="btn btn--primary file-button">
+            <UploadIcon aria-hidden />
             Choose file
           </label>
           <input
@@ -159,7 +160,6 @@ export function NewImportPage() {
               e.target.value = '';
             }}
           />
-          <span className="faint">or drop it here</span>
         </div>
         {progress !== null ? (
           <div
@@ -230,6 +230,25 @@ export function NewImportPage() {
   );
 }
 
+/** Where the import is: upload, match columns, review, import. */
+export function ImportSteps({ current }: { current: 1 | 2 | 3 | 4 }) {
+  const steps = ['Upload', 'Match columns', 'Review', 'Import'];
+  return (
+    <ol className="import-steps" aria-label="Import steps">
+      {steps.map((label, i) => (
+        <li
+          key={label}
+          data-step={String(i + 1)}
+          data-done={i + 1 < current || undefined}
+          aria-current={i + 1 === current ? 'step' : undefined}
+        >
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Review and progress
 // ---------------------------------------------------------------------------
@@ -282,6 +301,7 @@ export function ImportPage() {
           {note}
         </p>
       ))}
+      <ImportSteps current={d.status === 'uploaded' ? 2 : 4} />
       {d.status === 'uploaded' && canImport ? (
         <ReviewImport detail={d} />
       ) : d.status === 'uploaded' ? (

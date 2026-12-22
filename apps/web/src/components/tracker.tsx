@@ -899,7 +899,7 @@ export function NewListForm({ workspaceId }: { workspaceId: string }) {
           {create.isPending ? 'Creating…' : 'Create'}
         </button>
       </form>
-      <p role="status" className="side__hint">
+      <p role="status" className="side__status">
         {message}
       </p>
       {create.isError ? <ErrorNotice error={create.error} /> : null}

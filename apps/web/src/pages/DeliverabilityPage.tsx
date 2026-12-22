@@ -88,7 +88,6 @@ export function DeliverabilityPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Deliverability</h1>
         <p className="lead">
           What your sending domains publish, what blocklist monitoring reports, and what stands between each mailbox and

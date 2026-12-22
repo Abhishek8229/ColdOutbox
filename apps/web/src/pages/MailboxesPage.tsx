@@ -101,13 +101,19 @@ export function MailboxesPage() {
 
   return (
     <div className="stack">
-      <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
-        <h1>Mailboxes</h1>
-        <p className="lead">
-          Work mailboxes on Google Workspace or Microsoft 365, connected separately from your sign-in. ColdOutbox reads
-          them to show conversations with your leads. It keeps nothing else, sends nothing and adds no tracking.
-        </p>
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Mailboxes</h1>
+          <p className="tool-head__lead">
+            Work mailboxes on Google Workspace or Microsoft 365, each connected separately from your sign-in. Reading
+            and sending are separate permissions. Nothing is tracked.
+          </p>
+        </div>
+        {canManage && providersOn.length > 0 && data ? (
+          <p className="readout">
+            {n(data.total)} of {n(data.settings.maxPerWorkspace)} mailboxes used
+          </p>
+        ) : null}
       </header>
 
       <p className="visually-hidden" role="status" aria-live="polite">
@@ -172,8 +178,8 @@ export function MailboxesPage() {
                 </p>
               </div>
               <p className="faint">
-                You choose the account on the provider’s own screen. Read access only. Personal Gmail and Outlook.com
-                accounts cannot be connected.
+                You choose the account on the provider’s own screen. Reading comes first; sending is a separate
+                permission you can add per mailbox. Personal Gmail and Outlook.com accounts cannot be connected.
               </p>
               <div className="actions">
                 {(['google', 'microsoft'] as const).map((provider) => {
@@ -182,7 +188,7 @@ export function MailboxesPage() {
                     <button
                       key={provider}
                       type="button"
-                      className="btn btn--primary"
+                      className={provider === 'google' ? 'btn btn--primary' : 'btn btn--secondary'}
                       disabled={!available}
                       onClick={() => {
                         action.reset();
@@ -199,13 +205,15 @@ export function MailboxesPage() {
 
           {data && data.total > 0 ? (
             <>
-              <p className="tally" aria-label="Mailbox summary">
-                <span className="tally__item">{plural(data.total, 'mailbox', 'mailboxes')}</span>
-                <span className="tally__item">{n(data.connected)} connected</span>
-                <span className="tally__item">
+              <p className="summary-strip" aria-label="Mailbox summary">
+                <span className="summary-strip__item">{plural(data.total, 'mailbox', 'mailboxes')}</span>
+                <span className="summary-strip__item" data-tone="ok">
+                  {n(data.connected)} connected
+                </span>
+                <span className="summary-strip__item" data-tone={data.needsAttention > 0 ? 'warn' : undefined}>
                   {data.needsAttention > 0 ? `${n(data.needsAttention)} need attention` : 'Nothing needs attention'}
                 </span>
-                <span className="tally__item">{plural(data.domains.length, 'domain')}</span>
+                <span className="summary-strip__item">{plural(data.domains.length, 'domain')}</span>
               </p>
               {data.domains.map((domain) => (
                 <DomainCard
@@ -474,7 +482,7 @@ function MailboxRow({
             m.canSend ? (
               <Badge tone="ok">Can send</Badge>
             ) : (
-              <Badge tone="muted">Read-only</Badge>
+              <Badge tone="muted">Reading only</Badge>
             )
           ) : null}
         </p>

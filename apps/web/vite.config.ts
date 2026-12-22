@@ -39,6 +39,8 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: true,
       sourcemap: false,
       target: 'es2022',
+      // The Content-Security-Policy allows fonts and images from this origin only, never data: URLs.
+      assetsInlineLimit: 0,
     },
   };
 });

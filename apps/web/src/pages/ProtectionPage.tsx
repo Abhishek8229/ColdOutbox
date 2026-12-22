@@ -33,7 +33,6 @@ export function ProtectionPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Protection</h1>
         <p className="lead">
           Who must never be contacted, who is on hold and why, and what the mailboxes reported. These records belong to

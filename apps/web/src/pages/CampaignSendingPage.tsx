@@ -87,7 +87,7 @@ export function CampaignSendingPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">
+        <p className="crumbs">
           <Link to={`/w/${workspace.id}/campaigns`}>Campaigns</Link> /{' '}
           <Link to={`/w/${workspace.id}/campaigns/${d.id}?step=review`}>{d.name}</Link>
         </p>

@@ -41,12 +41,11 @@ export function ApprovalsPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Approvals</h1>
         <p className="lead">
-          Review the exact message each person would receive, with the facts it uses, its warnings and what changed
-          since an earlier approval. Each campaign keeps its own supervision. Approving sends nothing: sending arrives
-          in a later stage, and every safety check runs again then.
+          Review the exact message each person would receive, with its facts, warnings and changes since an earlier
+          approval. Approving is not sending: a campaign sends only after you launch it, and every safety check runs
+          again just before each message leaves.
         </p>
       </header>
       {overview.isPending ? (

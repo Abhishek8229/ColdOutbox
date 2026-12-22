@@ -1,22 +1,28 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef } from 'react';
-import { NavLink, Outlet, useLocation, useNavigate, useOutletContext, useParams } from 'react-router';
-import type { Session, WorkspaceDetail } from '@coldoutbox/contracts';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { NavLink, Outlet, useLocation, useParams } from 'react-router';
 import { ApiError, getWorkspace, setActiveWorkspace } from '../api.ts';
-import { EmergencyStop, NotificationsTab, StoppedBanner } from './sending.tsx';
 import { useSession, useSignedInSession } from '../session.tsx';
-import { ErrorNotice, Splash, initials } from './common.tsx';
-import { SignOutButton } from './SignOutButton.tsx';
+import { ErrorNotice, Splash } from './common.tsx';
+import { StoppedBanner } from './sending.tsx';
+import { Sidebar } from './shell/Sidebar.tsx';
+import { Topbar } from './shell/Topbar.tsx';
+import { workspaceKey, type WorkspaceOutlet } from './workspace.ts';
 
-export const workspaceKey = (workspaceId: string) => ['workspace', workspaceId] as const;
+export { useWorkspaceOutlet, workspaceKey, type WorkspaceOutlet } from './workspace.ts';
 
-export interface WorkspaceOutlet {
-  workspace: WorkspaceDetail;
-  session: Session;
-}
+const COLLAPSE_STORE = 'coldoutbox:sidebar';
 
-export function useWorkspaceOutlet(): WorkspaceOutlet {
-  return useOutletContext<WorkspaceOutlet>();
+function readCollapsed(): boolean {
+  try {
+    const saved = localStorage.getItem(COLLAPSE_STORE);
+    if (saved === 'collapsed') return true;
+    if (saved === 'expanded') return false;
+  } catch {
+    // No stored preference.
+  }
+  // Tablets start with the icon rail; desktops with the full sidebar.
+  return window.matchMedia('(max-width: 75rem)').matches;
 }
 
 /** Move focus to the page's main region after navigation, so screen readers start at the new content. */
@@ -28,7 +34,8 @@ function useRouteFocus(target: React.RefObject<HTMLElement | null>) {
       first.current = false;
       return;
     }
-    target.current?.focus();
+    target.current?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0 });
   }, [location.pathname, target]);
 }
 
@@ -36,12 +43,68 @@ export function AppShell() {
   const session = useSignedInSession();
   const { refresh } = useSession();
   const { workspaceId = '' } = useParams();
-  const navigate = useNavigate();
-  const location = useLocation();
   const client = useQueryClient();
   const main = useRef<HTMLElement>(null);
-  const switcherId = useId();
+  const location = useLocation();
   useRouteFocus(main);
+
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const [expanding, setExpanding] = useState(false);
+  // The phone drawer belongs to the page it was opened on, so navigating closes it.
+  const [drawerAt, setDrawerAt] = useState<string | null>(null);
+  const drawer = drawerAt === location.pathname;
+  const setDrawer = useCallback(
+    (open: boolean) => {
+      setDrawerAt(open ? location.pathname : null);
+    },
+    [location.pathname],
+  );
+  const toggleCollapsed = useCallback(() => {
+    const next = !collapsed;
+    try {
+      localStorage.setItem(COLLAPSE_STORE, next ? 'collapsed' : 'expanded');
+    } catch {
+      // Not remembered; applies until reload.
+    }
+    setCollapsed(next);
+    setExpanding(!next);
+  }, [collapsed]);
+  useEffect(() => {
+    if (!expanding) return;
+    const timer = window.setTimeout(() => {
+      setExpanding(false);
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [expanding]);
+
+  // Closing the drawer by hand (Escape or the scrim) puts focus back on the menu button once the page is no longer inert.
+  const refocusMenu = useRef(false);
+  const dismissDrawer = useCallback(() => {
+    refocusMenu.current = true;
+    setDrawer(false);
+  }, [setDrawer]);
+  useEffect(() => {
+    if (drawer || !refocusMenu.current) return;
+    refocusMenu.current = false;
+    document.querySelector<HTMLElement>('.topbar__menu')?.focus();
+  }, [drawer]);
+
+  // Escape closes the phone drawer; the page behind it is inert while open.
+  useEffect(() => {
+    if (!drawer) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismissDrawer();
+    };
+    document.addEventListener('keydown', onKey);
+    document
+      .querySelector<HTMLElement>('#app-sidebar .nav__link[aria-current="page"], #app-sidebar .nav__link')
+      ?.focus();
+    return () => {
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [drawer, dismissDrawer]);
 
   const known = session.workspaces.some((w) => w.id === workspaceId);
   const detail = useQuery({
@@ -62,179 +125,78 @@ export function AppShell() {
     if (known && session.activeWorkspaceId !== workspaceId) void setActiveWorkspace(workspaceId).catch(() => undefined);
   }, [known, workspaceId, session.activeWorkspaceId]);
 
-  const switchTo = (next: string) => {
-    if (next === workspaceId) return;
-    // Drop the previous workspace's data before showing the next one.
-    client.removeQueries({ queryKey: ['workspace', workspaceId] });
-    const section = location.pathname.split('/')[3] ?? '';
-    void navigate(
-      `/w/${next}${['team', 'activity', 'leads', 'imports', 'mailboxes', 'inbox', 'companies', 'recycle-bin', 'protection', 'deliverability', 'campaigns', 'approvals', 'notifications', 'results', 'writing'].includes(section) ? `/${section}` : ''}`,
-    );
-  };
+  // Drop the previous workspace's data when switching, before the next one shows.
+  const previous = useRef(workspaceId);
+  useEffect(() => {
+    if (previous.current !== workspaceId) {
+      client.removeQueries({ queryKey: ['workspace', previous.current] });
+      previous.current = workspaceId;
+    }
+  }, [workspaceId, client]);
 
-  const permissions = new Set(detail.data?.permissions ?? []);
   const other = session.workspaces.find((w) => w.id !== workspaceId);
+  const workspace = known && !lostAccess ? detail.data : undefined;
 
   return (
-    <div className="shell">
+    <div className="app" data-collapsed={collapsed || undefined}>
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <header className="topbar">
-        <div className="container topbar__inner app-bar">
-          <NavLink to="/" className="wordmark wordmark--link">
-            coldoutbox
-          </NavLink>
-
-          {session.workspaces.length > 0 ? (
-            <div className="switcher">
-              <label htmlFor={switcherId} className="switcher__label">
-                Workspace
-              </label>
-              <select
-                id={switcherId}
-                className="select"
-                value={known ? workspaceId : ''}
-                onChange={(event) => {
-                  switchTo(event.target.value);
-                }}
-              >
-                {!known ? <option value="">Choose a workspace</option> : null}
-                {session.workspaces.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
-
-          {known && !lostAccess && detail.data ? <EmergencyStop workspace={detail.data} /> : null}
-
-          <details className="account">
-            <summary className="account__summary">
-              <span className="avatar" aria-hidden="true">
-                {initials(session.user.displayName)}
-              </span>
-              <span className="visually-hidden">Account and sign out</span>
-            </summary>
-            <div className="account__panel">
-              <p className="account__name">{session.user.displayName}</p>
-              <p className="account__email">{session.user.email}</p>
-              <p className="account__note">Signed in with Google. ColdOutbox has no access to this mailbox.</p>
-              <SignOutButton />
-            </div>
-          </details>
-        </div>
-        {known && !lostAccess ? (
-          <nav className="container tabs" aria-label="Workspace sections">
-            <NavLink end to={`/w/${workspaceId}`} className="tab">
-              Home
-            </NavLink>
-            {permissions.has('leads.view') ? (
-              <>
-                <NavLink to={`/w/${workspaceId}/leads`} className="tab">
-                  Leads
+      <Sidebar
+        session={session}
+        workspace={workspace}
+        workspaceId={workspaceId}
+        collapsed={collapsed}
+        expanding={expanding}
+        onToggleCollapsed={toggleCollapsed}
+        mobileOpen={drawer}
+        onNavigate={() => {
+          setDrawer(false);
+        }}
+      />
+      {drawer ? (
+        <button type="button" className="sidebar-scrim" aria-label="Close navigation" onClick={dismissDrawer} />
+      ) : null}
+      <div className="app__main" inert={drawer}>
+        <Topbar
+          session={session}
+          workspace={workspace}
+          workspaceId={workspaceId}
+          menuOpen={drawer}
+          onMenu={() => {
+            setDrawer(true);
+          }}
+        />
+        <main id="main" ref={main} tabIndex={-1} className="page">
+          {lostAccess || (!known && !detail.isPending && !detail.data) ? (
+            <section className="empty-state" aria-labelledby="no-access-title">
+              <h1 id="no-access-title">You no longer have access to this workspace.</h1>
+              <p>
+                An owner may have removed you, or the link is for a workspace you never joined. Nothing from it is shown
+                here.
+              </p>
+              {other ? (
+                <NavLink className="btn btn--primary" to={`/w/${other.id}`}>
+                  Open {other.name}
                 </NavLink>
-                <NavLink to={`/w/${workspaceId}/companies`} className="tab">
-                  Companies
+              ) : (
+                <NavLink className="btn btn--primary" to="/">
+                  Go to the start page
                 </NavLink>
-                <NavLink to={`/w/${workspaceId}/imports`} className="tab">
-                  Imports
-                </NavLink>
-                <NavLink to={`/w/${workspaceId}/recycle-bin`} className="tab">
-                  Recycle bin
-                </NavLink>
-              </>
-            ) : null}
-            {permissions.has('campaigns.view') ? (
-              <>
-                <NavLink to={`/w/${workspaceId}/campaigns`} className="tab">
-                  Campaigns
-                </NavLink>
-                <NavLink to={`/w/${workspaceId}/approvals`} className="tab">
-                  Approvals
-                </NavLink>
-              </>
-            ) : null}
-            {permissions.has('results.view') ? (
-              <NavLink to={`/w/${workspaceId}/results`} className="tab">
-                Results
-              </NavLink>
-            ) : null}
-            {permissions.has('samples.manage') ? (
-              <NavLink to={`/w/${workspaceId}/writing`} className="tab">
-                Writing and AI
-              </NavLink>
-            ) : null}
-            {permissions.has('inbox.read') ? (
-              <NavLink to={`/w/${workspaceId}/inbox`} className="tab">
-                Inbox
-              </NavLink>
-            ) : null}
-            {permissions.has('mailboxes.view') ? (
-              <NavLink to={`/w/${workspaceId}/mailboxes`} className="tab">
-                Mailboxes
-              </NavLink>
-            ) : null}
-            {permissions.has('deliverability.view') ? (
-              <NavLink to={`/w/${workspaceId}/deliverability`} className="tab">
-                Deliverability
-              </NavLink>
-            ) : null}
-            {permissions.has('leads.view') ? (
-              <NavLink to={`/w/${workspaceId}/protection`} className="tab">
-                Protection
-              </NavLink>
-            ) : null}
-            <NavLink to={`/w/${workspaceId}/team`} className="tab">
-              Team
-            </NavLink>
-            {permissions.has('activity.view') ? (
-              <NavLink to={`/w/${workspaceId}/activity`} className="tab">
-                Activity
-              </NavLink>
-            ) : null}
-            {permissions.has('notifications.view') && detail.data ? <NotificationsTab workspace={detail.data} /> : null}
-          </nav>
-        ) : null}
-      </header>
-
-      <main id="main" ref={main} tabIndex={-1} className="container page">
-        {lostAccess || (!known && !detail.isPending && !detail.data) ? (
-          <section className="empty-state" aria-labelledby="no-access-title">
-            <h1 id="no-access-title">You no longer have access to this workspace.</h1>
-            <p>
-              An owner may have removed you, or the link is for a workspace you never joined. Nothing from it is shown
-              here.
-            </p>
-            {other ? (
-              <NavLink className="btn btn--primary" to={`/w/${other.id}`}>
-                Open {other.name}
-              </NavLink>
-            ) : (
-              <NavLink className="btn btn--primary" to="/">
-                Go to the start page
-              </NavLink>
-            )}
-          </section>
-        ) : detail.isPending ? (
-          <Splash label="Opening workspace" />
-        ) : detail.isError ? (
-          <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />
-        ) : (
-          <>
-            <StoppedBanner workspace={detail.data} />
-            <Outlet context={{ workspace: detail.data, session } satisfies WorkspaceOutlet} />
-          </>
-        )}
-      </main>
-
-      <footer className="footer">
-        <div className="container">
-          <p className="footer__inner">No tracking, no pixels, no rewritten links. Each workspace stays private.</p>
-        </div>
-      </footer>
+              )}
+            </section>
+          ) : detail.isPending ? (
+            <Splash label="Opening workspace" />
+          ) : detail.isError ? (
+            <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />
+          ) : (
+            <>
+              <StoppedBanner workspace={detail.data} />
+              <Outlet context={{ workspace: detail.data, session } satisfies WorkspaceOutlet} />
+            </>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

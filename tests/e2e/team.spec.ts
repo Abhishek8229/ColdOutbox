@@ -5,14 +5,23 @@
  */
 import type { Page } from '@playwright/test';
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openProfile, signInAs, test, type FakeGoogle } from './fixtures.ts';
+import {
+  expect,
+  openProfile,
+  openSection,
+  signInAs,
+  switchWorkspace,
+  test,
+  workspaceSwitcher,
+  type FakeGoogle,
+} from './fixtures.ts';
 import { syntheticIdentity, type SyntheticIdentity } from '../support/fake-google.ts';
 
 /** Requests that are refused on purpose once access is gone. */
 const NO_ACCESS = [/\/api\/v1\/workspaces\/[0-9a-f-]{36}(\/[a-z-]+)?$/, /\/api\/v1\/invitations\/preview$/];
 
 async function createInvitation(page: Page, email: string, role: 'Operator' | 'Reviewer' | 'Viewer') {
-  await page.getByRole('link', { name: 'Team', exact: true }).click();
+  await openSection(page, 'Team');
   await expect(page.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
   await page.getByLabel('Google account email').fill(email);
   await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
@@ -25,7 +34,7 @@ async function createInvitation(page: Page, email: string, role: 'Operator' | 'R
 async function signInFromInvitation(page: Page, google: FakeGoogle, who: SyntheticIdentity, link: string) {
   google.as(who);
   await page.goto(link);
-  await expect(page.getByRole('heading', { level: 1, name: 'Sign in to see your invitation.' })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 1, name: 'Sign in to see your invitation' })).toBeVisible();
   await page.getByRole('button', { name: 'Continue with Google' }).click();
 }
 
@@ -54,8 +63,11 @@ test.describe('teams across two browser profiles', () => {
       await expect(g).toHaveURL(/\/w\/[0-9a-f-]{36}$/);
       await expect(g.getByText('You are an Operator here.')).toBeVisible();
       // Only the joined workspace: no private one was created.
-      await expect(g.getByLabel('Workspace', { exact: true })).toHaveValue(/[0-9a-f-]{36}/);
-      expect(await g.getByLabel('Workspace', { exact: true }).locator('option').count()).toBe(1);
+      const menu = g.getByRole('button', { name: 'Open navigation' });
+      if (await menu.isVisible()) await menu.click();
+      await workspaceSwitcher(g).click();
+      await expect(g.getByRole('list', { name: 'Your workspaces' }).getByRole('listitem')).toHaveCount(1);
+      await g.keyboard.press('Escape');
 
       // The link works once.
       await g.goto(link);
@@ -72,7 +84,7 @@ test.describe('teams across two browser profiles', () => {
 
       await g.goto(link.replace(/\/invite#.*/, '/'));
       await expect(g.getByText('You are a Viewer here.')).toBeVisible();
-      await g.getByRole('link', { name: 'Team', exact: true }).click();
+      await openSection(g, 'Team');
       await expect(g.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
       await expect(g.getByRole('button', { name: 'Create invitation link' })).toHaveCount(0);
       await expect(g.getByLabel(/Role for/)).toHaveCount(0);
@@ -119,11 +131,10 @@ test.describe('teams across two browser profiles', () => {
       await other.page.getByRole('button', { name: "Join Wanda's workspace" }).click();
       await expect(other.page.getByRole('heading', { level: 1, name: "Wanda's workspace" })).toBeVisible();
 
-      const switcher = other.page.getByLabel('Workspace', { exact: true });
-      await switcher.selectOption({ label: "Xavier's workspace" });
+      await switchWorkspace(other.page, "Xavier's workspace");
       await expect(other.page.getByRole('heading', { level: 1, name: "Xavier's workspace" })).toBeVisible();
       await expect(other.page.getByText('You are an Owner here.')).toBeVisible();
-      await switcher.selectOption({ label: "Wanda's workspace" });
+      await switchWorkspace(other.page, "Wanda's workspace");
       await expect(other.page.getByRole('heading', { level: 1, name: "Wanda's workspace" })).toBeVisible();
       await expect(other.page.getByText('You are a Reviewer here.')).toBeVisible();
     } finally {
@@ -146,9 +157,7 @@ test.describe('teams across two browser profiles', () => {
       await expectAccessible(wrong.page);
       await expectNoHorizontalScroll(wrong.page);
       await wrong.page.getByRole('button', { name: 'Sign out and switch account' }).click();
-      await expect(
-        wrong.page.getByRole('heading', { level: 1, name: 'Sign in to see your invitation.' }),
-      ).toBeVisible();
+      await expect(wrong.page.getByRole('heading', { level: 1, name: 'Sign in to see your invitation' })).toBeVisible();
       await expect(wrong.page.getByRole('button', { name: 'Continue with Google' })).toBeVisible();
     } finally {
       await wrong.context.close();
@@ -162,7 +171,7 @@ test.describe('the last owner', () => {
 
   test('cannot leave, and the reason is shown', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('last'));
-    await page.getByRole('link', { name: 'Team', exact: true }).click();
+    await openSection(page, 'Team');
     await page.getByRole('button', { name: 'Leave' }).click();
     const dialog = page.getByRole('dialog', { name: /Leave/ });
     await dialog.getByRole('button', { name: 'Leave workspace' }).click();

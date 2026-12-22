@@ -51,7 +51,6 @@ export function CreditsPage() {
   return (
     <div className="stack">
       <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
         <h1>Credits and purchases</h1>
         <p className="lead">
           Drafting units pay for hosted AI drafts only. One usable new draft uses one unit; writing it again uses

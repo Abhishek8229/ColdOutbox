@@ -1,7 +1,7 @@
 /** Shared helpers for the mailbox and inbox browser tests: the provider double's controls and the consent flow. */
 import { randomBytes } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expect } from './fixtures.ts';
+import { expect, openSection } from './fixtures.ts';
 
 const SIM = process.env.COLDOUTBOX_E2E_MAIL_SIMULATOR ?? '';
 
@@ -14,7 +14,7 @@ export async function simControl(path: string, body: Record<string, unknown>): P
 export const unique = (local: string, domain: string) => `${local}-${randomBytes(3).toString('hex')}@${domain}`;
 
 export async function openMailboxes(page: Page) {
-  await page.getByRole('link', { name: 'Mailboxes', exact: true }).click();
+  await openSection(page, 'Mailboxes');
   await expect(page.getByRole('heading', { level: 1, name: 'Mailboxes' })).toBeVisible();
 }
 

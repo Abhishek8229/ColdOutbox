@@ -8,15 +8,12 @@
 import { randomBytes } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, signInAs, test } from './fixtures.ts';
+import { expect, signInAs, test, openSection } from './fixtures.ts';
 import { connectThroughUi, openMailboxes, simControl } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 async function importLeads(page: Page, rows: { email: string; name: string; company: string }[]) {
-  await page
-    .getByRole('navigation', { name: 'Workspace sections' })
-    .getByRole('link', { name: 'Imports', exact: true })
-    .click();
+  await openSection(page, 'Imports');
   await page.getByRole('link', { name: 'Import a file' }).first().click();
   const csv = ['Email,Name,Company', ...rows.map((r) => `${r.email},${r.name},${r.company}`)].join('\n');
   await page
@@ -81,7 +78,7 @@ test.describe('the unified inbox', () => {
   test('shows only lead conversations, as plain text, with filters and possible matches', async ({ page, google }) => {
     test.setTimeout(90_000);
     const { omar, box } = await prepare(page, google, 'reader');
-    await page.getByRole('link', { name: 'Inbox', exact: true }).click();
+    await openSection(page, 'Inbox');
     await expect(page.getByRole('heading', { level: 1, name: 'Inbox' })).toBeVisible();
     const conversations = page.getByRole('list', { name: 'Conversations' });
     await expect(conversations.getByRole('listitem')).toHaveCount(2);
@@ -103,6 +100,10 @@ test.describe('the unified inbox', () => {
     expect(await thread.locator('.message__body a').count()).toBe(0);
     await expectAccessible(page);
 
+    // On a phone the open conversation fills the screen; going back shows the list and its filters.
+    if (test.info().project.name === 'phone') {
+      await thread.getByRole('button', { name: 'Back to conversations' }).click();
+    }
     await page.getByLabel('Unread only').check();
     await expect(conversations.getByRole('listitem')).toHaveCount(1);
     await page.getByRole('button', { name: 'Clear filters' }).click();
@@ -126,7 +127,7 @@ test.describe('the unified inbox', () => {
   test('lists previous conversations on the lead profile and opens them in the inbox', async ({ page, google }) => {
     test.setTimeout(90_000);
     await prepare(page, google, 'profile');
-    await page.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await page
       .getByRole('button', { name: /Omar Lead/ })
       .first()
@@ -141,7 +142,7 @@ test.describe('the unified inbox', () => {
   test('reads at any size: on a phone the list, then the thread with a way back', async ({ page, google }, info) => {
     test.setTimeout(90_000);
     await prepare(page, google, 'phone-reader');
-    await page.getByRole('link', { name: 'Inbox', exact: true }).click();
+    await openSection(page, 'Inbox');
     const conversations = page.getByRole('list', { name: 'Conversations' });
     await expect(conversations.getByRole('listitem')).toHaveCount(2);
     await expectNoHorizontalScroll(page);
