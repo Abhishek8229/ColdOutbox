@@ -120,13 +120,26 @@ describe('upgrade from the S07 release', () => {
     );
     expect(secured.length).toBe(tables.length);
     expect(secured.every((r) => r.forced)).toBe(true);
-    const crossing = await admin<{ relname: string; rls: boolean }>(
-      `select c.relname, c.relrowsecurity as rls from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname = 'coldoutbox' and c.relname = any($1)`,
+    const crossing = await admin<{ relname: string; forced: boolean; policies: string[] }>(
+      `select c.relname, c.relrowsecurity and c.relforcerowsecurity as forced,
+              array(select p.policyname::text from pg_policies p
+                     where p.schemaname = 'coldoutbox' and p.tablename = c.relname order by 1) as policies
+         from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'coldoutbox' and c.relname = any($1) order by 1`,
       [['trial_grants', 'ai_budget_totals', 'ai_budget_days', 'ai_budget_reservations']],
     );
-    expect(crossing.length).toBe(4);
-    expect(crossing.every((r) => r.rls)).toBe(true);
+    // Forced like every customer table; the budget tables admit only their owner role (the owner-owned
+    // functions), and a trial grant is visible to the runtime role only for the person's own row.
+    expect(crossing).toEqual([
+      { relname: 'ai_budget_days', forced: true, policies: ['ai_budget_days_owner_functions'] },
+      { relname: 'ai_budget_reservations', forced: true, policies: ['ai_budget_reservations_owner_functions'] },
+      { relname: 'ai_budget_totals', forced: true, policies: ['ai_budget_totals_owner_functions'] },
+      {
+        relname: 'trial_grants',
+        forced: true,
+        policies: ['trial_grants_insert', 'trial_grants_owner_functions', 'trial_grants_select'],
+      },
+    ]);
 
     // The ledger is append-only.
     await admin(

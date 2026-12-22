@@ -211,6 +211,13 @@
       "when": 1797926521455,
       "tag": "0029_s08_trial_credits_payments_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797929772060,
+      "tag": "0030_s08_force_cross_workspace_row_security",
+      "breakpoints": true
     }
   ]
 }
