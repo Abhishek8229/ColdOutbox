@@ -128,6 +128,10 @@ Sending is off unless the operator sets `OUTBOUND_SENDING` (`off` by default, `s
 
 **Results** counts what happened from recorded events: people contacted, initial emails and follow-ups accepted by the provider (never called delivered), refused and uncertain sends, human replies (automatic replies kept apart), positive responses and recorded outcomes, with filters for campaign, mailbox and dates, activity per mailbox and the people behind each number. A campaign can compare two versions of its messages (A/B test); each person gets one variant only. A lead's panel shows its timeline and lets a person record outcomes, and the inbox lets a person label human replies. AI writing and company research are optional and off unless the operator sets `AI_DRAFTS` and `COMPANY_RESEARCH` (`simulated` for local demonstrations); **Writing and AI** holds writing samples and the workspace's own provider key. Manual writing and text pasted from another tool always work. See [docs/ai-and-results.md](docs/ai-and-results.md).
 
+### Free trial, drafting units and one-time purchases
+
+Hosted AI drafts are paid with drafting units: a free trial of ten drafts (once per Google account and per network) or one-time packs bought from an owner. Both are off unless the operator sets `HOSTED_AI`, `TRIAL_GRANTS` and `PAYMENTS` with explicit spending limits (`simulated` and the local payment simulator for development; no money moves). **Writing and AI → Credits and purchases** shows the trial, balances, usage history, requests in progress, packs and receipts. Every draft shows who pays and what leaves ColdOutbox before it is written. See [docs/credits-and-payments.md](docs/credits-and-payments.md).
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.

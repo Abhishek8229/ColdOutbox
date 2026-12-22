@@ -28,7 +28,7 @@ import {
 import { assignVariant } from '@coldoutbox/core';
 import type { AiTaskJobData, Job, ResearchJobData } from '@coldoutbox/db';
 import { simulatedAi, simulatedPageReader, type AiTextProvider } from '@coldoutbox/providers';
-import type { AiSettings } from '@coldoutbox/runtime';
+import { HOSTED_OFF, type AiSettings } from '@coldoutbox/runtime';
 import { createAiTaskHandler } from '../../apps/worker/src/jobs/ai-task.ts';
 import { createResearchHandler } from '../../apps/worker/src/jobs/company-research.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
@@ -47,6 +47,7 @@ const AI: AiSettings = {
   keyring: null,
   externalMailboxContent: false,
   research: 'simulated',
+  hosted: HOSTED_OFF,
 };
 
 let database: TestDatabase;

@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
+import { NavLink } from 'react-router';
 import type { AiOverview } from '@coldoutbox/contracts';
 import { SAMPLE_LIMITS } from '@coldoutbox/core';
 import {
@@ -18,6 +19,20 @@ import { Badge } from '../components/leads.tsx';
 
 export const aiKey = (workspaceId: string) => ['workspace', workspaceId, 'ai'] as const;
 export const samplesKey = (workspaceId: string) => ['workspace', workspaceId, 'samples'] as const;
+
+/** The two screens under the Writing and AI tab: samples and keys, and (S08) credits and purchases. */
+export function WritingTabs({ workspaceId }: { workspaceId: string }) {
+  return (
+    <nav className="subtabs" aria-label="Writing and AI">
+      <NavLink end to={`/w/${workspaceId}/writing`} className="subtab">
+        Samples and keys
+      </NavLink>
+      <NavLink to={`/w/${workspaceId}/writing/credits`} className="subtab">
+        Credits and purchases
+      </NavLink>
+    </nav>
+  );
+}
 
 /**
  * Writing and AI (1.43, 1.44, KEY): what AI help is available on this
@@ -46,6 +61,7 @@ export function WritingPage() {
           AI help is optional. Every draft can be written by hand or pasted from another tool, and every AI draft is
           reviewed and approved like a hand edit. AI never approves, schedules or sends anything.
         </p>
+        {workspace.permissions.includes('credits.view') ? <WritingTabs workspaceId={workspace.id} /> : null}
       </header>
       {overview.isPending ? (
         <SkeletonRows rows={4} label="Loading AI settings" />
@@ -106,6 +122,7 @@ function AiSection({ workspaceId, o }: { workspaceId: string; o: AiOverview }) {
               <strong>{p.label}</strong>{' '}
               <Badge tone={p.available ? 'ok' : 'muted'}>{p.available ? 'Available' : 'Not available'}</Badge>
               <span className="cell-sub">{p.explanation}</span>
+              <span className="cell-sub">{p.costText}</span>
               {p.reason ? <span className="cell-sub">{p.reason}</span> : null}
               <span className="cell-sub">
                 Provider: {p.provider}
@@ -118,7 +135,7 @@ function AiSection({ workspaceId, o }: { workspaceId: string; o: AiOverview }) {
         <p className="faint">
           A draft request uses only the lead fields the campaign allows, your own brief, approved research facts and the
           samples you choose. It never includes credentials, other people’s data or your inbox. If the chosen way to pay
-          fails, nothing else is tried. The hosted trial and purchased draft units are not available yet.
+          fails, nothing else is tried. The free trial and purchased drafting units are under Credits and purchases.
         </p>
       </section>
 

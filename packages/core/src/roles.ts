@@ -103,6 +103,12 @@ export const PERMISSIONS = {
   'research.run': ['owner', 'operator'],
   /** Set or correct reply labels and record outcomes such as a referral, interview or offer. */
   'outcomes.record': ['owner', 'operator'],
+  /** S08: see the workspace's drafting-unit balances, reservations and usage history. */
+  'credits.view': ['owner', 'operator'],
+  /** S08: spend hosted-trial or purchased drafting units on AI drafts (with ai.generate). Reviewers never spend. */
+  'credits.spend': ['owner', 'operator'],
+  /** S08: claim the free trial, buy drafting units, see receipts and resolve held AI requests. */
+  'billing.manage': ['owner'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Permission = keyof typeof PERMISSIONS;

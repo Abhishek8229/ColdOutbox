@@ -36,6 +36,14 @@ export const payerOption = z.object({
   model: z.string().nullable(),
   /** True when the request leaves this server. */
   external: z.boolean(),
+  /** S08: drafting units one request uses from this payer (0 or 1). */
+  units: z.number().int(),
+  /** S08: spendable units left with this payer, or null when it does not use units. */
+  balance: z.number().int().nullable(),
+  /** Who pays, in plain words, including the cost of one request. */
+  costText: z.string(),
+  /** What information leaves ColdOutbox with this payer. */
+  dataText: z.string(),
 });
 export type PayerOption = z.infer<typeof payerOption>;
 
@@ -111,6 +119,11 @@ export const aiTaskView = z.object({
   finishedAt: isoDateTime.nullable(),
   requestedBy: z.string().nullable(),
   costUsd: z.string().nullable(),
+  /** S08: drafting units this request reserved or used (0 or 1). */
+  units: z.number().int(),
+  regenerate: z.boolean(),
+  /** S08: an owner may close it (an uncertain hosted request), returning its unit without asking again. */
+  resolvable: z.boolean(),
   /** Can be asked to read the provider's result again (an unfinished or unclear provider task). */
   checkable: z.boolean(),
   inputs: inputSummaryView.nullable(),
@@ -136,6 +149,8 @@ export const generateRequest = z.object({
   fingerprint,
   operationKey,
   confirm: z.literal(true),
+  /** S08: the person asked to write an existing AI draft again; it uses another unit. */
+  regenerate: z.boolean().optional(),
 });
 
 // ---------------------------------------------------------------------------

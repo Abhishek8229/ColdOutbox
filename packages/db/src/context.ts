@@ -23,6 +23,8 @@ export interface DbContext {
   scheduler?: string | null;
   /** SHA-256 of a one-click opt-out token a recipient presented (S06). */
   optOutTokenHash?: string | null;
+  /** S08: the one order a verified payment notice names, so its workspace can be found without a session. */
+  paymentOrderId?: string | null;
 }
 
 const SETTINGS: Record<keyof DbContext, string> = {
@@ -36,6 +38,7 @@ const SETTINGS: Record<keyof DbContext, string> = {
   mailboxStateHash: 'coldoutbox.mailbox_state_hash',
   scheduler: 'coldoutbox.scheduler',
   optOutTokenHash: 'coldoutbox.opt_out_token_hash',
+  paymentOrderId: 'coldoutbox.payment_order_id',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -45,7 +48,7 @@ function validate(key: keyof DbContext, value: string): void {
   const ok =
     key === 'scheduler'
       ? value === 'on'
-      : key === 'userId' || key === 'workspaceId'
+      : key === 'userId' || key === 'workspaceId' || key === 'paymentOrderId'
         ? UUID.test(value)
         : key.endsWith('Hash')
           ? HASH.test(value)

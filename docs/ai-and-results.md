@@ -47,7 +47,7 @@ AI help is off unless the operator sets `AI_DRAFTS`, and off for each campaign u
 
 **Pasted text.** _Edit for this person_ has _I pasted this text from another tool_; the version is recorded as pasted and reviewed like any edit. No key is needed.
 
-**Who pays (KEY).** S07 offers the local simulation and the workspace's own Wiro key. A request names its payer and never falls back to another payer, key, account or provider; a refused key fails the request and marks the key. The hosted trial, purchased draft units, credit accounting and top-ups are S08 and are not offered here.
+**Who pays (KEY).** S07 offers the local simulation and the workspace's own Wiro key. A request names its payer and never falls back to another payer, key, account or provider; a refused key fails the request and marks the key. The hosted trial, purchased drafting units, credit accounting and top-ups (S08) are described in [credits-and-payments.md](credits-and-payments.md).
 
 **Uncertain requests.** The request is committed as _running_ before the provider is called. A worker that finds a request already running (a crash or lost answer) marks it _Outcome unknown_ and never calls again. Wiro's task ID is saved as soon as it is known; later jobs only read that task's result, with backoff, and give up as unknown after an hour. _Check the provider again_ reads the result again; it never asks for a new draft.
 

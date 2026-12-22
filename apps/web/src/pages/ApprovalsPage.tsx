@@ -5,6 +5,7 @@ import type { QueueRow } from '@coldoutbox/contracts';
 import { APPROVAL_MODE_TEXT, STEP_LABELS, type SequenceStep } from '@coldoutbox/core';
 import { approveBatch, approvePlan, getApprovalQueue, getApprovalsOverview, getPlan } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
+import { AiBatchPanel } from '../components/campaign-writing.tsx';
 import { DraftDrawer, Pager, StateBadge, campaignKey } from '../components/campaigns.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
@@ -145,6 +146,8 @@ function CampaignReview({
   onChanged: () => void;
 }) {
   const client = useQueryClient();
+  const { workspace } = useWorkspaceOutlet();
+  const canAi = workspace.permissions.includes('ai.generate');
   const base = campaignKey(workspaceId, campaignId);
   const [state, setState] = useState<string>(mode === 'campaign' ? 'all' : 'awaiting');
   const [step, setStep] = useState<string>('');
@@ -193,6 +196,7 @@ function CampaignReview({
         <Link to={`/w/${workspaceId}/campaigns/${campaignId}?step=details`}>Change supervision</Link> (earlier approvals
         then stop counting).
       </p>
+      {canAi ? <AiBatchPanel workspaceId={workspaceId} campaignId={campaignId} onQueued={refresh} /> : null}
       {mode === 'campaign' ? (
         <PlanApproval workspaceId={workspaceId} campaignId={campaignId} onChanged={refresh} />
       ) : null}

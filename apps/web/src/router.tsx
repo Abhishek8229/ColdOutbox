@@ -15,6 +15,7 @@ import { ProtectionPage } from './pages/ProtectionPage.tsx';
 import { RecycleBinPage } from './pages/RecycleBinPage.tsx';
 import { ResultsPage } from './pages/ResultsPage.tsx';
 import { WritingPage } from './pages/WritingPage.tsx';
+import { CreditsPage } from './pages/CreditsPage.tsx';
 import { DevStatusPage } from './pages/DevStatusPage.tsx';
 import { ImportPage, NewImportPage } from './pages/ImportPage.tsx';
 import { ImportsPage } from './pages/ImportsPage.tsx';
@@ -225,6 +226,7 @@ export const router = createBrowserRouter([
           },
           { path: 'results', element: <ResultsPage /> },
           { path: 'writing', element: <WritingPage /> },
+          { path: 'writing/credits', element: <CreditsPage /> },
           { path: 'team', element: <TeamPage /> },
           { path: 'activity', element: <ActivityPage /> },
         ],

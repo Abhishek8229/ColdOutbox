@@ -44,11 +44,27 @@ import {
   recordActivity,
 } from '@coldoutbox/db';
 import { activityReason } from '@coldoutbox/core';
-import { createGoogleIdTokenVerifier, createMailProviders, type GoogleIdTokenVerifier } from '@coldoutbox/providers';
-import { AppError, aiSettings, blocklistSettings, isAppError, mailboxSettings, type Logger } from '@coldoutbox/runtime';
+import {
+  createGoogleIdTokenVerifier,
+  createMailProviders,
+  razorpayPayments,
+  type GoogleIdTokenVerifier,
+  type PaymentProvider,
+} from '@coldoutbox/providers';
+import {
+  AppError,
+  aiSettings,
+  blocklistSettings,
+  isAppError,
+  mailboxSettings,
+  paymentSettings,
+  type Logger,
+  type PaymentSettings,
+} from '@coldoutbox/runtime';
 import type pg from 'pg';
 import { registerAiRoutes } from './ai-routes.ts';
 import { registerAuthRoutes } from './auth-routes.ts';
+import { registerBillingRoutes } from './billing-routes.ts';
 import { registerResultsRoutes } from './results-routes.ts';
 import { registerCampaignRoutes } from './campaign-routes.ts';
 import { registerSendingRoutes } from './sending-routes.ts';
@@ -84,6 +100,31 @@ export interface AppDependencies {
   identity?: GoogleIdTokenVerifier | null;
   /** Mailbox providers. Omit to build them from configuration. */
   mail?: MailboxRuntime;
+  /** S08 payment provider. Omit to build it from configuration; null turns purchases off. */
+  payments?: PaymentRuntime | null;
+}
+
+export interface PaymentRuntime {
+  settings: PaymentSettings;
+  provider: PaymentProvider;
+}
+
+/** The payment adapter the configuration asks for (the simulator speaks the same API), or null when off. */
+export function paymentsFromConfig(config: ApiConfig): PaymentRuntime | null {
+  const settings = paymentSettings(config);
+  if (!settings) return null;
+  return {
+    settings,
+    provider: razorpayPayments({
+      name: settings.mode === 'razorpay' ? 'razorpay' : 'simulated',
+      apiBase: settings.apiBase,
+      keyId: settings.keyId,
+      keySecret: settings.keySecret,
+      webhookSecret: settings.webhookSecret,
+      accountId: settings.accountId,
+      environment: settings.environment,
+    }),
+  };
 }
 
 /** Mailbox settings and providers from configuration (off unless configured). */
@@ -223,6 +264,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
     if (!request.url.startsWith('/api/') || !isUnsafeMethod(request.method)) return;
     // S06: a recipient's one-click opt-out comes from their mail provider, without a session; the token is the authority.
     if (request.url.startsWith(`${API_PREFIX}/opt-out/`)) return;
+    // S08: a payment provider's notice comes server to server; its signature over the original body is the authority.
+    if (request.url.startsWith(`${API_PREFIX}/payments/webhooks/`)) return;
     const problem = checkOrigin(config, request.headers);
     if (problem) {
       request.log.info({ problem }, 'request from another origin refused');
@@ -460,10 +503,15 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
   // S07: optional AI, research, labels and outcomes, and results. All AI is off unless configured.
   const ai = aiSettings(config);
-  if (production && (ai.mode === 'simulated' || ai.research === 'simulated'))
+  if (production && (ai.mode === 'simulated' || ai.research === 'simulated' || ai.hosted.mode === 'simulated'))
     throw new Error('Simulated AI and research cannot be used in production.');
   registerAiRoutes(app, { tools, boss, ai });
   registerResultsRoutes(app, { tools });
+  // S08: the free trial, drafting units, purchases and payment notices. Off unless configured.
+  const payments = deps.payments === undefined ? paymentsFromConfig(config) : deps.payments;
+  if (production && payments?.settings.mode === 'simulated')
+    throw new Error('The payment simulator cannot be used in production.');
+  registerBillingRoutes(app, { tools, db, boss, ai, config, payments });
 
   // -------------------------------------------------------------------------
   // Built web app, with client-side routing fallback for HTML navigations.

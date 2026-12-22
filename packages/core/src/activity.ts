@@ -110,6 +110,13 @@ export const ACTIVITY_ACTIONS = [
   'reply.labelled',
   'outcome.recorded',
   'outcome.withdrawn',
+  'trial.claimed',
+  'order.created',
+  'order.paid',
+  'order.closed',
+  'order.refunded',
+  'order.disputed',
+  'ai.task_resolved',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -238,6 +245,13 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'reply.labelled': 'Reply labelled',
   'outcome.recorded': 'Outcome recorded',
   'outcome.withdrawn': 'Outcome withdrawn',
+  'trial.claimed': 'Free trial drafts received',
+  'order.created': 'Checkout started',
+  'order.paid': 'Payment confirmed, units added',
+  'order.closed': 'Checkout closed without payment',
+  'order.refunded': 'Refund recorded',
+  'order.disputed': 'Payment dispute recorded',
+  'ai.task_resolved': 'Uncertain AI request closed',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */
@@ -388,6 +402,18 @@ export const activityReason = {
     `A reply was labelled "${label}" by a person. Labels never send replies or restart sequences.`,
   outcomeRecorded: (outcome: string) => `Outcome recorded by a person: ${outcome}.`,
   outcomeWithdrawn: () => 'A recorded outcome was withdrawn.',
+  trialClaimed: (units: number) =>
+    `The free trial was claimed by an owner: ${counted(units, 'hosted AI draft')} added. One trial per Google account and network.`,
+  orderCreated: (units: number) =>
+    `Checkout started for ${counted(units, 'drafting unit')}. No units are added until the provider confirms payment.`,
+  orderPaid: (units: number) =>
+    `The payment provider confirmed the payment: ${counted(units, 'drafting unit')} added once.`,
+  orderClosed: (status: string) => `Checkout ended without payment (${status}). No units were added.`,
+  orderRefunded: (units: number, unrecovered: number) =>
+    `A refund was confirmed by the provider: ${counted(units, 'unit')} taken back${unrecovered > 0 ? `, ${counted(unrecovered, 'unit')} already used` : ''}.`,
+  orderDisputed: (state: string) => `A payment dispute changed state: ${state}. Disputed units are held until it ends.`,
+  aiTaskResolved: () =>
+    'An owner closed an uncertain AI request. Its unit was returned and the request was never sent again.',
 };
 
 function count(n: number): string {

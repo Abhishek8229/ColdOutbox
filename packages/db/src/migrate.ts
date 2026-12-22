@@ -201,6 +201,34 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke maintain on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
     `do $$ begin if to_regprocedure('${APP_SCHEMA}.refresh_lead_statistics()') is not null then grant execute on function ${app}.refresh_lead_statistics() to ${role}; end if; end $$`,
+    // S08: the credit ledger, payment notices and refunds are append-only; balances, orders,
+    // disputes and trial grants are never deleted, and a trial grant is never changed by the
+    // runtime role (its network digest is erased by an owner-owned function). The operator's
+    // budget tables are reachable only through owner-owned functions.
+    ...['credit_entries', 'payment_events', 'payment_refunds', 'trial_grants'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke update, delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
+    ...['credit_balances', 'payment_orders', 'payment_disputes'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
+    ...['ai_budget_totals', 'ai_budget_days', 'ai_budget_reservations'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke all on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
+    ...[
+      'trial_grant_conflict(text, text)',
+      'trial_prune_networks()',
+      'ai_budget_grant_trial(integer, bigint, bigint, bigint)',
+      'ai_budget_reserve(uuid, uuid, uuid, text, bigint, bigint, bigint, integer)',
+      'ai_budget_start(uuid, uuid, integer)',
+      'ai_budget_finish(uuid, uuid, text, bigint)',
+      'ai_budget_status()',
+    ].map(
+      (f) =>
+        `do $$ begin if to_regprocedure('${APP_SCHEMA}.${f}') is not null then grant execute on function ${app}.${f} to ${role}; end if; end $$`,
+    ),
     // No table in the application schema may be emptied wholesale by the runtime role.
     `revoke truncate on all tables in schema ${app} from ${role}`,
   ];

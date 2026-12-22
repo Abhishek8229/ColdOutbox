@@ -65,6 +65,9 @@ describe('permissions', () => {
         'samples.manage',
         'research.run',
         'outcomes.record',
+        'credits.view',
+        'credits.spend',
+        'billing.manage',
       ],
       operator: [
         'workspace.view',
@@ -96,6 +99,8 @@ describe('permissions', () => {
         'samples.manage',
         'research.run',
         'outcomes.record',
+        'credits.view',
+        'credits.spend',
       ],
       reviewer: [
         'workspace.view',

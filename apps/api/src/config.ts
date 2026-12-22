@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
+import { parseCreditPacks } from '@coldoutbox/core';
 import { isPlausibleGoogleClientId } from '@coldoutbox/providers';
 import {
   aiConfigProblems,
@@ -12,6 +13,8 @@ import {
   mailboxConfigProblems,
   mailboxEnvShape,
   parseEnv,
+  paymentsConfigProblems,
+  paymentsEnvShape,
   port,
   positiveInt,
   postgresUrl,
@@ -76,6 +79,8 @@ export const apiEnvShape = {
   ...blocklistEnvShape,
   /** Optional AI writing and company research (S07): off, simulated or live. Same as the worker's. */
   ...aiEnvShape,
+  /** One-time purchases of drafting units (S08): off, simulated or razorpay (needs approval). API only. */
+  ...paymentsEnvShape,
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;
@@ -133,6 +138,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
       problems.push(...mailboxConfigProblems(c, c.APP_ENV));
       problems.push(...blocklistConfigProblems(c, c.APP_ENV));
       problems.push(...aiConfigProblems(c, c.APP_ENV));
+      problems.push(...paymentsConfigProblems(c, c.APP_ENV, parseCreditPacks(c.CREDIT_PACKS).problems));
       if (c.WEB_DIST_DIR !== undefined && !existsSync(c.WEB_DIST_DIR))
         problems.push('WEB_DIST_DIR: directory does not exist');
       if (c.AUTH_TEST_IDP_KEYS !== undefined) {

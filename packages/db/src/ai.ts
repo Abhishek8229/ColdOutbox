@@ -195,6 +195,8 @@ export interface AiTaskRow {
   costUsd: string | null;
   errorCode: string | null;
   attempts: number;
+  units: number;
+  regenerate: boolean;
   requestedBy: string;
   requestedByName: string | null;
   createdAt: string;
@@ -224,6 +226,8 @@ type AiTaskDbRow = {
   cost_usd: string | null;
   error_code: string | null;
   attempts: number;
+  units: number;
+  regenerate: boolean;
   requested_by: string;
   requested_by_name: string | null;
   created_at: string;
@@ -233,7 +237,7 @@ type AiTaskDbRow = {
 
 const TASK_COLUMNS = sql`t.id, t.workspace_id, t.kind, t.payer, t.provider, t.model, t.status, t.operation_key, t.campaign_id,
   t.lead_id, t.step, t.base_fingerprint, t.message_id, t.input_summary, t.provider_task_id, t.result_subject,
-  t.result_body, t.result_label, t.cost_usd, t.error_code, t.attempts, t.requested_by, u.display_name as requested_by_name,
+  t.result_body, t.result_label, t.cost_usd, t.error_code, t.attempts, t.units, t.regenerate, t.requested_by, u.display_name as requested_by_name,
   t.created_at::text as created_at, t.started_at::text as started_at, t.finished_at::text as finished_at`;
 
 const toTask = (r: AiTaskDbRow): AiTaskRow => ({
@@ -258,6 +262,8 @@ const toTask = (r: AiTaskDbRow): AiTaskRow => ({
   costUsd: r.cost_usd,
   errorCode: r.error_code,
   attempts: r.attempts,
+  units: r.units,
+  regenerate: r.regenerate,
   requestedBy: r.requested_by,
   requestedByName: r.requested_by_name,
   createdAt: iso(r.created_at) ?? '',
@@ -277,6 +283,9 @@ export interface NewAiTask {
   step?: SequenceStep | null;
   baseFingerprint?: string | null;
   messageId?: string | null;
+  /** S08: 1 for a hosted payer (the unit is reserved in the same transaction), else 0. */
+  units?: number;
+  regenerate?: boolean;
   requestedBy: string;
 }
 
@@ -285,9 +294,10 @@ export async function insertAiTask(tx: Transaction, t: NewAiTask): Promise<{ id:
   const rows = await tx.execute<{ id: string }>(sql`
     insert into coldoutbox.ai_tasks
       (workspace_id, kind, payer, provider, model, operation_key, campaign_id, lead_id, step, base_fingerprint,
-       message_id, requested_by)
+       message_id, units, regenerate, requested_by)
     values (${t.workspaceId}, ${t.kind}, ${t.payer}, ${t.provider}, ${t.model}, ${t.operationKey}, ${t.campaignId ?? null},
-            ${t.leadId ?? null}, ${t.step ?? null}, ${t.baseFingerprint ?? null}, ${t.messageId ?? null}, ${t.requestedBy})
+            ${t.leadId ?? null}, ${t.step ?? null}, ${t.baseFingerprint ?? null}, ${t.messageId ?? null}, ${t.units ?? 0}, ${t.regenerate ?? false},
+            ${t.requestedBy})
     on conflict (workspace_id, operation_key) do nothing
     returning id`);
   const id = rows.rows[0]?.id;

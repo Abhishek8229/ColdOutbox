@@ -23,13 +23,13 @@ import {
   type AiOverview,
   type AiTaskView,
   type InputSummaryView,
-  type PayerOption,
   type TimelineEventView,
 } from '@coldoutbox/contracts';
 import {
   AI_FAILURE_TEXT,
   AI_PAYER_TEXT,
   AI_TASK_STATE_TEXT,
+  EMPTY_BALANCE,
   OUTCOME_TEXT,
   REPLY_LABEL_TEXT,
   RESEARCH_FAILURE_TEXT,
@@ -80,7 +80,6 @@ import {
   setAiSettings,
   updateAiTask,
   withdrawOutcome,
-  type AiCredentialRow,
   type AiTaskRow,
   type FactRow,
   type PgBoss,
@@ -91,6 +90,7 @@ import { parseWiroCredential } from '@coldoutbox/providers';
 import { AppError, type AiSettings } from '@coldoutbox/runtime';
 import type { FastifyRequest } from 'fastify';
 import type { ApiApp } from './app.ts';
+import { payerContext, payerOptions, requiresUnits, reserveHosted } from './payers.ts';
 import type { SessionTools, WorkspaceAccess } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
 
@@ -126,6 +126,8 @@ const stepParams = {
   required: ['workspaceId', 'campaignId', 'leadId', 'step'],
 } as const;
 
+const EMPTY_BALANCES = { trial: { ...EMPTY_BALANCE }, purchased: { ...EMPTY_BALANCE } };
+
 const actor = (request: FastifyRequest) => request.auth?.session.displayName ?? 'Member';
 
 export interface AiRouteDeps {
@@ -135,51 +137,15 @@ export interface AiRouteDeps {
 }
 
 export function aiExplanation(ai: AiSettings): string {
+  if (ai.hosted.emergencyStop)
+    return 'AI requests are stopped on this server (AI_EMERGENCY_STOP). Write drafts yourself or paste text from another tool; nothing is lost.';
+  if (ai.mode === 'off' && ai.hosted.mode !== 'off')
+    return 'Your own key and the local simulation are off on this server, but hosted drafts (free trial or purchased units) may be available. Manual writing always works.';
   if (ai.mode === 'off')
     return 'AI writing is turned off on this server (AI_DRAFTS=off, the default). Write drafts yourself or paste text from another tool; everything else works the same.';
   if (ai.mode === 'simulated')
     return 'AI writing uses the local simulation on this server (AI_DRAFTS=simulated). Nothing leaves this machine and nothing is charged.';
-  return 'AI writing can use your workspace’s own Wiro key (AI_DRAFTS=live). The hosted trial and purchased draft units are not offered yet.';
-}
-
-/** Who could pay for a request, and why not. Never falls back from one to another. */
-export function payerOptions(ai: AiSettings, credential: AiCredentialRow | null): PayerOption[] {
-  const simulated: PayerOption = {
-    payer: 'simulated',
-    ...AI_PAYER_TEXT.simulated,
-    available: ai.mode === 'simulated',
-    reason:
-      ai.mode === 'simulated'
-        ? null
-        : ai.mode === 'off'
-          ? 'AI writing is turned off on this server.'
-          : 'The local simulation is only for development and tests.',
-    provider: 'simulated',
-    model: null,
-    external: false,
-  };
-  const keyProblem =
-    ai.mode !== 'live'
-      ? ai.mode === 'off'
-        ? 'AI writing is turned off on this server.'
-        : 'Personal keys are used only when the server runs with AI_DRAFTS=live.'
-      : !credential
-        ? 'No Wiro key is saved for this workspace. An owner can add one under Writing and AI.'
-        : credential.lastStatus === 'auth_failed'
-          ? 'Wiro refused the saved key. An owner can save it again. No other key is tried.'
-          : credential.lastStatus === 'key_unreadable'
-            ? 'The saved key could not be opened. An owner can save it again.'
-            : null;
-  const personal: PayerOption = {
-    payer: 'personal_key',
-    ...AI_PAYER_TEXT.personal_key,
-    available: keyProblem === null,
-    reason: keyProblem,
-    provider: 'wiro',
-    model: ai.model,
-    external: true,
-  };
-  return [simulated, personal];
+  return 'AI writing can use your workspace’s own Wiro key (AI_DRAFTS=live).';
 }
 
 function summaryOf(raw: Record<string, unknown> | null): InputSummaryView | null {
@@ -229,7 +195,11 @@ export function taskToView(t: AiTaskRow): AiTaskView {
     createdAt: t.createdAt,
     finishedAt: t.finishedAt,
     requestedBy: t.requestedByName,
-    costUsd: t.costUsd,
+    // The operator's provider cost of a hosted request is accounted for separately and not shown.
+    costUsd: t.units > 0 ? null : t.costUsd,
+    units: t.units,
+    regenerate: t.regenerate,
+    resolvable: t.units > 0 && t.status === 'unknown',
     checkable: t.providerTaskId !== null && (t.status === 'submitted' || t.status === 'unknown'),
     inputs: summaryOf(t.inputSummary),
   };
@@ -312,6 +282,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
 
   const overview = async (tx: Transaction, access: WorkspaceAccess): Promise<AiOverview> => {
     const credential = await getAiCredential(tx, access.workspaceId, 'wiro');
+    const payers = payerOptions(await payerContext(tx, ai, access));
     const settings = await getAiSettings(tx, access.workspaceId);
     const samples = can(access.role, 'samples.manage') ? (await listSamples(tx, access.workspaceId)).length : 0;
     const suggestionReason =
@@ -326,7 +297,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
       mode: ai.mode,
       research: ai.research,
       explanation: aiExplanation(ai),
-      payers: payerOptions(ai, credential),
+      payers,
       credential: credential
         ? {
             provider: 'wiro',
@@ -571,8 +542,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const { campaignId, leadId, step } = request.params;
-        const credential = await getAiCredential(tx, access.workspaceId, 'wiro');
-        const payers = payerOptions(ai, credential);
+        const payers = payerOptions(await payerContext(tx, ai, access));
         const built = await buildDraftInput(tx, { workspaceId: access.workspaceId, campaignId, leadId, step });
         if (!built.ok && (built.problem === 'campaign_not_found' || built.problem === 'not_in_campaign'))
           throw new AppError(built.problem, PROBLEM_TEXT[built.problem] ?? 'Not found.', 404);
@@ -613,8 +583,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
         const { campaignId, leadId, step } = request.params;
         const campaign = await getCampaign(tx, access.workspaceId, campaignId, { lock: true });
         if (!campaign) throw new AppError('campaign_not_found', 'This campaign does not exist in this workspace.', 404);
-        const credential = await getAiCredential(tx, access.workspaceId, 'wiro');
-        const payer = payerOptions(ai, credential).find((p) => p.payer === input.payer);
+        const payer = payerOptions(await payerContext(tx, ai, access)).find((p) => p.payer === input.payer);
         // The chosen payer only. A request never moves to another payer, key or provider.
         if (!payer?.available)
           throw new AppError('payer_unavailable', payer?.reason ?? 'That way to pay is not available.', 409);
@@ -651,9 +620,19 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
           leadId,
           step,
           baseFingerprint: input.fingerprint,
+          units: requiresUnits(input.payer) ? 1 : 0,
+          regenerate: input.regenerate === true,
           requestedBy: access.userId,
         });
         if (made.created) {
+          // A hosted payer: one unit and the budget are reserved now, or nothing is requested at all.
+          if (requiresUnits(input.payer))
+            await reserveHosted(tx, ai, {
+              workspaceId: access.workspaceId,
+              userId: access.userId,
+              taskId: made.id,
+              payer: input.payer,
+            });
           await enqueueAiTask(tx, boss, { workspaceId: access.workspaceId, taskId: made.id });
           await activity(
             tx,
@@ -890,7 +869,12 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
       );
     const settings = await getAiSettings(tx, access.workspaceId);
     const credential = await getAiCredential(tx, access.workspaceId, 'wiro');
-    const payer = payerOptions(ai, credential).find((p) => p.available) ?? null;
+    // Reply labels never spend drafting units: only the simulation or the workspace's own key.
+    const payer =
+      payerOptions(
+        { ai, role: access.role, credential, balances: EMPTY_BALANCES, budget: null },
+        { hosted: false },
+      ).find((p) => p.available) ?? null;
     const reason =
       ai.mode === 'off'
         ? 'AI is turned off on this server. Label replies by hand.'
