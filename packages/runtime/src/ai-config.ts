@@ -1,6 +1,13 @@
 import { z } from 'zod';
 import { booleanFlag, type AppEnv } from './config.ts';
 import { createKeyring, keyringProblems, type Keyring } from './sealed.ts';
+import {
+  hostedConfigProblems,
+  hostedEnvShape,
+  hostedSettings,
+  type HostedAiEnv,
+  type HostedAiSettings,
+} from './hosted-config.ts';
 
 /**
  * Optional AI and company research settings (S07), shared by the API and the
@@ -14,7 +21,7 @@ import { createKeyring, keyringProblems, type Keyring } from './sealed.ts';
  * - live: a workspace owner may save the workspace's own Wiro key; requests
  *   go to Wiro with that key only. Needs WIRO_MODEL and the external sealing
  *   keys (MAILBOX_TOKEN_KEYS and MAILBOX_TOKEN_KEY_ID). The hosted trial and
- *   purchased units are S08 and are not offered here.
+ *   purchased units (S08) are configured separately in hosted-config.ts.
  *
  * AI_EXTERNAL_MAILBOX_CONTENT (default false): whether reply text may be
  * sent to an external model for a label suggestion. Google treats mailbox
@@ -45,9 +52,11 @@ export const aiEnvShape = {
   WIRO_API_BASE: z.string().trim().optional(),
   AI_EXTERNAL_MAILBOX_CONTENT: booleanFlag(false),
   COMPANY_RESEARCH: z.enum(RESEARCH_MODES).default('off'),
+  /** S08: the hosted trial, purchased units and the operator's hosted budget. See hosted-config.ts. */
+  ...hostedEnvShape,
 };
 
-interface AiEnv {
+interface AiEnv extends HostedAiEnv {
   AI_DRAFTS: AiMode;
   WIRO_MODEL?: string | undefined;
   WIRO_API_BASE?: string | undefined;
@@ -58,7 +67,7 @@ interface AiEnv {
 }
 
 export function aiConfigProblems(c: AiEnv, appEnv: AppEnv): string[] {
-  const problems: string[] = [];
+  const problems: string[] = hostedConfigProblems(c, appEnv);
   if (c.AI_DRAFTS === 'simulated' && appEnv === 'production')
     problems.push('AI_DRAFTS: the simulated AI writer is refused in production');
   if (c.COMPANY_RESEARCH === 'simulated' && appEnv === 'production')
@@ -94,6 +103,8 @@ export interface AiSettings {
   keyring: Keyring | null;
   externalMailboxContent: boolean;
   research: ResearchMode;
+  /** S08: hosted drafting (trial and purchased units) and its budget. */
+  hosted: HostedAiSettings;
 }
 
 /** Settings from validated configuration. Call only after aiConfigProblems() returned nothing. */
@@ -109,5 +120,6 @@ export function aiSettings(c: AiEnv): AiSettings {
         : null,
     externalMailboxContent: c.AI_EXTERNAL_MAILBOX_CONTENT,
     research: c.COMPANY_RESEARCH,
+    hosted: hostedSettings(c),
   };
 }

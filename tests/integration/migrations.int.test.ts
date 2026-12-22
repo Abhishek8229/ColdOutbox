@@ -63,6 +63,7 @@ describe('migrations on a fresh database', () => {
       `select table_name from information_schema.tables where table_schema = 'coldoutbox' order by table_name`,
     );
     expect(tables.rows.map((r) => r.table_name)).toEqual([
+      // The operator's hosted AI budget tables (S08) are not listed: the runtime role has no privilege on them.
       'activity_events',
       'ai_credentials',
       'ai_settings',
@@ -79,6 +80,8 @@ describe('migrations on a fresh database', () => {
       'contact_permissions',
       'conversation_handoffs',
       'conversation_leads',
+      'credit_balances',
+      'credit_entries',
       'diagnostic_runs',
       'domain_checks',
       'import_rows',
@@ -108,6 +111,10 @@ describe('migrations on a fresh database', () => {
       'notifications',
       'opt_out_tokens',
       'outreach_claims',
+      'payment_disputes',
+      'payment_events',
+      'payment_orders',
+      'payment_refunds',
       'placement_test_addresses',
       'placement_tests',
       'protection_holds',
@@ -124,6 +131,7 @@ describe('migrations on a fresh database', () => {
       'sources',
       'suppressions',
       'tags',
+      'trial_grants',
       'users',
       'workspace_integrations',
       'workspace_sending',

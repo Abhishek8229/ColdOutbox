@@ -18,12 +18,14 @@ import {
   decideFact,
   generateDraft,
   getAiOverview,
+  getAiBatch,
   getAiTask,
   getDraftAi,
   getResearch,
   getSamples,
   newOperationKey,
   requestResearch,
+  startAiBatch,
 } from '../api.ts';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
@@ -623,6 +625,8 @@ export function AiDraftPanel({
     },
   });
   const done = task.data?.status === 'succeeded';
+  // An explicit request to write an AI draft again uses another unit with a hosted payer.
+  const again = s.origin === 'ai' || (task.data ?? preview.data?.latest)?.status === 'succeeded';
   useEffect(() => {
     if (done) {
       onWritten();
@@ -636,6 +640,7 @@ export function AiDraftPanel({
         payer,
         fingerprint: preview.data?.fingerprint ?? s.fingerprint,
         operationKey,
+        regenerate: again,
       }),
     onSuccess: (t) => {
       setConfirming(false);
@@ -663,6 +668,7 @@ export function AiDraftPanel({
   const available = p.payers.filter((x) => x.available);
   const chosen = available.find((x) => x.payer === payer) ?? available[0] ?? null;
   const shown = task.data ?? p.latest;
+  const exhausted = p.payers.filter((x) => x.units > 0 && !x.available && x.balance === 0);
   const running = shown && (shown.status === 'queued' || shown.status === 'running' || shown.status === 'submitted');
   return (
     <div className="ai-panel">
@@ -688,8 +694,17 @@ export function AiDraftPanel({
           ) : null}
         </p>
       ) : null}
+      {shown?.resolvable ? (
+        <p className="faint">
+          Its unit stays reserved until the result is read or an owner closes the request under Writing and AI → Credits
+          and purchases.
+        </p>
+      ) : null}
       {!p.available ? (
-        <p className="faint">{p.reason} Manual writing and pasted text work as always.</p>
+        <p className="faint">
+          {p.reason} Manual writing and pasted text work as always.
+          {exhausted.length > 0 ? ' You can also use your own key or buy drafting units under Writing and AI.' : ''}
+        </p>
       ) : (
         <div className="actions">
           <button
@@ -701,7 +716,7 @@ export function AiDraftPanel({
               setConfirming(true);
             }}
           >
-            {s.origin === 'ai' || shown?.status === 'succeeded' ? 'Write again with AI' : 'Write with AI'}
+            {again ? 'Write again with AI' : 'Write with AI'}
           </button>
         </div>
       )}
@@ -733,15 +748,21 @@ export function AiDraftPanel({
               {available.map((x) => (
                 <option key={x.payer} value={x.payer}>
                   {x.label}
+                  {x.balance !== null ? ` (${String(x.balance)} left)` : ''}
                 </option>
               ))}
             </select>
             {chosen ? (
-              <p className="field__hint">
-                {chosen.explanation} Provider: {chosen.provider}
-                {chosen.model ? `, model ${chosen.model}` : ''}.{' '}
-                {chosen.external ? 'This information leaves this server.' : 'Nothing leaves this server.'}
-              </p>
+              <div className="field__hint stack stack--tight">
+                <p className="payer-cost">
+                  <strong>Who pays:</strong> {chosen.costText}
+                  {again && chosen.units > 0 ? ' Writing it again uses another unit.' : ''}
+                </p>
+                <p className="payer-cost">
+                  <strong>What leaves ColdOutbox:</strong> {chosen.dataText}
+                </p>
+                <p className="payer-cost">{chosen.explanation}</p>
+              </div>
             ) : null}
           </div>
           {p.inputs ? <InputsList inputs={p.inputs} /> : null}
@@ -817,4 +838,149 @@ export function VersionInputs({ workspaceId, taskId }: { workspaceId: string; ta
   if (task.isPending) return <SkeletonRows rows={2} label="Loading what was used" />;
   if (task.isError) return <ErrorNotice error={task.error} />;
   return task.data.inputs ? <InputsList inputs={task.data.inputs} /> : <p className="faint">No details recorded.</p>;
+}
+
+/**
+ * S08: write AI drafts for several people at once. The count, the units it
+ * uses and who pays are shown first; the server refuses the batch if the
+ * count changed, and reserves every unit in one step or none at all.
+ */
+export function AiBatchPanel({
+  workspaceId,
+  campaignId,
+  onQueued,
+}: {
+  workspaceId: string;
+  campaignId: string;
+  onQueued: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [step, setStep] = useState<SequenceStep>('initial');
+  const [payer, setPayer] = useState('');
+  const [operationKey, setOperationKey] = useState(newOperationKey);
+  const [done, setDone] = useState<string | null>(null);
+  const ids = { step: useId(), payer: useId() };
+  const preview = useQuery({
+    queryKey: ['workspace', workspaceId, 'campaign', campaignId, 'ai-batch', step],
+    queryFn: () => getAiBatch(workspaceId, campaignId, step),
+    enabled: open,
+  });
+  const available = preview.data?.payers.filter((x) => x.available) ?? [];
+  const chosen = available.find((x) => x.payer === payer) ?? available[0] ?? null;
+  const count = preview.data?.eligible ?? 0;
+  const start = useMutation({
+    mutationFn: () =>
+      startAiBatch(workspaceId, campaignId, { step, payer: chosen?.payer ?? '', expectedCount: count, operationKey }),
+    onSuccess: (r) => {
+      setOperationKey(newOperationKey());
+      setOpen(false);
+      setDone(
+        `${String(r.created)} AI ${r.created === 1 ? 'draft was' : 'drafts were'} requested${r.unitsReserved > 0 ? `, ${String(r.unitsReserved)} ${r.unitsReserved === 1 ? 'unit' : 'units'} reserved` : ''}. Each new version needs approval.`,
+      );
+      onQueued();
+    },
+  });
+  return (
+    <div className="ai-batch">
+      <button
+        type="button"
+        className="btn btn--secondary btn--small"
+        onClick={() => {
+          setDone(null);
+          setOpen(true);
+        }}
+      >
+        Write drafts with AI for several people
+      </button>
+      {done ? (
+        <p className="faint" role="status">
+          {done}
+        </p>
+      ) : null}
+      <ConfirmDialog
+        open={open}
+        title="Write AI drafts for several people"
+        confirmLabel={count > 0 ? `Write ${String(count)} ${count === 1 ? 'draft' : 'drafts'}` : 'Write drafts'}
+        busy={start.isPending}
+        confirmDisabled={!preview.data?.available || !chosen || count === 0}
+        error={start.error ? errorText(start.error) : null}
+        onConfirm={() => {
+          start.mutate();
+        }}
+        onClose={() => {
+          setOpen(false);
+        }}
+      >
+        <div className="stack stack--tight">
+          <div className="field">
+            <label htmlFor={ids.step}>Step</label>
+            <select
+              id={ids.step}
+              className="select"
+              value={step}
+              onChange={(e) => {
+                setStep(e.target.value as SequenceStep);
+              }}
+            >
+              {(['initial', 'follow_up_1', 'follow_up_2'] as const).map((x) => (
+                <option key={x} value={x}>
+                  {STEP_LABELS[x]}
+                </option>
+              ))}
+            </select>
+          </div>
+          {preview.isPending ? (
+            <SkeletonRows rows={2} label="Counting people" />
+          ) : preview.isError ? (
+            <ErrorNotice error={preview.error} onRetry={() => void preview.refetch()} />
+          ) : (
+            <>
+              <p>
+                <strong>
+                  {count} {count === 1 ? 'person' : 'people'}
+                </strong>{' '}
+                without an AI draft of this step would get one (at most {preview.data.limit} per batch). People who
+                already have one keep it; write those again one by one.
+              </p>
+              {preview.data.reason ? <p className="notice notice--warn">{preview.data.reason}</p> : null}
+              {available.length > 0 ? (
+                <div className="field">
+                  <label htmlFor={ids.payer}>Who pays</label>
+                  <select
+                    id={ids.payer}
+                    className="select"
+                    value={chosen?.payer ?? ''}
+                    onChange={(e) => {
+                      setPayer(e.target.value);
+                    }}
+                  >
+                    {available.map((x) => (
+                      <option key={x.payer} value={x.payer}>
+                        {x.label}
+                        {x.balance !== null ? ` (${String(x.balance)} left)` : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {chosen ? (
+                    <div className="field__hint stack stack--tight">
+                      <p className="payer-cost">
+                        <strong>Expected use:</strong>{' '}
+                        {chosen.units > 0
+                          ? `${String(count * chosen.units)} ${count * chosen.units === 1 ? 'unit' : 'units'} from ${chosen.label.toLowerCase()} (${String(chosen.balance ?? 0)} left). A failed or empty draft uses none.`
+                          : chosen.costText}
+                      </p>
+                      <p className="payer-cost">
+                        <strong>What leaves ColdOutbox:</strong> {chosen.dataText}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          )}
+          <p className="faint">Every AI draft is a new version that needs approval. Nothing is sent.</p>
+        </div>
+      </ConfirmDialog>
+    </div>
+  );
 }

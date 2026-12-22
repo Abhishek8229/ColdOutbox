@@ -2433,7 +2433,7 @@ export const workspaceAiSettings = appSchema.table(
 
 export const AI_TASK_KIND_VALUES = ['draft', 'reply_label'] as const;
 export const AI_TASK_STATUS_VALUES = ['queued', 'running', 'submitted', 'succeeded', 'failed', 'unknown'] as const;
-export const AI_PAYER_VALUES = ['simulated', 'personal_key'] as const;
+export const AI_PAYER_VALUES = ['simulated', 'personal_key', 'hosted_trial', 'purchased'] as const;
 
 /**
  * One AI request (KEY): a draft for one person and step, or a label
@@ -2468,6 +2468,10 @@ export const aiTasks = appSchema.table(
     costUsd: text('cost_usd'),
     errorCode: text('error_code'),
     attempts: integer('attempts').notNull().default(0),
+    /** S08: drafting units this request reserved (1 for the hosted trial or purchased units, else 0). */
+    units: smallint('units').notNull().default(0),
+    /** S08: an explicit request to write a draft again, which uses another unit. */
+    regenerate: boolean('regenerate').notNull().default(false),
     requestedBy: uuid('requested_by').notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     startedAt: timestamp('started_at', { withTimezone: true }),
@@ -2488,6 +2492,10 @@ export const aiTasks = appSchema.table(
     check('ai_tasks_kind_check', inList('kind', AI_TASK_KIND_VALUES)),
     check('ai_tasks_status_check', inList('status', AI_TASK_STATUS_VALUES)),
     check('ai_tasks_payer_check', inList('payer', AI_PAYER_VALUES)),
+    check(
+      'ai_tasks_units_check',
+      sql`${table.units} = case when ${table.payer} in ('hosted_trial', 'purchased') then 1 else 0 end`,
+    ),
     check('ai_tasks_step_check', sql`${table.step} is null or ${inList('step', SEQUENCE_STEP_VALUES)}`),
     check(
       'ai_tasks_shape_check',
@@ -2665,6 +2673,383 @@ export const contactOutcomes = appSchema.table(
     check(
       'contact_outcomes_text_check',
       sql`coalesce(char_length(${table.note}), 0) <= 300 and (${table.withdrawnAt} is null) = (${table.withdrawnBy} is null)`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S08: hosted trial, drafting units, operator budget and one-time purchases
+// ---------------------------------------------------------------------------
+
+/**
+ * One free trial per stable Google identity and one per network (TRY). The
+ * identity key is the SHA-256 of the Google issuer and subject, kept for
+ * good; the network key is a keyed digest (HMAC-SHA-256 with
+ * TRIAL_NETWORK_KEY) of the normalized client address, erased after the
+ * retention period. Both are unique, so two simultaneous requests cannot
+ * create two grants. Row security shows a person only their own grant; the
+ * conflict check runs in an owner-owned function that reveals no other user.
+ */
+export const trialGrants = appSchema.table(
+  'trial_grants',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    identityKey: text('identity_key').notNull(),
+    networkKey: text('network_key'),
+    networkExpiresAt: timestamp('network_expires_at', { withTimezone: true }),
+    userId: uuid('user_id').notNull(),
+    workspaceId: uuid('workspace_id').notNull(),
+    units: smallint('units').notNull(),
+    committedMicros: bigint('committed_micros', { mode: 'number' }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({ name: 'trial_grants_user_fk', columns: [table.userId], foreignColumns: [users.id] }),
+    foreignKey({ name: 'trial_grants_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    uniqueIndex('trial_grants_identity_unique').on(table.identityKey),
+    uniqueIndex('trial_grants_user_unique').on(table.userId),
+    uniqueIndex('trial_grants_network_unique')
+      .on(table.networkKey)
+      .where(sql`network_key is not null`),
+    check(
+      'trial_grants_keys_check',
+      sql`${sha256Hex('identity_key')} and (${table.networkKey} is null or ${sha256Hex('network_key')})
+      and (${table.networkKey} is null) = (${table.networkExpiresAt} is null) and ${table.units} between 1 and 100
+      and ${table.committedMicros} >= 0`,
+    ),
+  ],
+);
+
+export const CREDIT_POOL_VALUES = ['trial', 'purchased'] as const;
+export const CREDIT_ENTRY_KIND_VALUES = [
+  'grant',
+  'purchase',
+  'reserve',
+  'release',
+  'consume',
+  'refund',
+  'freeze',
+  'unfreeze',
+  'dispute_loss',
+] as const;
+
+/**
+ * A workspace's drafting units per pool. Changed only together with one
+ * appended credit entry; the checks make a negative balance impossible and
+ * the row lock serializes concurrent spending.
+ */
+export const creditBalances = appSchema.table(
+  'credit_balances',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    pool: text('pool').$type<(typeof CREDIT_POOL_VALUES)[number]>().notNull(),
+    available: integer('available').notNull().default(0),
+    reserved: integer('reserved').notNull().default(0),
+    frozen: integer('frozen').notNull().default(0),
+    consumed: integer('consumed').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'credit_balances_pkey', columns: [table.workspaceId, table.pool] }),
+    foreignKey({ name: 'credit_balances_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check('credit_balances_pool_check', inList('pool', CREDIT_POOL_VALUES)),
+    check(
+      'credit_balances_non_negative_check',
+      sql`${table.available} >= 0 and ${table.reserved} >= 0 and ${table.frozen} >= 0 and ${table.consumed} >= 0`,
+    ),
+  ],
+);
+
+/**
+ * The append-only credit ledger. Every entry has a unique key per workspace
+ * (for example reserve:<task>, consume:<task>, purchase:<order>,
+ * refund:<provider refund>), so a repeated request, job or payment notice
+ * never applies twice. Reversals link the entry they reverse.
+ */
+export const creditEntries = appSchema.table(
+  'credit_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    pool: text('pool').$type<(typeof CREDIT_POOL_VALUES)[number]>().notNull(),
+    kind: text('kind').$type<(typeof CREDIT_ENTRY_KIND_VALUES)[number]>().notNull(),
+    units: integer('units').notNull(),
+    entryKey: text('entry_key').notNull(),
+    aiTaskId: uuid('ai_task_id'),
+    orderId: uuid('order_id'),
+    reversesEntryId: uuid('reverses_entry_id'),
+    availableAfter: integer('available_after').notNull(),
+    reservedAfter: integer('reserved_after').notNull(),
+    frozenAfter: integer('frozen_after').notNull(),
+    actorUserId: uuid('actor_user_id'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({ name: 'credit_entries_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    uniqueIndex('credit_entries_key_unique').on(table.workspaceId, table.entryKey),
+    index('credit_entries_recent_idx').on(table.workspaceId, table.createdAt.desc()),
+    index('credit_entries_task_idx').on(table.workspaceId, table.aiTaskId),
+    index('credit_entries_order_idx').on(table.workspaceId, table.orderId),
+    check('credit_entries_pool_check', inList('pool', CREDIT_POOL_VALUES)),
+    check('credit_entries_kind_check', inList('kind', CREDIT_ENTRY_KIND_VALUES)),
+    check(
+      'credit_entries_shape_check',
+      sql`${table.units} between 1 and 100000 and char_length(${table.entryKey}) between 3 and 160
+      and ${table.availableAfter} >= 0 and ${table.reservedAfter} >= 0 and ${table.frozenAfter} >= 0
+      and (${table.kind} not in ('reserve', 'release', 'consume') or ${table.aiTaskId} is not null)
+      and (${table.kind} not in ('purchase', 'refund', 'freeze', 'unfreeze', 'dispute_loss') or ${table.orderId} is not null)`,
+    ),
+  ],
+);
+
+export const PAYMENT_PROVIDER_VALUES = ['simulated', 'razorpay'] as const;
+export const ORDER_STATUS_VALUES = [
+  'creating',
+  'pending',
+  'paid',
+  'failed',
+  'cancelled',
+  'expired',
+  'refunded',
+  'review',
+] as const;
+export const DISPUTE_STATE_VALUES = ['none', 'open', 'won', 'lost'] as const;
+
+/**
+ * One checkout for one pack, with the pack, amount and currency fixed by the
+ * server when it was made. No card or bank details are ever stored. Units are
+ * added only after the provider confirms a captured payment of exactly this
+ * amount (never from a browser redirect).
+ */
+export const paymentOrders = appSchema.table(
+  'payment_orders',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    operationKey: text('operation_key').notNull(),
+    packId: text('pack_id').notNull(),
+    units: integer('units').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    currency: text('currency').notNull(),
+    provider: text('provider').$type<(typeof PAYMENT_PROVIDER_VALUES)[number]>().notNull(),
+    environment: text('environment').$type<'test' | 'live'>().notNull(),
+    merchantId: text('merchant_id'),
+    providerCheckoutId: text('provider_checkout_id'),
+    checkoutUrl: text('checkout_url'),
+    status: text('status').$type<(typeof ORDER_STATUS_VALUES)[number]>().notNull().default('creating'),
+    reviewReason: text('review_reason'),
+    providerPaymentId: text('provider_payment_id'),
+    receiptNumber: text('receipt_number'),
+    lastAttemptFailed: boolean('last_attempt_failed').notNull().default(false),
+    refundedMinor: bigint('refunded_minor', { mode: 'number' }).notNull().default(0),
+    refundedUnits: integer('refunded_units').notNull().default(0),
+    unrecoveredUnits: integer('unrecovered_units').notNull().default(0),
+    disputeState: text('dispute_state').$type<(typeof DISPUTE_STATE_VALUES)[number]>().notNull().default('none'),
+    createdBy: uuid('created_by').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    paidAt: timestamp('paid_at', { withTimezone: true }),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+  },
+  (table) => [
+    unique('payment_orders_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({ name: 'payment_orders_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    uniqueIndex('payment_orders_operation_unique').on(table.workspaceId, table.operationKey),
+    uniqueIndex('payment_orders_checkout_unique')
+      .on(table.provider, table.providerCheckoutId)
+      .where(sql`provider_checkout_id is not null`),
+    uniqueIndex('payment_orders_payment_unique')
+      .on(table.provider, table.providerPaymentId)
+      .where(sql`provider_payment_id is not null`),
+    uniqueIndex('payment_orders_receipt_unique')
+      .on(table.receiptNumber)
+      .where(sql`receipt_number is not null`),
+    index('payment_orders_recent_idx').on(table.workspaceId, table.createdAt.desc()),
+    check('payment_orders_provider_check', inList('provider', PAYMENT_PROVIDER_VALUES)),
+    check('payment_orders_status_check', inList('status', ORDER_STATUS_VALUES)),
+    check('payment_orders_dispute_check', inList('dispute_state', DISPUTE_STATE_VALUES)),
+    check(
+      'payment_orders_shape_check',
+      sql`${table.environment} in ('test', 'live') and ${table.units} between 1 and 10000
+      and ${table.amountMinor} between 1 and 100000000 and ${table.currency} ~ '^[A-Z]{3}$'
+      and char_length(${table.operationKey}) between 8 and 128 and char_length(${table.packId}) <= 40
+      and coalesce(char_length(${table.providerCheckoutId}), 0) <= 120 and coalesce(char_length(${table.providerPaymentId}), 0) <= 120
+      and coalesce(char_length(${table.checkoutUrl}), 0) <= 500 and coalesce(char_length(${table.merchantId}), 0) <= 60
+      and coalesce(char_length(${table.reviewReason}), 0) <= 40 and coalesce(char_length(${table.receiptNumber}), 0) <= 40
+      and ${table.refundedMinor} between 0 and ${table.amountMinor} and ${table.refundedUnits} >= 0 and ${table.unrecoveredUnits} >= 0
+      and (${table.status} <> 'paid' or ${table.receiptNumber} is not null)`,
+    ),
+  ],
+);
+
+/**
+ * Payment notices received, one row per provider event ID (unique across
+ * the installation), so a repeated notice is recognised and never applied
+ * twice. Only IDs and the outcome are kept, not the payload.
+ */
+export const paymentEvents = appSchema.table(
+  'payment_events',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    provider: text('provider').$type<(typeof PAYMENT_PROVIDER_VALUES)[number]>().notNull(),
+    eventId: text('event_id').notNull(),
+    eventType: text('event_type').notNull(),
+    outcome: text('outcome').notNull(),
+    receivedAt: timestamp('received_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'payment_events_order_fk',
+      columns: [table.workspaceId, table.orderId],
+      foreignColumns: [paymentOrders.workspaceId, paymentOrders.id],
+    }),
+    uniqueIndex('payment_events_event_unique').on(table.provider, table.eventId),
+    index('payment_events_order_idx').on(table.workspaceId, table.orderId, table.receivedAt),
+    check(
+      'payment_events_text_check',
+      sql`char_length(${table.eventId}) between 1 and 120 and char_length(${table.eventType}) <= 60 and char_length(${table.outcome}) <= 40`,
+    ),
+  ],
+);
+
+/** A refund the provider confirmed, applied once per provider refund ID. */
+export const paymentRefunds = appSchema.table(
+  'payment_refunds',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    provider: text('provider').$type<(typeof PAYMENT_PROVIDER_VALUES)[number]>().notNull(),
+    providerRefundId: text('provider_refund_id').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    unitsReversed: integer('units_reversed').notNull(),
+    unitsUnrecovered: integer('units_unrecovered').notNull(),
+    entryId: uuid('entry_id'),
+    processedAt: timestamp('processed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'payment_refunds_pkey', columns: [table.provider, table.providerRefundId] }),
+    foreignKey({
+      name: 'payment_refunds_order_fk',
+      columns: [table.workspaceId, table.orderId],
+      foreignColumns: [paymentOrders.workspaceId, paymentOrders.id],
+    }),
+    index('payment_refunds_order_idx').on(table.workspaceId, table.orderId),
+    check(
+      'payment_refunds_shape_check',
+      sql`${table.amountMinor} > 0 and ${table.unitsReversed} >= 0 and ${table.unitsUnrecovered} >= 0 and char_length(${table.providerRefundId}) <= 120`,
+    ),
+  ],
+);
+
+/** A dispute or chargeback on a purchase, with the units held while it is open. */
+export const paymentDisputes = appSchema.table(
+  'payment_disputes',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    orderId: uuid('order_id').notNull(),
+    provider: text('provider').$type<(typeof PAYMENT_PROVIDER_VALUES)[number]>().notNull(),
+    providerDisputeId: text('provider_dispute_id').notNull(),
+    amountMinor: bigint('amount_minor', { mode: 'number' }).notNull(),
+    status: text('status').$type<'reported' | 'open' | 'won' | 'lost' | 'closed'>().notNull(),
+    unitsFrozen: integer('units_frozen').notNull().default(0),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'payment_disputes_pkey', columns: [table.provider, table.providerDisputeId] }),
+    foreignKey({
+      name: 'payment_disputes_order_fk',
+      columns: [table.workspaceId, table.orderId],
+      foreignColumns: [paymentOrders.workspaceId, paymentOrders.id],
+    }),
+    index('payment_disputes_order_idx').on(table.workspaceId, table.orderId),
+    check(
+      'payment_disputes_shape_check',
+      sql`${table.status} in ('reported', 'open', 'won', 'lost', 'closed') and ${table.amountMinor} >= 0
+      and ${table.unitsFrozen} >= 0 and char_length(${table.providerDisputeId}) <= 120`,
+    ),
+  ],
+);
+
+export const BUDGET_POOL_VALUES = ['trial', 'purchased'] as const;
+export const BUDGET_RESERVATION_STATES = ['reserved', 'running', 'held', 'settled', 'released'] as const;
+
+/**
+ * The operator's hosted AI money (BUD), one row for the installation, in
+ * micro-dollars. Trial commitments are counted when a trial is granted, so
+ * the funds promised to existing trials are never spent on anything else.
+ * No customer data. Only owner-owned functions read or change it; the
+ * runtime role has no access (row security without a policy, privileges
+ * withdrawn).
+ */
+export const aiBudgetTotals = appSchema.table(
+  'ai_budget_totals',
+  {
+    id: smallint('id').primaryKey().default(1),
+    trialCommittedMicros: bigint('trial_committed_micros', { mode: 'number' }).notNull().default(0),
+    trialReservedMicros: bigint('trial_reserved_micros', { mode: 'number' }).notNull().default(0),
+    trialSpentMicros: bigint('trial_spent_micros', { mode: 'number' }).notNull().default(0),
+    paidReservedMicros: bigint('paid_reserved_micros', { mode: 'number' }).notNull().default(0),
+    paidSpentMicros: bigint('paid_spent_micros', { mode: 'number' }).notNull().default(0),
+    inFlight: integer('in_flight').notNull().default(0),
+    trialGrants: integer('trial_grants').notNull().default(0),
+    overMaxEvents: integer('over_max_events').notNull().default(0),
+    paused: boolean('paused').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check(
+      'ai_budget_totals_check',
+      sql`${table.id} = 1 and ${table.trialCommittedMicros} >= 0 and ${table.trialReservedMicros} >= 0
+      and ${table.trialSpentMicros} >= 0 and ${table.paidReservedMicros} >= 0 and ${table.paidSpentMicros} >= 0
+      and ${table.inFlight} >= 0 and ${table.trialGrants} >= 0 and ${table.overMaxEvents} >= 0`,
+    ),
+  ],
+);
+
+/** Hosted AI money per UTC day, for the daily limit. No customer data. Owner-owned functions only. */
+export const aiBudgetDays = appSchema.table(
+  'ai_budget_days',
+  {
+    day: date('day', { mode: 'string' }).primaryKey(),
+    reservedMicros: bigint('reserved_micros', { mode: 'number' }).notNull().default(0),
+    spentMicros: bigint('spent_micros', { mode: 'number' }).notNull().default(0),
+  },
+  (table) => [check('ai_budget_days_check', sql`${table.reservedMicros} >= 0 and ${table.spentMicros} >= 0`)],
+);
+
+/**
+ * The budget set aside for one hosted AI request, by task ID, so a restart
+ * or a repeated job never reserves or settles twice. Actual provider cost is
+ * recorded here, apart from the user's drafting units. Owner-owned functions
+ * only.
+ */
+export const aiBudgetReservations = appSchema.table(
+  'ai_budget_reservations',
+  {
+    taskId: uuid('task_id').primaryKey(),
+    workspaceId: uuid('workspace_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    pool: text('pool').$type<(typeof BUDGET_POOL_VALUES)[number]>().notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    reservedMicros: bigint('reserved_micros', { mode: 'number' }).notNull(),
+    actualMicros: bigint('actual_micros', { mode: 'number' }),
+    state: text('state').$type<(typeof BUDGET_RESERVATION_STATES)[number]>().notNull().default('reserved'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    settledAt: timestamp('settled_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('ai_budget_reservations_user_day_idx').on(table.userId, table.day),
+    index('ai_budget_reservations_open_idx')
+      .on(table.state)
+      .where(sql`state in ('reserved', 'running', 'held')`),
+    check('ai_budget_reservations_pool_check', inList('pool', BUDGET_POOL_VALUES)),
+    check('ai_budget_reservations_state_check', inList('state', BUDGET_RESERVATION_STATES)),
+    check(
+      'ai_budget_reservations_amount_check',
+      sql`${table.reservedMicros} > 0 and (${table.actualMicros} is null or ${table.actualMicros} >= 0)`,
     ),
   ],
 );

@@ -197,6 +197,20 @@
       "when": 1797885098608,
       "tag": "0027_s07_ai_results_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797926501542,
+      "tag": "0028_s08_trial_credits_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797926521455,
+      "tag": "0029_s08_trial_credits_payments_row_security",
+      "breakpoints": true
     }
   ]
 }

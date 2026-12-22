@@ -14,7 +14,9 @@ import {
   getMigrationStatus,
   markStopped,
   pruneHeartbeats,
+  pruneTrialNetworks,
   recordHeartbeat,
+  withDbContext,
   type PgBoss,
 } from '@coldoutbox/db';
 import { aiSettings, blocklistSettings, mailboxSettings, type Logger } from '@coldoutbox/runtime';
@@ -81,6 +83,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
   let boss: PgBoss | null = null;
   let timer: NodeJS.Timeout | undefined;
   let scheduler: { stop(): Promise<void> } | null = null;
+  let pruneTimer: ReturnType<typeof setInterval> | undefined;
   let dispatcher: { stop(): Promise<void> } | null = null;
 
   try {
@@ -172,9 +175,13 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     const providers = createMailProviders(settings);
     // S07: optional AI and company research, each off unless the operator turned it on.
     const ai = aiSettings(config);
-    if (config.APP_ENV === 'production' && (ai.mode === 'simulated' || ai.research === 'simulated'))
+    if (
+      config.APP_ENV === 'production' &&
+      (ai.mode === 'simulated' || ai.research === 'simulated' || ai.hosted.mode === 'simulated')
+    )
       throw new Error('Simulated AI and research cannot be used in production.');
-    if (ai.mode !== 'off') {
+    // S08: hosted drafts (free trial and purchased units) use the same queue and handler.
+    if (ai.mode !== 'off' || ai.hosted.mode !== 'off') {
       await boss.work(
         AI_TASK_QUEUE,
         { localConcurrency: 2, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
@@ -235,6 +242,18 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         );
       }
     }
+    // S08: erase trial network digests whose retention ended, hourly. The grants themselves stay.
+    const prune = () =>
+      void withDbContext(db, {}, (tx) => pruneTrialNetworks(tx))
+        .then((n) => {
+          if (n > 0) log.info({ erased: n }, 'trial network digests past retention erased');
+        })
+        .catch((err: unknown) => {
+          log.warn({ err }, 'could not erase expired trial network digests');
+        });
+    prune();
+    pruneTimer = setInterval(prune, 60 * 60_000);
+    pruneTimer.unref();
     log.info(
       {
         queues: [DIAGNOSTIC_QUEUE, LEAD_IMPORT_QUEUE, ...(providers ? [MAILBOX_SYNC_QUEUE] : [])],
@@ -242,6 +261,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         mailboxes: settings.mode,
         outbound: settings.outbound,
         ai: ai.mode,
+        hostedAi: ai.hosted.mode,
         research: ai.research,
       },
       'worker started',
@@ -261,6 +281,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
           } finally {
             beating = false;
             clearInterval(timer);
+            clearInterval(pruneTimer);
             await inFlight;
             await markStopped(db, instanceId).catch((err: unknown) => {
               log.error({ err }, 'could not record clean stop');
@@ -274,6 +295,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     };
   } catch (err) {
     clearInterval(timer);
+    clearInterval(pruneTimer);
     await dispatcher?.stop();
     await scheduler?.stop();
     await release(log, pool, boss);

@@ -95,6 +95,12 @@ import {
   resultContactsPage,
   resultsView,
   sampleList,
+  batchPreview,
+  batchResult,
+  creditHistory,
+  creditsOverview,
+  orderList,
+  orderView,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -839,7 +845,7 @@ export const generateDraft = (
   campaignId: string,
   leadId: string,
   step: string,
-  input: { payer: string; fingerprint: string; operationKey: string },
+  input: { payer: string; fingerprint: string; operationKey: string; regenerate?: boolean },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/generate`, aiTaskView, {
     method: 'POST',
@@ -849,6 +855,42 @@ export const getAiTask = (workspaceId: string, taskId: string) =>
   request(`/workspaces/${workspaceId}/ai/tasks/${taskId}`, aiTaskView);
 export const checkAiTask = (workspaceId: string, taskId: string) =>
   request(`/workspaces/${workspaceId}/ai/tasks/${taskId}/check`, aiTaskView, { method: 'POST' });
+
+// Free trial, drafting units, purchases and batch AI drafts (S08). Units are added only after the
+// payment provider confirms a payment to the server; nothing here grants units by itself.
+export const getCredits = (workspaceId: string) => request(`/workspaces/${workspaceId}/credits`, creditsOverview);
+export const getCreditHistory = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/credits/history`, creditHistory);
+export const claimTrial = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/credits/trial`, creditsOverview, {
+    method: 'POST',
+    body: json({ confirm: true }),
+  });
+export const resolveAiTask = (workspaceId: string, taskId: string) =>
+  request(`/workspaces/${workspaceId}/ai/tasks/${taskId}/resolve`, aiTaskView, { method: 'POST' });
+export const getOrders = (workspaceId: string) => request(`/workspaces/${workspaceId}/billing/orders`, orderList);
+export const getOrder = (workspaceId: string, orderId: string) =>
+  request(`/workspaces/${workspaceId}/billing/orders/${orderId}`, orderView);
+export const startCheckout = (workspaceId: string, packId: string, operationKey: string) =>
+  request(`/workspaces/${workspaceId}/billing/checkout`, orderView, {
+    method: 'POST',
+    body: json({ packId, operationKey, confirm: true }),
+  });
+export const checkOrder = (workspaceId: string, orderId: string) =>
+  request(`/workspaces/${workspaceId}/billing/orders/${orderId}/check`, orderView, { method: 'POST' });
+export const cancelOrder = (workspaceId: string, orderId: string) =>
+  request(`/workspaces/${workspaceId}/billing/orders/${orderId}/cancel`, orderView, { method: 'POST' });
+export const getAiBatch = (workspaceId: string, campaignId: string, step: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/ai-batch?step=${encodeURIComponent(step)}`, batchPreview);
+export const startAiBatch = (
+  workspaceId: string,
+  campaignId: string,
+  input: { step: string; payer: string; expectedCount: number; operationKey: string },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/ai-batch`, batchResult, {
+    method: 'POST',
+    body: json({ ...input, confirm: true }),
+  });
 export const getResearch = (workspaceId: string, campaignId: string) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/research`, researchOverview);
 export const requestResearch = (workspaceId: string, campaignId: string, companyKey: string, url: string) =>

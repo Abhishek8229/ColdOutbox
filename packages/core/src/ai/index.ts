@@ -4,13 +4,19 @@ export * from './research.ts';
 
 /**
  * Who pays for an AI request (ARCHITECTURE.md, "Wiro and the hosted trial",
- * step 1). S07 offers the local simulation and the workspace's own provider
- * key. The hosted trial and purchased draft units arrive in S08. A request
- * names its payer; ColdOutbox never falls back to another payer, provider or
- * key, and manual writing never needs any of them.
+ * step 1). S07 added the local simulation and the workspace's own provider
+ * key; S08 adds the hosted trial and purchased ColdOutbox drafting units,
+ * both paid from the operator's separately capped hosted allowance. A
+ * request names its payer; ColdOutbox never falls back to another payer,
+ * provider or key, and manual writing never needs any of them.
  */
-export const AI_PAYERS = ['simulated', 'personal_key'] as const;
+export const AI_PAYERS = ['simulated', 'personal_key', 'hosted_trial', 'purchased'] as const;
 export type AiPayer = (typeof AI_PAYERS)[number];
+
+/** Payers that spend ColdOutbox drafting units and the operator's hosted budget. */
+export const HOSTED_PAYERS = ['hosted_trial', 'purchased'] as const satisfies readonly AiPayer[];
+export type HostedPayer = (typeof HOSTED_PAYERS)[number];
+export const isHostedPayer = (p: AiPayer): p is HostedPayer => p === 'hosted_trial' || p === 'purchased';
 
 export const AI_PAYER_TEXT: Record<AiPayer, { label: string; explanation: string }> = {
   simulated: {
@@ -22,6 +28,16 @@ export const AI_PAYER_TEXT: Record<AiPayer, { label: string; explanation: string
     label: 'Your own Wiro key',
     explanation:
       'The request goes to Wiro with the API key your workspace owner saved. Wiro charges that account. ColdOutbox never uses another key or account if it fails.',
+  },
+  hosted_trial: {
+    label: 'Free trial drafts',
+    explanation:
+      'One of the free trial drafts this workspace received. ColdOutbox pays the provider from a separate, capped trial allowance. A failed or empty result costs you nothing.',
+  },
+  purchased: {
+    label: 'Purchased drafting units',
+    explanation:
+      'One of the drafting units this workspace bought. ColdOutbox pays the provider. A failed or empty result costs you nothing.',
   },
 };
 
@@ -55,6 +71,10 @@ export const AI_FAILURES = [
   'interrupted',
   'timeout',
   'content_not_cleared',
+  'ai_stopped',
+  'credential_revoked',
+  'budget_unavailable',
+  'resolved_by_owner',
 ] as const;
 export type AiFailure = (typeof AI_FAILURES)[number];
 
@@ -74,6 +94,13 @@ export const AI_FAILURE_TEXT: Record<AiFailure, string> = {
     'The request was interrupted after it may have reached the provider. It is never sent again automatically; check the provider account and write the draft by hand or start a new request.',
   timeout: 'The provider did not finish in time. The result is checked again later; it is never requested twice.',
   content_not_cleared: 'Mailbox content may not be sent to an external model on this server. Label the reply by hand.',
+  ai_stopped: 'AI requests are stopped on this server (emergency switch). Nothing was sent and no unit was used.',
+  credential_revoked:
+    'The workspace’s key was removed while the provider was still writing, so the result cannot be read. No other key was tried.',
+  budget_unavailable:
+    'Hosted AI funding was not available when the request started. Nothing was sent and no unit was used.',
+  resolved_by_owner:
+    'An owner closed this uncertain request. Its unit was returned; it was never sent again. Check the provider account if needed.',
 };
 
 /** A user-supplied writing sample's limits. Samples are added by a person; nothing is learned from the inbox. */

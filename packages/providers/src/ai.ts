@@ -106,14 +106,15 @@ export function simulatedDraft(r: DraftRequest): { subject: string; body: string
   return { subject, body: lines.join('\n').trim() };
 }
 
-export function simulatedAi(): AiTextProvider {
+export function simulatedAi(options: { costUsd?: string } = {}): AiTextProvider {
+  const cost = options.costUsd ?? '0';
   return {
     name: 'simulated',
     external: false,
     submit(request) {
       if (request.draft) {
         const d = simulatedDraft(request.draft);
-        return Promise.resolve({ kind: 'completed', text: JSON.stringify(d), providerTaskId: null, costUsd: '0' });
+        return Promise.resolve({ kind: 'completed', text: JSON.stringify(d), providerTaskId: null, costUsd: cost });
       }
       if (request.label) {
         const label = suggestLabelLocally(request.label);

@@ -80,9 +80,12 @@ export class TestBrowser {
   readonly app: ApiApp;
   readonly origin: string;
   readonly host: string;
+  /** The client address the API sees (S08 trial network checks). Defaults to the injector's 127.0.0.1. */
+  remoteAddress: string | undefined;
 
-  constructor(app: ApiApp, options: { origin?: string; host?: string } = {}) {
+  constructor(app: ApiApp, options: { origin?: string; host?: string; remoteAddress?: string } = {}) {
     this.app = app;
+    this.remoteAddress = options.remoteAddress;
     this.origin = options.origin ?? TEST_ORIGIN;
     this.host = options.host ?? TEST_HOST;
   }
@@ -110,6 +113,7 @@ export class TestBrowser {
       method,
       url,
       headers: { ...headers, ...options.headers },
+      ...(this.remoteAddress ? { remoteAddress: this.remoteAddress } : {}),
       ...(options.payload === undefined ? {} : { payload: options.payload as InjectOptions['payload'] }),
     });
     for (const cookie of res.cookies as { name: string; value: string; maxAge?: number; expires?: Date }[]) {
