@@ -31,16 +31,30 @@ const VIEWS: { id: View; label: string }[] = [
   { id: 'leads', label: 'Leads' },
 ];
 
-const NAV: { icon: typeof HomeIcon; label: string; view?: View }[] = [
-  { icon: HomeIcon, label: 'Home' },
-  { icon: CampaignIcon, label: 'Campaigns', view: 'campaigns' },
-  { icon: ApprovalsIcon, label: 'Approvals', view: 'approvals' },
-  { icon: InboxIcon, label: 'Inbox', view: 'inbox' },
-  { icon: LeadsIcon, label: 'Leads', view: 'leads' },
-  { icon: CompanyIcon, label: 'Companies' },
-  { icon: ListIcon, label: 'Lists' },
-  { icon: MailboxIcon, label: 'Mailboxes' },
-  { icon: ResultsIcon, label: 'Results' },
+/** The same groups as the app's sidebar, shortened to what fits the window. */
+const NAV: {
+  heading: string | null;
+  items: { icon: typeof HomeIcon; label: string; view?: View; count?: number }[];
+}[] = [
+  { heading: null, items: [{ icon: HomeIcon, label: 'Home' }] },
+  {
+    heading: 'Engage',
+    items: [
+      { icon: CampaignIcon, label: 'Campaigns', view: 'campaigns' },
+      { icon: ApprovalsIcon, label: 'Approvals', view: 'approvals', count: 4 },
+      { icon: InboxIcon, label: 'Inbox', view: 'inbox' },
+    ],
+  },
+  {
+    heading: 'Manage leads',
+    items: [
+      { icon: LeadsIcon, label: 'Leads', view: 'leads' },
+      { icon: CompanyIcon, label: 'Companies' },
+      { icon: ListIcon, label: 'Lists' },
+    ],
+  },
+  { heading: 'Inbox health', items: [{ icon: MailboxIcon, label: 'Mailboxes' }] },
+  { heading: 'Performance', items: [{ icon: ResultsIcon, label: 'Results' }] },
 ];
 
 function Row({ children, i }: { children: ReactNode; i: number }) {
@@ -268,15 +282,25 @@ export function ProductPreview() {
             <span className="pv-ws__badge">S</span>
             <span>Sample workspace</span>
           </div>
-          {NAV.map(({ icon: Icon, label, view: target }) => (
-            <span key={label} className="pv-nav" data-on={target === view || undefined}>
-              <Icon aria-hidden />
-              {label}
-            </span>
+          {NAV.map((group) => (
+            <div key={group.heading ?? 'top'} className="pv-group">
+              {group.heading ? <span className="pv-group__heading">{group.heading}</span> : null}
+              {group.items.map(({ icon: Icon, label, view: target, count }) => (
+                <span key={label} className="pv-nav" data-on={target === view || undefined}>
+                  <Icon aria-hidden />
+                  {label}
+                  {count ? <span className="pv-nav__count">{count}</span> : null}
+                </span>
+              ))}
+            </div>
           ))}
         </div>
         <div className="pv-main">
           <div className="pv-top" aria-hidden="true">
+            <span className="pv-crumb">
+              Sample workspace <span className="pv-crumb__sep">/</span>{' '}
+              <span className="pv-crumb__here">{VIEWS.find((v) => v.id === view)?.label}</span>
+            </span>
             <span className="pv-stop">
               <StopIcon aria-hidden /> Emergency stop
             </span>

@@ -9,6 +9,7 @@ import {
   expect,
   openProfile,
   openSection,
+  settle,
   signInAs,
   switchWorkspace,
   test,
@@ -23,12 +24,19 @@ const NO_ACCESS = [/\/api\/v1\/workspaces\/[0-9a-f-]{36}(\/[a-z-]+)?$/, /\/api\/
 async function createInvitation(page: Page, email: string, role: 'Operator' | 'Reviewer' | 'Viewer') {
   await openSection(page, 'Team');
   await expect(page.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
-  await page.getByLabel('Google account email').fill(email);
-  await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
-  await page.getByRole('button', { name: 'Create invitation link' }).click();
-  const link = page.getByLabel('Invitation link');
+  await page.getByRole('button', { name: 'Invite member' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Invite member' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('Google account email').fill(email);
+  await dialog.getByLabel('Role', { exact: true }).selectOption({ label: role });
+  await dialog.getByRole('button', { name: 'Create invitation link' }).click();
+  const link = dialog.getByLabel('Invitation link');
   await expect(link).toHaveValue(/\/invite#[A-Za-z0-9_-]{43}$/);
-  return link.inputValue();
+  const value = await link.inputValue();
+  // The link is shown once; closing the dialog returns to the team lists.
+  await dialog.getByRole('button', { name: 'Done' }).click();
+  await expect(dialog).toBeHidden();
+  return value;
 }
 
 async function signInFromInvitation(page: Page, google: FakeGoogle, who: SyntheticIdentity, link: string) {
@@ -74,6 +82,7 @@ test.describe('teams across two browser profiles', () => {
       await expect(g.getByRole('heading', { level: 1, name: 'This invitation has already been used.' })).toBeVisible();
 
       // The owner sees the new member and makes them a Viewer.
+      await settle(page);
       await page.reload();
       const members = page.getByRole('list', { name: 'Members' });
       await expect(members.getByRole('listitem')).toHaveCount(2);
@@ -86,6 +95,7 @@ test.describe('teams across two browser profiles', () => {
       await expect(g.getByText('You are a Viewer here.')).toBeVisible();
       await openSection(g, 'Team');
       await expect(g.getByRole('heading', { level: 1, name: 'Team' })).toBeVisible();
+      await expect(g.getByRole('button', { name: 'Invite member' })).toHaveCount(0);
       await expect(g.getByRole('button', { name: 'Create invitation link' })).toHaveCount(0);
       await expect(g.getByLabel(/Role for/)).toHaveCount(0);
       await expectAccessible(g);
@@ -99,6 +109,7 @@ test.describe('teams across two browser profiles', () => {
       await expect(dialog).toBeHidden();
       await expect(members.getByRole('listitem')).toHaveCount(1);
 
+      await settle(g);
       await g.reload();
       await expect(
         g.getByRole('heading', { level: 1, name: 'You no longer have access to this workspace.' }),

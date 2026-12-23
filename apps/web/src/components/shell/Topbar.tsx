@@ -21,10 +21,10 @@ import {
   UserIcon,
 } from '../icons.ts';
 import { n, plural } from '../leads.tsx';
-import { EmergencyStop, notificationsKey, useCanStop } from '../sending.tsx';
+import { EmergencyStop, notificationsKey, useStopState } from '../sending.tsx';
 import { PopoverPanel, useIds, usePopover } from '../ui/Popover.tsx';
 import { Wordmark } from './Brand.tsx';
-import { ThemeSwitch } from './ThemeSwitchField.tsx';
+import { ThemeMenu } from './ThemeMenu.tsx';
 
 const creditsKey = (workspaceId: string) => ['workspace', workspaceId, 'credits'] as const;
 
@@ -179,7 +179,9 @@ function ProfileMenu({
   const navigate = useNavigate();
   const [failed, setFailed] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
-  const canStop = useCanStop(workspace);
+  // The menu offers the stop only while nothing is being sent; during sending the top-bar key is the one place.
+  const stopState = useStopState(workspace);
+  const canStop = stopState.canStop && !stopState.active;
   const base = workspace ? `/w/${workspace.id}` : null;
   const role = session.workspaces.find((w) => w.id === workspace?.id)?.role;
   return (
@@ -250,11 +252,7 @@ function ProfileMenu({
                 <span className="popover__item-title">Credits and purchases</span>
               </NavLink>
             ) : null}
-            <p className="popover__label">Preferences</p>
-            <div className="popover__row">
-              <span className="popover__row-label">Appearance</span>
-              <ThemeSwitch />
-            </div>
+            <p className="popover__label">Support</p>
             <NavLink className="popover__item" to={`${base}/help`}>
               <HelpIcon aria-hidden />
               <span className="popover__item-title">Help and support</span>
@@ -347,6 +345,7 @@ export function Topbar({
         </div>
       ) : null}
       <div className="topbar__utilities">
+        <ThemeMenu />
         {workspace && can.has('leads.view') ? (
           <NavLink
             to={`${base}/recycle-bin`}

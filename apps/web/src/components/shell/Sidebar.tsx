@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { ComponentType, CSSProperties } from 'react';
+import { useLayoutEffect, useRef, useState, type ComponentType, type CSSProperties } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router';
 import type { Session, WorkspaceDetail } from '@coldoutbox/contracts';
 import { ROLE_LABELS } from '@coldoutbox/core';
@@ -11,10 +11,9 @@ import {
   BellIcon,
   CampaignIcon,
   CheckIcon,
-  CollapseIcon,
+  ChevronDownIcon,
   CompanyIcon,
   DeliverabilityIcon,
-  ExpandIcon,
   HomeIcon,
   ImportIcon,
   InboxIcon,
@@ -25,6 +24,7 @@ import {
   ProtectionIcon,
   ResultsIcon,
   SettingsIcon,
+  SidebarCloseIcon,
   SparklesIcon,
   SwitchIcon,
   TeamIcon,
@@ -267,12 +267,61 @@ export function WorkspaceSwitcher({
   );
 }
 
+const GROUP_STORE = 'coldoutbox:nav-groups';
+
+function readClosedGroups(): string[] {
+  try {
+    const raw = localStorage.getItem(GROUP_STORE);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One cobalt bar that glides to the current page. It follows the active link's measured position, so it
+ * keeps up with groups opening and closing and with the rail; the first placement does not animate.
+ */
+function useActiveIndicator(nav: React.RefObject<HTMLElement | null>, key: string) {
+  const bar = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const root = nav.current;
+    const el = bar.current;
+    if (!root || !el) return;
+    const place = () => {
+      const active = root.querySelector<HTMLElement>('.nav__link[aria-current="page"]');
+      if (!active || active.offsetParent === null || active.closest('[inert]')) {
+        el.dataset.hidden = '';
+        return;
+      }
+      delete el.dataset.hidden;
+      const top = active.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop;
+      el.style.transform = `translateY(${String(Math.round(top))}px)`;
+      el.style.height = `${String(active.offsetHeight)}px`;
+      if (el.dataset.ready === undefined) {
+        // Place without motion first, then let later moves glide.
+        requestAnimationFrame(() => {
+          el.dataset.ready = '';
+        });
+      }
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    for (const list of root.querySelectorAll('.nav__items')) ro.observe(list);
+    root.addEventListener('transitionend', place);
+    return () => {
+      ro.disconnect();
+      root.removeEventListener('transitionend', place);
+    };
+  }, [nav, key]);
+  return bar;
+}
 export function Sidebar({
   session,
   workspace,
   workspaceId,
   collapsed,
-  expanding = false,
   onToggleCollapsed,
   mobileOpen,
   onNavigate,
@@ -281,117 +330,166 @@ export function Sidebar({
   workspace: WorkspaceDetail | undefined;
   workspaceId: string;
   collapsed: boolean;
-  expanding?: boolean;
   onToggleCollapsed: () => void;
   mobileOpen: boolean;
   onNavigate: () => void;
 }) {
   const permissions = new Set<string>(workspace?.permissions ?? []);
   const base = `/w/${workspaceId}`;
+  const location = useLocation();
+  const [closed, setClosed] = useState<string[]>(readClosedGroups);
+  // The rail always shows every icon; closed groups only apply to the full sidebar and the phone drawer.
+  const rail = collapsed && !mobileOpen;
+  const toggleGroup = (label: string) => {
+    setClosed((prev) => {
+      const next = prev.includes(label) ? prev.filter((x) => x !== label) : [...prev, label];
+      try {
+        localStorage.setItem(GROUP_STORE, JSON.stringify(next));
+      } catch {
+        // Not remembered; applies until reload.
+      }
+      return next;
+    });
+  };
+  const nav = useRef<HTMLElement>(null);
+  const indicator = useActiveIndicator(
+    nav,
+    [location.pathname, closed.join('|'), String(rail), workspace?.id ?? ''].join('#'),
+  );
   return (
     <aside
       id="app-sidebar"
       className="sidebar"
       data-collapsed={collapsed || undefined}
-      data-expanding={expanding || undefined}
       data-open={mobileOpen || undefined}
       aria-label="Workspace navigation"
     >
       <div className="sidebar__brand">
-        {/* The phone drawer always shows names, so the wordmark keeps its name there too. */}
-        <Wordmark to={base} compact={collapsed && !mobileOpen} />
+        <Wordmark to={base} />
       </div>
-      <WorkspaceSwitcher session={session} workspace={workspace} workspaceId={workspaceId} collapsed={collapsed} />
+      <WorkspaceSwitcher session={session} workspace={workspace} workspaceId={workspaceId} collapsed={rail} />
+      <div className="sidebar__tools">
+        <button
+          type="button"
+          className="sidebar__collapse"
+          aria-label={collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'}
+          aria-keyshortcuts="["
+          data-tip={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          data-tip-sub="Shortcut: ["
+          onClick={onToggleCollapsed}
+        >
+          <span className="sidebar__collapse-icon" aria-hidden="true">
+            <SidebarCloseIcon aria-hidden />
+          </span>
+          <span className="nav__label">Collapse</span>
+          <kbd className="sidebar__kbd" aria-hidden="true">
+            [
+          </kbd>
+        </button>
+      </div>
       {workspace ? (
-        <nav className="nav" aria-label="Workspace sections">
+        <nav className="nav" aria-label="Workspace sections" ref={nav}>
+          <span className="nav__indicator" ref={indicator} aria-hidden="true" data-hidden="" />
           {NAV.map((group, gi) => {
             const items = group.items.filter((i) => !i.permission || permissions.has(i.permission));
             if (items.length === 0) return null;
             const headingId = `nav-group-${String(gi)}`;
+            const listId = `nav-list-${String(gi)}`;
+            const isClosed = group.label !== null && closed.includes(group.label) && !rail;
+            const holdsActive = items.some((i) =>
+              i.end
+                ? location.pathname === base || location.pathname === `${base}/`
+                : location.pathname.startsWith(`${base}/${i.path}`),
+            );
             return (
               <div
                 className="nav__group"
                 key={group.label ?? 'main'}
                 role="group"
                 aria-labelledby={group.label ? headingId : undefined}
+                data-closed={isClosed || undefined}
               >
                 {group.label ? (
-                  <p className="nav__heading" id={headingId}>
-                    <span>{group.label}</span>
-                  </p>
+                  <button
+                    type="button"
+                    className="nav__heading"
+                    id={headingId}
+                    aria-expanded={!isClosed}
+                    aria-controls={listId}
+                    tabIndex={rail ? -1 : undefined}
+                    onClick={() => {
+                      if (group.label) toggleGroup(group.label);
+                    }}
+                  >
+                    <span className="nav__heading-text">{group.label}</span>
+                    {isClosed && holdsActive ? <span className="nav__heading-dot" aria-hidden="true" /> : null}
+                    <ChevronDownIcon aria-hidden className="nav__chevron" />
+                  </button>
                 ) : null}
-                <ul className="nav__list">
-                  {items.map((item, ii) => {
-                    const Icon = item.icon;
-                    return (
-                      <li key={item.path} style={{ '--i': ii } as CSSProperties}>
-                        <NavLink
-                          end={item.end}
-                          to={item.path ? `${base}/${item.path}` : base}
-                          className="nav__link"
-                          data-tip={collapsed ? item.label : undefined}
-                          data-tip-sub={collapsed ? item.tip : undefined}
-                          onClick={onNavigate}
-                        >
-                          <Icon aria-hidden className="nav__icon" />
-                          <span className="nav__label">{item.label}</span>
-                          {item.path === 'inbox' ? <InboxCount workspaceId={workspaceId} /> : null}
-                        </NavLink>
-                      </li>
-                    );
-                  })}
-                </ul>
+                <div className="nav__items" id={listId} inert={isClosed}>
+                  <ul className="nav__list">
+                    {items.map((item, ii) => {
+                      const Icon = item.icon;
+                      return (
+                        <li key={item.path} style={{ '--i': ii } as CSSProperties}>
+                          <NavLink
+                            end={item.end}
+                            to={item.path ? `${base}/${item.path}` : base}
+                            className="nav__link"
+                            data-tip={item.label}
+                            data-tip-sub={item.tip}
+                            onClick={onNavigate}
+                          >
+                            <Icon aria-hidden className="nav__icon" />
+                            <span className="nav__label">{item.label}</span>
+                            {item.path === 'inbox' ? <InboxCount workspaceId={workspaceId} /> : null}
+                          </NavLink>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
               </div>
             );
           })}
           <div className="nav__group nav__group--phone" role="group" aria-labelledby="nav-group-more">
-            <p className="nav__heading" id="nav-group-more">
-              <span>More</span>
+            <p className="nav__heading nav__heading--static" id="nav-group-more">
+              <span className="nav__heading-text">More</span>
             </p>
-            <ul className="nav__list">
-              {permissions.has('notifications.view') ? (
-                <li>
-                  <NavLink to={`${base}/notifications`} className="nav__link" onClick={onNavigate}>
-                    <BellIcon aria-hidden className="nav__icon" />
-                    <span className="nav__label">Notifications</span>
-                  </NavLink>
-                </li>
-              ) : null}
-              {permissions.has('activity.view') ? (
-                <li>
-                  <NavLink to={`${base}/activity`} className="nav__link" onClick={onNavigate}>
-                    <ActivityIcon aria-hidden className="nav__icon" />
-                    <span className="nav__label">Activity history</span>
-                  </NavLink>
-                </li>
-              ) : null}
-              {permissions.has('leads.view') ? (
-                <li>
-                  <NavLink to={`${base}/recycle-bin`} className="nav__link" onClick={onNavigate}>
-                    <TrashIcon aria-hidden className="nav__icon" />
-                    <span className="nav__label">Recycle bin</span>
-                  </NavLink>
-                </li>
-              ) : null}
-            </ul>
+            <div className="nav__items">
+              <ul className="nav__list">
+                {permissions.has('notifications.view') ? (
+                  <li>
+                    <NavLink to={`${base}/notifications`} className="nav__link" onClick={onNavigate}>
+                      <BellIcon aria-hidden className="nav__icon" />
+                      <span className="nav__label">Notifications</span>
+                    </NavLink>
+                  </li>
+                ) : null}
+                {permissions.has('activity.view') ? (
+                  <li>
+                    <NavLink to={`${base}/activity`} className="nav__link" onClick={onNavigate}>
+                      <ActivityIcon aria-hidden className="nav__icon" />
+                      <span className="nav__label">Activity history</span>
+                    </NavLink>
+                  </li>
+                ) : null}
+                {permissions.has('leads.view') ? (
+                  <li>
+                    <NavLink to={`${base}/recycle-bin`} className="nav__link" onClick={onNavigate}>
+                      <TrashIcon aria-hidden className="nav__icon" />
+                      <span className="nav__label">Recycle bin</span>
+                    </NavLink>
+                  </li>
+                ) : null}
+              </ul>
+            </div>
           </div>
         </nav>
       ) : (
-        // Holds the space while the workspace loads, so the footer does not jump.
+        // Holds the space while the workspace loads.
         <div className="nav" aria-hidden="true" />
       )}
-      <div className="sidebar__foot">
-        <button
-          type="button"
-          className="sidebar__collapse"
-          aria-label={collapsed ? 'Expand the sidebar' : 'Collapse the sidebar'}
-          data-tip={collapsed ? 'Expand' : undefined}
-          onClick={onToggleCollapsed}
-        >
-          {collapsed ? <ExpandIcon aria-hidden /> : <CollapseIcon aria-hidden />}
-          <span className="nav__label">Collapse</span>
-        </button>
-      </div>
     </aside>
   );
 }

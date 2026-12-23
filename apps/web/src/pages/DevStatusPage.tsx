@@ -23,7 +23,7 @@ export function DevStatusPage() {
     document.title = 'ColdOutbox · development preview';
   }, []);
   return (
-    <div className="shell">
+    <div className="shell dev-status">
       <header className="topbar">
         <div className="container topbar__inner">
           <p className="brand">

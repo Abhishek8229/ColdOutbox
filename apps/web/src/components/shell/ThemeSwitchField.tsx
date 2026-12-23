@@ -5,7 +5,7 @@ import { MoonIcon, SunIcon, SystemIcon } from '../icons.ts';
 const OPTIONS: [ThemePreference, string, typeof SunIcon][] = [
   ['light', 'Light', SunIcon],
   ['dark', 'Dark', MoonIcon],
-  ['system', 'Device', SystemIcon],
+  ['system', 'System', SystemIcon],
 ];
 
 /** Light, dark or the device's setting, as three keys on a tray. */

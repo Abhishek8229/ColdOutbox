@@ -38,7 +38,7 @@ The founder originally targeted the start of readiness checks around 28 December
 
 A **workspace** is a private area for one user or team. A **mailbox** is an email account they connect. A **campaign** is a group of messages with an audience, review method and schedule. A **bounce** is a delivery failure. A **hold** keeps a message from leaving until someone resolves the reason.
 
-The home screen offers three actions in order. Returning users see replies needing attention, paused work and the next scheduled messages first. Keep the emergency stop visible wherever sending is possible.
+The home screen offers three actions in order. Returning users see replies needing attention, paused work and the next scheduled messages first. Keep the emergency stop one action away wherever sending is possible: a red key in the top bar while messages are waiting, scheduled or being sent, and an entry in the profile menu otherwise (owner decision, frontend refinement after S08).
 
 1. **Connect inboxes.** Sign in with Google. Separately choose Google Workspace or Microsoft under Mailboxes. Explain what the user is allowing, which mailbox was selected and how to disconnect it. Show missing safety checks plainly.
 2. **Load leads.** Upload a spreadsheet, confirm columns, preview duplicates and exclusions, then save a list. No contacts are discovered for the user. No message is scheduled by importing a file.

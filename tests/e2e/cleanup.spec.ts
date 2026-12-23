@@ -3,7 +3,7 @@
  * briefly unreachable (for example a proxy's 502 while the server restarts).
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openAccountMenu, openProfile, openSection, signInAs, test } from './fixtures.ts';
+import { createInvitation, expect, openAccountMenu, openProfile, settle, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('renaming a workspace', () => {
@@ -40,6 +40,7 @@ test.describe('renaming a workspace', () => {
     await expect(page.locator('.switcher__name')).toHaveText('Ruby Job Search');
     await expect(page).toHaveTitle('Workspace settings · Ruby Job Search · ColdOutbox');
 
+    await settle(page);
     await page.goto(page.url().replace(/\/settings$/, ''));
     await expect(page.getByRole('heading', { level: 1, name: 'Ruby Job Search' })).toBeVisible();
     await page.getByRole('link', { name: 'Activity', exact: true }).click();
@@ -51,10 +52,7 @@ test.describe('renaming a workspace', () => {
   test('is not offered to a member who is not an owner', async ({ page, google, browser, baseURL, problems }) => {
     const member = syntheticIdentity('sven');
     await signInAs(page, google, syntheticIdentity('tina'));
-    await openSection(page, 'Team');
-    await page.getByLabel('Google account email').fill(member.email);
-    await page.getByRole('button', { name: 'Create invitation link' }).click();
-    const link = await page.getByLabel('Invitation link').inputValue();
+    const link = await createInvitation(page, member.email);
 
     const other = await openProfile(browser, baseURL ?? '', problems);
     try {
@@ -113,6 +111,7 @@ test.describe('when ColdOutbox is briefly unreachable', () => {
         ? route.fulfill({ status: 502, contentType: 'text/plain', body: '' })
         : route.fallback(),
     );
+    await settle(page);
     await page.reload();
     const alert = page.getByRole('alert');
     await expect(alert).toContainText('briefly unavailable');

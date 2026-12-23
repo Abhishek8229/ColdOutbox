@@ -7,6 +7,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import { ApiError } from './api.ts';
+import { TabIndicators } from './components/ui/TabIndicators.tsx';
 import { TooltipLayer } from './components/ui/TooltipLayer.tsx';
 import { router } from './router.tsx';
 import { SessionProvider } from './session.tsx';
@@ -32,6 +33,7 @@ createRoot(root).render(
       <SessionProvider>
         <RouterProvider router={router} />
         <TooltipLayer />
+        <TabIndicators />
       </SessionProvider>
     </QueryClientProvider>
   </StrictMode>,

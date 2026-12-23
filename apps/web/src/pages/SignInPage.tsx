@@ -6,7 +6,8 @@ import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { useSession, type SignedOutReason } from '../session.tsx';
 import { AsciiField, type Lane } from '../components/ascii/AsciiField.tsx';
 import { Wordmark } from '../components/shell/Brand.tsx';
-import { LockIcon, MailboxIcon, TeamIcon } from '../components/icons.ts';
+import { ThemeMenu } from '../components/shell/ThemeMenu.tsx';
+import { LockIcon, MailboxIcon, TeamIcon, UserPlusIcon } from '../components/icons.ts';
 
 const LANES: Lane[] = [
   { y: 0.22, token: 'name,email,company', speed: 0.9 },
@@ -51,6 +52,7 @@ export function SignInPage({ reason = 'none', invitation = false, onSignedIn }: 
         <div className="auth__panel">
           <header className="auth__brand">
             <Wordmark to="/" />
+            <ThemeMenu align="end" />
           </header>
           <section className="auth__intro" aria-labelledby={headingId}>
             <h1 id={headingId} tabIndex={-1}>
@@ -69,7 +71,18 @@ export function SignInPage({ reason = 'none', invitation = false, onSignedIn }: 
                 {REASON_TEXT[reason]}
               </p>
             ) : null}
-            <h2 className="auth__card-title">Sign in or create an account</h2>
+            <h2 className="auth__card-title">
+              {invitation ? 'Sign in with the invited account' : 'Sign in or create an account'}
+            </h2>
+            {invitation ? (
+              <p className="auth__invite">
+                <UserPlusIcon aria-hidden />
+                <span>
+                  <strong>You opened an invitation link.</strong> After you sign in you see who invited you and the role
+                  offered. Nothing is joined until you choose.
+                </span>
+              </p>
+            ) : null}
             {config.isPending ? (
               <div className="gsi" aria-busy="true">
                 <span className="skeleton skeleton--button" aria-hidden="true" />
@@ -122,10 +135,17 @@ export function SignInPage({ reason = 'none', invitation = false, onSignedIn }: 
             </li>
             <li>
               <TeamIcon aria-hidden />
-              <span>
-                <strong>Your first sign-in creates a private workspace.</strong> Only you see it until you invite
-                someone.
-              </span>
+              {invitation ? (
+                <span>
+                  <strong>Joining is your choice.</strong> If you do not join, you can still create a private workspace
+                  of your own.
+                </span>
+              ) : (
+                <span>
+                  <strong>Your first sign-in creates a private workspace.</strong> Only you see it until you invite
+                  someone.
+                </span>
+              )}
             </li>
           </ul>
           <footer className="auth__foot">

@@ -16,6 +16,16 @@ import { releaseHold } from '../api.ts';
 import { errorText, formatDate, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from './fields.tsx';
+import {
+  CreditsIcon,
+  GlobeIcon,
+  MailIcon,
+  PenIcon,
+  ProtectionIcon,
+  QuoteIcon,
+  ShieldBanIcon,
+  UserPlusIcon,
+} from './icons.ts';
 import { Badge, type Tone } from './leads.tsx';
 
 /** Shared pieces of the S04 screens: holds, recipient history and check results. Colour always comes with text. */
@@ -181,41 +191,48 @@ export function HoldItem({
   extra?: ReactNode;
 }) {
   const text = HOLD_TEXT[hold.reason];
+  const state = hold.releasedAt ? 'released' : hold.applies ? 'active' : 'ended';
   return (
-    <li className="hold" data-active={hold.applies}>
+    <li className="hold" data-active={hold.applies} data-state={state}>
       <div className="hold__main">
         <p className="hold__title">
-          <Badge tone={hold.releasedAt ? 'muted' : hold.applies ? 'warn' : 'muted'}>
-            {hold.releasedAt ? 'Released' : hold.applies ? 'On hold' : 'Ended'}
+          <Badge tone={state === 'active' ? 'warn' : 'muted'}>
+            {state === 'released' ? 'Released' : state === 'active' ? 'On hold' : 'Ended'}
           </Badge>{' '}
           <strong>{text.label}</strong>
           {showTarget ? (
-            <>
-              {' · '}
+            <span className="hold__target">
+              {' '}
               {HOLD_SCOPE_LABELS[hold.scope]}:{' '}
               {hold.lead ? (
                 <Link to={`/w/${workspaceId}/leads?lead=${hold.lead.id}`}>{hold.target}</Link>
               ) : (
                 <span className="cell-mono">{hold.target}</span>
               )}
-            </>
+            </span>
           ) : null}
         </p>
-        <p className="faint">
+        <p className="hold__text">
           {text.explanation}
           {hold.untilOn ? ` Back on ${date(hold.untilOn)} (as the reply stated).` : ''}
           {hold.reason === 'out_of_office' && !hold.untilOn ? ' The reply gave no clear return date.' : ''}
           {hold.detail ? ` Report code ${hold.detail}.` : ''}
         </p>
-        {hold.note ? <p className="faint">Note: “{hold.note}”</p> : null}
-        <p className="faint">
-          {hold.source === 'person' ? `Added by ${hold.createdBy ?? 'a former member'}` : 'Added automatically'} ·{' '}
-          {formatDateTime(hold.createdAt)}
-          {hold.releasedAt
-            ? ` · released ${formatDateTime(hold.releasedAt)}${hold.releasedBy ? ` by ${hold.releasedBy}` : ''}${hold.releaseNote ? `: “${hold.releaseNote}”` : ''}`
-            : ''}
-        </p>
+        {hold.note ? <p className="hold__text">Note: “{hold.note}”</p> : null}
         {!hold.releasedAt ? <p className="hold__action">Next step: {text.action}</p> : null}
+        <p className="meta-line">
+          <span>
+            {hold.source === 'person' ? `Added by ${hold.createdBy ?? 'a former member'}` : 'Added automatically'}
+          </span>
+          <time dateTime={hold.createdAt}>{formatDateTime(hold.createdAt)}</time>
+          {hold.releasedAt ? (
+            <span>
+              Released {formatDateTime(hold.releasedAt)}
+              {hold.releasedBy ? ` by ${hold.releasedBy}` : ''}
+              {hold.releaseNote ? `: “${hold.releaseNote}”` : ''}
+            </span>
+          ) : null}
+        </p>
       </div>
       <div className="hold__actions">
         {extra}
@@ -240,7 +257,7 @@ export function HoldList({
   showTarget?: boolean;
   label: string;
 }) {
-  if (holds.length === 0) return <p className="faint">{empty}</p>;
+  if (holds.length === 0) return empty ? <p className="quiet-empty">{empty}</p> : null;
   return (
     <ul className="hold-list" aria-label={label}>
       {holds.map((h) => (
@@ -305,39 +322,131 @@ export function EventList({
   showLead?: boolean;
   label: string;
 }) {
-  if (events.length === 0) return <p className="faint">{empty}</p>;
+  if (events.length === 0) return <p className="quiet-empty">{empty}</p>;
   return (
     <ul className="event-list" aria-label={label}>
       {events.map((e) => {
         const t = eventText(e);
         return (
-          <li key={e.id} className="event">
-            <p>
+          <li key={e.id} className="event" data-tone={t.tone}>
+            <p className="event__title">
               <Badge tone={t.tone}>{t.label}</Badge>
               {e.statusCode ? <span className="cell-mono"> {e.statusCode}</span> : null}
             </p>
-            <p className="faint">{t.explanation}</p>
-            {t.action ? <p className="faint">Next step: {t.action}</p> : null}
-            <p className="faint">
+            <p className="event__text">{t.explanation}</p>
+            {t.action ? <p className="event__text">Next step: {t.action}</p> : null}
+            <p className="meta-line">
               {showLead ? (
                 e.lead ? (
-                  <>
-                    <Link to={`/w/${workspaceId}/leads?lead=${e.lead.id}`}>{e.lead.name ?? e.lead.email}</Link> ·{' '}
-                  </>
+                  <Link to={`/w/${workspaceId}/leads?lead=${e.lead.id}`}>{e.lead.name ?? e.lead.email}</Link>
                 ) : (
-                  <>
+                  <span>
                     {e.recipientDomain
                       ? `A recipient at ${e.recipientDomain} who is not a lead`
-                      : 'Recipient not named in the report'}{' '}
-                    ·{' '}
-                  </>
+                      : 'Recipient not named in the report'}
+                  </span>
                 )
               ) : null}
-              In {e.mailboxEmail} · <time dateTime={e.occurredAt}>{formatDateTime(e.occurredAt)}</time>
+              <span>In {e.mailboxEmail}</span>
+              <time dateTime={e.occurredAt}>{formatDateTime(e.occurredAt)}</time>
             </p>
           </li>
         );
       })}
     </ul>
+  );
+}
+
+/* ---------------------------------------------------------------- Page furniture for the agent-4 screens */
+
+export type TileTone = 'accent' | 'ok' | 'warn' | 'down' | 'info' | 'violet' | 'muted';
+
+export interface StatTile {
+  key: string;
+  /** Read first by assistive technology, so "9 mailboxes" reads as a phrase; shown under the label. */
+  value: string;
+  label: string;
+  tone?: TileTone;
+  icon?: ReactNode;
+  note?: string;
+  /** Makes the tile a toggle (for example a list filter). */
+  onSelect?: () => void;
+  pressed?: boolean;
+}
+
+/** A row of tinted counts. Every number comes from the server's own data; nothing is estimated. */
+export function StatTiles({ label, tiles }: { label: string; tiles: StatTile[] }) {
+  return (
+    <ul className="stat-tiles" aria-label={label}>
+      {tiles.map((t) => {
+        const body = (
+          <>
+            <span className="stat-tile__line">
+              <strong className="stat-tile__value">{t.value}</strong>{' '}
+              <span className="stat-tile__label">{t.label}</span>
+            </span>
+            {t.icon ? (
+              <span className="stat-tile__icon" aria-hidden="true">
+                {t.icon}
+              </span>
+            ) : null}
+            {t.note ? <span className="stat-tile__note">{t.note}</span> : null}
+          </>
+        );
+        return (
+          <li key={t.key} className="stat-tile" data-tone={t.tone ?? 'muted'}>
+            {t.onSelect ? (
+              <button
+                type="button"
+                className="stat-tile__button"
+                aria-pressed={t.pressed ?? false}
+                onClick={t.onSelect}
+              >
+                {body}
+              </button>
+            ) : (
+              body
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const ART = {
+  mailbox: MailIcon,
+  domain: GlobeIcon,
+  shield: ProtectionIcon,
+  blocked: ShieldBanIcon,
+  team: UserPlusIcon,
+  writing: QuoteIcon,
+  pen: PenIcon,
+  credits: CreditsIcon,
+} as const;
+
+/**
+ * The picture above an empty state on these screens: a stacked plate with the
+ * page's own object on it, and for domains the three records that are checked.
+ * Decorative only; the heading under it says what is missing.
+ */
+export function EmptyArt({ kind, chips }: { kind: keyof typeof ART; chips?: string[] }) {
+  const Icon = ART[kind];
+  return (
+    <span className="empty-art" data-kind={kind} aria-hidden="true">
+      <span className="empty-art__plate empty-art__plate--back" />
+      <span className="empty-art__plate">
+        <Icon size={26} strokeWidth={1.6} />
+      </span>
+      {chips && chips.length > 0 ? (
+        <span className="empty-art__chips">
+          {chips.map((c) => (
+            <span key={c} className="empty-art__chip">
+              {c}
+            </span>
+          ))}
+        </span>
+      ) : null}
+    </span>
   );
 }

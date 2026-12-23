@@ -31,22 +31,22 @@ export function WorkspaceSettingsPage() {
     ['Protection', 'Do-not-contact list, holds and bounces.', `${base}/protection`, can.has('leads.view')],
   ];
   return (
-    <div className="stack narrow">
+    <div className="stack sec-narrow">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Workspace settings</h1>
           <p className="tool-head__lead">The name, your role and links to everything else you can configure.</p>
         </div>
       </header>
-      <div className="settings-rows">
+      <div className="settings-rows sec-rows">
         <section className="settings-row" aria-labelledby="ws-name">
           <div className="settings-row__label">
             <h2 id="ws-name">Name</h2>
             <p>Shown to everyone in the workspace.</p>
           </div>
           <div className="settings-row__value">
-            <div className="page-head__title">
-              <p className="settings-name">{workspace.name}</p>
+            <div className="sec-name">
+              <p className="sec-name__value">{workspace.name}</p>
               {can.has('workspace.rename') ? (
                 <RenameWorkspace workspaceId={workspace.id} name={workspace.name} />
               ) : null}
@@ -83,21 +83,26 @@ export function WorkspaceSettingsPage() {
           </div>
         </section>
       </div>
-      <ul className="settings-links" aria-label="More settings">
-        {links
-          .filter(([, , , show]) => show)
-          .map(([title, text, to]) => (
-            <li key={to}>
-              <Link to={to} className="settings-link">
-                <span>
-                  <span className="settings-link__title">{title}</span>
-                  <span className="settings-link__text">{text}</span>
-                </span>
-                <ArrowRightIcon aria-hidden />
-              </Link>
-            </li>
-          ))}
-      </ul>
+      <section className="sec-links" aria-labelledby="ws-more">
+        <h2 id="ws-more" className="sec-links__title">
+          More settings
+        </h2>
+        <ul className="sec-links__list">
+          {links
+            .filter(([, , , show]) => show)
+            .map(([title, text, to]) => (
+              <li key={to}>
+                <Link to={to} className="sec-link">
+                  <span className="sec-link__body">
+                    <span className="sec-link__title">{title}</span>
+                    <span className="sec-link__text">{text}</span>
+                  </span>
+                  <ArrowRightIcon aria-hidden />
+                </Link>
+              </li>
+            ))}
+        </ul>
+      </section>
     </div>
   );
 }

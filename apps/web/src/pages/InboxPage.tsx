@@ -19,7 +19,7 @@ import {
   formatDateTime,
   useDocumentTitle,
 } from '../components/common.tsx';
-import { BackIcon, InboxIcon, LinkIcon, MailCheckIcon } from '../components/icons.ts';
+import { BackIcon, InboxIcon, LinkIcon, MailCheckIcon, UnplugIcon } from '../components/icons.ts';
 import { AUTO_KIND_LABELS } from '@coldoutbox/core';
 import { Badge, n, plural } from '../components/leads.tsx';
 import { ConversationActions } from '../components/conversation-actions.tsx';
@@ -144,21 +144,61 @@ export function InboxPage() {
   };
 
   const readable = first?.readableMailboxes ?? [];
+  const listTitle = showReviews
+    ? 'Possible matches'
+    : filter.q
+      ? 'Search results'
+      : filter.mailbox
+        ? (readable.find((m) => m.id === filter.mailbox)?.email ?? 'Mailbox')
+        : filter.sender
+          ? filter.sender
+          : unreadOnly
+            ? 'Unread'
+            : 'All conversations';
   if (list.isPending) return <SkeletonRows rows={6} label="Loading conversations" />;
   if (list.isError) return <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />;
   if (first && first.readableMailboxes.length === 0) {
+    // Keep the inbox's shape so it is clear what appears here once a mailbox can be read.
     return (
-      <section className="empty-state" aria-labelledby="no-readable">
-        <h1 id="no-readable">No mailbox you can read yet</h1>
-        <p>
-          {first.hiddenMailboxes > 0
-            ? `This workspace has ${plural(first.hiddenMailboxes, 'mailbox', 'mailboxes')}, but nobody has given you access to read them. Ask the person who connected them.`
-            : 'Connect a work mailbox first. Only conversations with your leads appear here.'}
-        </p>
-        <Link className="btn btn--primary" to={`/w/${workspace.id}/mailboxes`}>
-          Go to Mailboxes
-        </Link>
-      </section>
+      <div className="mailroom mailroom--empty">
+        <h1 className="visually-hidden">Inbox</h1>
+        <nav className="mailroom__folders" aria-label="Inbox folders">
+          <p className="mailroom__heading">Inbox</p>
+          <ul className="folder-list">
+            <li>
+              <span className="folder" aria-disabled="true">
+                <InboxIcon aria-hidden />
+                <span className="folder__label">All conversations</span>
+              </span>
+            </li>
+          </ul>
+          <p className="mailroom__heading">Mailboxes</p>
+          <p className="mailroom__fine mailroom__fine--inline">None you can read</p>
+        </nav>
+        <section className="mailroom__list" aria-label="Conversations">
+          <div className="mailroom__empty">
+            <p>Conversations with your leads appear here.</p>
+          </div>
+        </section>
+        <section className="mailroom__read" aria-labelledby="no-readable">
+          <div className="mailroom__idle">
+            <span className="mailroom__idle-icon" aria-hidden="true">
+              <UnplugIcon />
+            </span>
+            <h2 id="no-readable" className="mailroom__idle-title">
+              No mailbox you can read yet
+            </h2>
+            <p className="faint">
+              {first.hiddenMailboxes > 0
+                ? `This workspace has ${plural(first.hiddenMailboxes, 'mailbox', 'mailboxes')}, but nobody has given you access to read them. Ask the person who connected them.`
+                : 'Connect a work mailbox first. Only conversations with your leads appear here.'}
+            </p>
+            <Link className="btn btn--primary" to={`/w/${workspace.id}/mailboxes`}>
+              Go to Mailboxes
+            </Link>
+          </div>
+        </section>
+      </div>
     );
   }
   if (!first) return null;
@@ -215,7 +255,9 @@ export function InboxPage() {
                 type="button"
                 className="folder"
                 aria-pressed={filter.mailbox === m.id}
-                title={m.email}
+                data-tip={m.email}
+                data-tip-sub={STATUS_LABEL[m.status]}
+                data-tip-side="right"
                 onClick={() => {
                   setParam('mailbox', filter.mailbox === m.id ? null : m.id);
                 }}
@@ -284,6 +326,13 @@ export function InboxPage() {
           </button>
         </form>
         <div className="mailroom__filters">
+          <p className="mailroom__listtitle">
+            {listTitle}
+            <span className="mailroom__listcount">
+              {n(conversations.length)}
+              {list.hasNextPage ? '+' : ''}
+            </span>
+          </p>
           <label className="check" htmlFor={unreadId}>
             <input
               id={unreadId}
@@ -361,7 +410,11 @@ export function InboxPage() {
                         </time>
                       </span>
                       <span className="conversation__subject">
-                        {c.unreadCount > 0 ? <Badge tone="info">{n(c.unreadCount)} unread</Badge> : null}{' '}
+                        {c.unreadCount > 0 ? (
+                          <span className="conversation__unread">
+                            <span className="visually-hidden">{n(c.unreadCount)} unread: </span>
+                          </span>
+                        ) : null}
                         {c.subject || '(no subject)'}
                       </span>
                       {c.preview ? <span className="conversation__preview">{c.preview}</span> : null}
@@ -403,7 +456,7 @@ export function InboxPage() {
             <pre className="mailroom__art" aria-hidden="true">
               {IDLE_ART}
             </pre>
-            <p className="mailroom__idle-title">Select a conversation to read it</p>
+            <p className="mailroom__idle-title">Select a conversation</p>
             <p className="faint">
               Replies cancel the follow-ups still waiting for that person. You write and send every answer yourself.
             </p>
@@ -453,7 +506,7 @@ function Thread({
             </h2>
             <p className="faint">
               In mailbox <span className="cell-mono">{detail.data.conversation.mailbox.email}</span> (
-              {providerLabel(detail.data.conversation.mailbox.provider)}) ·{' '}
+              {providerLabel(detail.data.conversation.mailbox.provider)}),{' '}
               {plural(detail.data.conversation.messageCount, 'message')}
             </p>
             {detail.data.conversation.leads.length > 0 ? (
@@ -500,6 +553,7 @@ function MessageItem({ message: m, children }: { message: ConversationMessage; c
   return (
     <li className="message" data-direction={m.direction}>
       <div className="message__head">
+        <LeadAvatar name={m.from?.name ?? m.from?.address ?? '?'} size="sm" />
         <p className="message__from">
           {m.from ? (
             <>
@@ -517,7 +571,7 @@ function MessageItem({ message: m, children }: { message: ConversationMessage; c
       </div>
       <p className="faint message__to">
         To {m.to.join(', ') || 'nobody listed'}
-        {m.cc.length > 0 ? ` · Cc ${m.cc.join(', ')}` : ''}
+        {m.cc.length > 0 ? `, Cc ${m.cc.join(', ')}` : ''}
       </p>
       <p className="badges">
         {m.direction === 'outbound' ? <Badge tone="info">Sent</Badge> : null}

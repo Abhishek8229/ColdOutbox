@@ -63,6 +63,7 @@ import {
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ExperimentEditor, WritingSection } from '../components/campaign-writing.tsx';
+import { CheckIcon } from '../components/icons.ts';
 import { Badge, formatDay, n, plural } from '../components/leads.tsx';
 import { campaignsKey } from './CampaignsPage.tsx';
 
@@ -143,6 +144,15 @@ export function CampaignBuilderPage() {
   const index = BUILDER_SECTIONS.indexOf(section);
   const problemsBy = (s: BuilderSection) => d.problems.filter((p) => p.section === s);
   const editable = ['details', 'senders', 'messages', 'writing', 'schedule'].includes(section);
+  // A step counts as complete only when the server reports nothing left to finish in it.
+  // Writing help is optional and the final review is a check, so neither is ever marked complete.
+  const required = BUILDER_SECTIONS.filter((s) => s !== 'writing' && s !== 'review');
+  const stepState = (s: BuilderSection): 'done' | 'todo' | 'optional' | 'check' => {
+    if (s === 'writing') return 'optional';
+    if (s === 'review') return 'check';
+    return problemsBy(s).length > 0 ? 'todo' : 'done';
+  };
+  const requiredDone = required.filter((s) => stepState(s) === 'done').length;
   const saveAndGo = (target: BuilderSection | null) => {
     if (!dirty) {
       if (target) goto(target);
@@ -157,19 +167,32 @@ export function CampaignBuilderPage() {
 
   return (
     <div className="stack">
-      <header className="page-head">
+      <div className="builder-head">
         <p className="crumbs">
           <Link to={`/w/${workspace.id}/campaigns`}>Campaigns</Link>
         </p>
-        <h1>{d.name}</h1>
-        <p className="lead">
-          <Badge tone={d.status === 'draft' ? 'info' : 'muted'}>{d.status === 'draft' ? 'Draft' : 'Archived'}</Badge>{' '}
-          <Badge tone="muted">Revision {n(d.revision)}</Badge>{' '}
-          <Badge tone="muted">{APPROVAL_MODE_TEXT[d.approvalMode].label}</Badge> Last saved{' '}
-          {formatDateTime(d.updatedAt)}
-          {d.updatedBy ? ` by ${d.updatedBy}` : ''}.
-        </p>
-      </header>
+        <header className="tool-head">
+          <div>
+            <h1 className="tool-head__title">{d.name}</h1>
+            <p className="tool-head__lead builder-head__meta">
+              <Badge tone={d.status === 'draft' ? 'info' : 'muted'}>
+                {d.status === 'draft' ? 'Draft' : 'Archived'}
+              </Badge>
+              <Badge tone="muted">Revision {n(d.revision)}</Badge>
+              <Badge tone="muted">{APPROVAL_MODE_TEXT[d.approvalMode].label}</Badge>
+              <span>
+                Last saved {formatDateTime(d.updatedAt)}
+                {d.updatedBy ? ` by ${d.updatedBy}` : ''}.
+              </span>
+            </p>
+          </div>
+          <div className="actions">
+            <Link className="btn btn--secondary" to={`/w/${workspace.id}/campaigns/${d.id}/sending`}>
+              Launch and sending
+            </Link>
+          </div>
+        </header>
+      </div>
       <p className="notice">{d.sending.explanation}</p>
       {!canEdit ? (
         <p className="notice">
@@ -181,14 +204,26 @@ export function CampaignBuilderPage() {
 
       <div className="builder">
         <nav className="builder__steps" aria-label="Campaign steps">
+          <div className="builder__progress">
+            <p className="builder__progress-text">
+              {n(requiredDone)} of {n(required.length)} required steps complete
+            </p>
+            <span className="builder__progress-track" aria-hidden="true">
+              <span
+                className="builder__progress-fill"
+                style={{ transform: `scaleX(${String(requiredDone / Math.max(1, required.length))})` }}
+              />
+            </span>
+          </div>
           <ol>
             {BUILDER_SECTIONS.map((s, i) => {
-              const open = problemsBy(s).length;
+              const state = stepState(s);
               return (
                 <li key={s}>
                   <button
                     type="button"
                     className="builder__step"
+                    data-state={state}
                     aria-current={s === section ? 'step' : undefined}
                     onClick={() => {
                       if (dirty && editable && canEdit) saveAndGo(s);
@@ -196,7 +231,7 @@ export function CampaignBuilderPage() {
                     }}
                   >
                     <span className="builder__num" aria-hidden="true">
-                      {i + 1}
+                      {state === 'done' ? <CheckIcon /> : i + 1}
                     </span>
                     <span>
                       {BUILDER_SECTION_LABELS[s]}
@@ -207,8 +242,8 @@ export function CampaignBuilderPage() {
                             ? settings.ai || settings.research
                               ? 'On'
                               : 'Optional, off'
-                            : open > 0
-                              ? `${plural(open, 'item')} to finish`
+                            : state === 'todo'
+                              ? `${plural(problemsBy(s).length, 'item')} to finish`
                               : 'Complete'}
                       </span>
                     </span>
@@ -220,59 +255,61 @@ export function CampaignBuilderPage() {
         </nav>
 
         <section className="builder__panel card" aria-labelledby="section-title">
-          <div className="card__head">
-            <h2 id="section-title" className="card__title">
-              {index + 1}. {BUILDER_SECTION_LABELS[section]}
-            </h2>
-            {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
-          </div>
-          <p className="faint">{SECTION_HELP[section]}</p>
-          {problemsBy(section).length > 0 && section !== 'review' ? (
-            <ul className="notice notice--warn plain-list" aria-label="Still to finish">
-              {problemsBy(section).map((p) => (
-                <li key={p.field}>{p.message}</li>
-              ))}
-            </ul>
-          ) : null}
+          <div key={section} className="builder__body">
+            <div className="card__head">
+              <h2 id="section-title" className="card__title">
+                {index + 1}. {BUILDER_SECTION_LABELS[section]}
+              </h2>
+              {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
+            </div>
+            <p className="faint">{SECTION_HELP[section]}</p>
+            {problemsBy(section).length > 0 && section !== 'review' ? (
+              <ul className="notice notice--warn plain-list" aria-label="Still to finish">
+                {problemsBy(section).map((p) => (
+                  <li key={p.field}>{p.message}</li>
+                ))}
+              </ul>
+            ) : null}
 
-          {section === 'details' ? (
-            <DetailsSection
-              detail={d}
-              name={name}
-              setName={setName}
-              settings={settings}
-              change={change}
-              canEdit={canEdit}
-              dirty={dirty}
-              onChanged={() => void refresh()}
-            />
-          ) : section === 'audience' ? (
-            <AudienceSection detail={d} canEdit={canEdit} onChanged={() => void refresh()} />
-          ) : section === 'senders' ? (
-            <SendersSection detail={d} settings={settings} change={change} canEdit={canEdit} />
-          ) : section === 'messages' ? (
-            <MessagesSection
-              detail={d}
-              settings={settings}
-              change={change}
-              canEdit={canEdit}
-              dirty={dirty}
-              onChanged={() => void refresh()}
-            />
-          ) : section === 'writing' ? (
-            <WritingSection
-              detail={d}
-              settings={settings}
-              change={change}
-              canEdit={canEdit}
-              dirty={dirty}
-              canManageSamples={workspace.permissions.includes('samples.manage')}
-            />
-          ) : section === 'schedule' ? (
-            <ScheduleSection settings={settings} change={change} canEdit={canEdit} />
-          ) : (
-            <ReviewSection detail={d} onChanged={() => void refresh()} />
-          )}
+            {section === 'details' ? (
+              <DetailsSection
+                detail={d}
+                name={name}
+                setName={setName}
+                settings={settings}
+                change={change}
+                canEdit={canEdit}
+                dirty={dirty}
+                onChanged={() => void refresh()}
+              />
+            ) : section === 'audience' ? (
+              <AudienceSection detail={d} canEdit={canEdit} onChanged={() => void refresh()} />
+            ) : section === 'senders' ? (
+              <SendersSection detail={d} settings={settings} change={change} canEdit={canEdit} />
+            ) : section === 'messages' ? (
+              <MessagesSection
+                detail={d}
+                settings={settings}
+                change={change}
+                canEdit={canEdit}
+                dirty={dirty}
+                onChanged={() => void refresh()}
+              />
+            ) : section === 'writing' ? (
+              <WritingSection
+                detail={d}
+                settings={settings}
+                change={change}
+                canEdit={canEdit}
+                dirty={dirty}
+                canManageSamples={workspace.permissions.includes('samples.manage')}
+              />
+            ) : section === 'schedule' ? (
+              <ScheduleSection settings={settings} change={change} canEdit={canEdit} />
+            ) : (
+              <ReviewSection detail={d} onChanged={() => void refresh()} />
+            )}
+          </div>
 
           {save.isError ? <ErrorNotice error={save.error} /> : null}
           <div className="actions builder__actions">

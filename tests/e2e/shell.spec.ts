@@ -1,10 +1,12 @@
 /**
  * The redesigned application shell against the production build: the
- * collapsible sidebar and its remembered state, the top-right utilities in
- * order (recycle bin, activity, notifications, credits, profile), the profile
- * menu with appearance, the emergency stop kept apart from sign-out, the phone
- * drawer, the Lists page and the AI Overview preview that never answers on its
- * own. Synthetic accounts only.
+ * collapsible sidebar (control under the workspace switcher, the [ shortcut,
+ * folding groups, remembered state), the top-right utilities in order (theme,
+ * recycle bin, activity, notifications, credits, profile), the theme menu and
+ * its persistence, the emergency stop (profile menu while nothing is sending,
+ * the top bar while sending is active, never both), the phone drawer, the Lists
+ * page and the AI Overview preview that never answers on its own. Synthetic
+ * accounts only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
 import { expect, openAccountMenu, openSection, signInAs, test } from './fixtures.ts';
@@ -30,6 +32,26 @@ test.describe('application shell', () => {
     await expect(sidebar).toHaveAttribute('data-collapsed', 'true');
     await page.getByRole('button', { name: 'Expand the sidebar' }).click();
     await expect(sidebar).not.toHaveAttribute('data-collapsed', 'true');
+    // The [ key toggles it too, never while typing.
+    await page.locator('body').press('[');
+    await expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    await page.locator('body').press('[');
+    await expect(sidebar).not.toHaveAttribute('data-collapsed', 'true');
+
+    // A group folds away and stays folded after a reload; its links leave the tab order.
+    const group = page.getByRole('button', { name: 'Manage leads' });
+    await expect(group).toHaveAttribute('aria-expanded', 'true');
+    await group.click();
+    await expect(group).toHaveAttribute('aria-expanded', 'false');
+    await expect(
+      page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('link', { name: 'Leads' }),
+    ).toBeHidden();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Manage leads' })).toHaveAttribute('aria-expanded', 'false');
+    await page.getByRole('button', { name: 'Manage leads' }).click();
+    await expect(
+      page.getByRole('navigation', { name: 'Workspace sections' }).getByRole('link', { name: 'Leads' }),
+    ).toBeVisible();
   });
 
   test('top-right utilities, notifications menu and profile menu', async ({ page, google }) => {
@@ -40,9 +62,10 @@ test.describe('application shell', () => {
     const names = await bar
       .locator(':scope > a, :scope > .utility > button')
       .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent.trim()));
-    expect(names[0]).toBe('Recycle bin');
-    expect(names[1]).toBe('Activity');
-    expect(names[2]).toMatch(/^Notifications/);
+    expect(names[0]).toMatch(/^Theme: /);
+    expect(names[1]).toBe('Recycle bin');
+    expect(names[2]).toBe('Activity');
+    expect(names[3]).toMatch(/^Notifications/);
     expect(names.at(-1)).toMatch(/account and sign out$/);
     // The credit balance sits beside the avatar, outside the menu.
     await expect(bar.getByRole('link', { name: /credits left for AI drafting/ })).toBeVisible();
@@ -64,30 +87,72 @@ test.describe('application shell', () => {
     await expect(menu.getByRole('button', { name: 'Sign out' })).toBeVisible();
     await expectAccessible(page);
 
-    // Appearance: dark mode applies at once and is remembered.
-    await menu.getByText('Dark', { exact: true }).click();
+    // The theme lives in the top bar now, not in the profile menu.
+    await expect(menu.getByText('Appearance')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+
+    // Dark applies, is remembered across a reload, and System follows the device again.
+    const theme = page.getByRole('button', { name: /^Theme: / });
+    await theme.click();
+    await page.getByRole('region', { name: 'Theme' }).getByRole('button', { name: 'Dark' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
     await page.reload();
     await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    await expect(page.getByRole('button', { name: 'Theme: Dark' })).toBeVisible();
     await expectAccessible(page);
-    await openAccountMenu(page);
-    await page.getByRole('region', { name: 'Account' }).getByText('Light', { exact: true }).click();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.getByRole('button', { name: /^Theme: / }).click();
+    await page.getByRole('region', { name: 'Theme' }).getByRole('button', { name: 'System' }).click();
     await expect(page.locator('html')).toHaveAttribute('data-mode', 'light');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Theme: System (dark)' })).toBeVisible();
+    await page.emulateMedia({ colorScheme: 'light' });
   });
 
-  test('the emergency stop stays in the top bar and its menu entry opens the same confirmation', async ({
+  test('the theme menu works signed out too', async ({ page }) => {
+    await page.goto('/sign-in');
+    await page.getByRole('button', { name: /^Theme: / }).click();
+    await page.getByRole('region', { name: 'Theme' }).getByRole('button', { name: 'Dark' }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+    await page.goto('/');
+    await expect(page.locator('html')).toHaveAttribute('data-mode', 'dark');
+  });
+
+  test('the emergency stop is in the profile menu while nothing is sending, and in the top bar while sending is active', async ({
     page,
     google,
   }) => {
     await signInAs(page, google, syntheticIdentity('halt'));
-    const stop = page.getByRole('button', { name: 'Emergency stop', exact: true }).first();
-    await expect(stop).toBeVisible();
-    await openAccountMenu(page);
-    await page.getByRole('region', { name: 'Account' }).getByRole('button', { name: 'Emergency stop' }).click();
+    const bar = page.locator('.topbar');
+    const menu = page.getByRole('region', { name: 'Account' });
     const dialog = page.getByRole('dialog', { name: 'Stop all sending in this workspace?' });
+    // Nothing is waiting or being sent: one stop, in the profile menu.
+    await openAccountMenu(page);
+    await expect(menu.getByRole('button', { name: 'Emergency stop' })).toBeVisible();
+    await expect(bar.locator('.topbar__stop').getByRole('button', { name: 'Emergency stop' })).toHaveCount(0);
+    await menu.getByRole('button', { name: 'Emergency stop' }).click();
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(dialog).toBeHidden();
+
+    // While messages are scheduled (the server's answer, stood in for here), the stop moves to the top bar
+    // and leaves the menu. Only the read of the overview is changed; the stop itself goes to the server.
+    await page.route('**/api/v1/workspaces/*/sending', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.json()) as { counts: Record<string, number> };
+      body.counts.scheduled = 3;
+      await route.fulfill({ response, json: body });
+    });
+    await page.reload();
+    const stop = bar.locator('.topbar__stop').getByRole('button', { name: 'Emergency stop' });
+    await expect(stop).toBeVisible();
+    await openAccountMenu(page);
+    await expect(menu.getByRole('button', { name: 'Emergency stop' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.unroute('**/api/v1/workspaces/*/sending');
 
     await stop.click();
     await dialog.getByRole('button', { name: 'Stop sending now' }).click();

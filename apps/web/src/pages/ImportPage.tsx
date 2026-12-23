@@ -22,7 +22,19 @@ import {
   uploadImportFile,
 } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
-import { UploadIcon } from '../components/icons.ts';
+import {
+  ArrowRightIcon,
+  BadgeCheckIcon,
+  CheckIcon,
+  ClockIcon,
+  CloudUploadIcon,
+  CompanyIcon,
+  EyeOffIcon,
+  HashIcon,
+  SpreadsheetIcon,
+  TagIcon,
+  UserIcon,
+} from '../components/icons.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
@@ -110,8 +122,12 @@ export function NewImportPage() {
     choose(event.dataTransfer.files[0]);
   };
 
+  const busy = upload.isPending || progress !== null;
+  const state = dragging ? 'over' : busy ? 'busy' : problem || upload.isError ? 'error' : 'idle';
+  const pct = progress === null ? 0 : Math.round(progress * 100);
+
   return (
-    <div className="stack stack--tight">
+    <div className="import-flow">
       <header className="tool-head">
         <div>
           <p className="crumbs">
@@ -127,59 +143,80 @@ export function NewImportPage() {
 
       <section
         className="dropzone"
-        data-dragging={dragging || undefined}
+        data-state={state}
         aria-labelledby="upload-title"
-        onDragOver={(e) => {
+        aria-busy={busy || undefined}
+        onDragEnter={(e) => {
           e.preventDefault();
           setDragging(true);
         }}
-        onDragLeave={() => {
-          setDragging(false);
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.dataTransfer.dropEffect = busy ? 'none' : 'copy';
+          if (!dragging) setDragging(true);
         }}
-        onDrop={onDrop}
+        onDragLeave={(e) => {
+          // Moving over the text inside the zone is not leaving it.
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          if (busy) {
+            e.preventDefault();
+            setDragging(false);
+            return;
+          }
+          onDrop(e);
+        }}
       >
-        <h2 id="upload-title" className="dropzone__title">
-          Drop a CSV or .xlsx file here
+        <h2 id="upload-title" className="visually-hidden">
+          Upload your file
         </h2>
-        <p className="dropzone__hint">
-          Up to {MAX_MB} MB and 25,000 rows. Formulas are never run; every value is read as text.
-        </p>
-        <div className="actions">
-          <label htmlFor={inputId} className="btn btn--primary file-button">
-            <UploadIcon aria-hidden />
-            Choose file
-          </label>
-          <input
-            id={inputId}
-            className="visually-hidden"
-            type="file"
-            accept={ACCEPT}
-            disabled={upload.isPending}
-            onChange={(e) => {
-              choose(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-          />
-        </div>
-        {progress !== null ? (
-          <div
-            className="progress"
-            role="progressbar"
-            aria-label="Uploading"
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={Math.round(progress * 100)}
-          >
-            <span style={{ width: `${String(Math.round(progress * 100))}%` }} />
-            <p className="readout">
-              {progress < 1
-                ? `Uploading ${file?.name ?? ''}: ${String(Math.round(progress * 100))}%`
-                : 'Reading the file…'}
-            </p>
+        <span className="dropzone__tile" aria-hidden="true">
+          {busy ? <SpreadsheetIcon /> : <CloudUploadIcon />}
+        </span>
+        {busy && file ? (
+          <div className="dropzone__file">
+            <p className="dropzone__name">{file.name}</p>
+            <div
+              className="progress dropzone__progress"
+              role="progressbar"
+              aria-label="Uploading"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={pct}
+            >
+              <span style={{ transform: `scaleX(${String(Math.max(pct, 2) / 100)})` }} />
+              <p className="readout">
+                {progress !== null && progress < 1 ? `Uploading: ${String(pct)}%` : 'Reading the file…'}
+              </p>
+            </div>
           </div>
-        ) : null}
+        ) : (
+          <>
+            <p className="dropzone__title">
+              <label htmlFor={inputId} className="dropzone__pick">
+                Click to upload
+              </label>{' '}
+              or drag and drop a file
+            </p>
+            <p className="dropzone__hint">
+              CSV, TSV or .xlsx, up to {MAX_MB} MB and 25,000 rows. Formulas are never run; every value is read as text.
+            </p>
+          </>
+        )}
+        <input
+          id={inputId}
+          className="visually-hidden"
+          type="file"
+          accept={ACCEPT}
+          disabled={upload.isPending}
+          onChange={(e) => {
+            choose(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+        />
         {problem ? (
-          <p className="notice notice--error" role="alert">
+          <p className="notice notice--error dropzone__problem" role="alert">
             {problem}
           </p>
         ) : null}
@@ -226,6 +263,13 @@ export function NewImportPage() {
           </div>
         </section>
       ) : null}
+
+      <footer className="import-foot">
+        <Link className="btn btn--ghost" to={`/w/${workspace.id}/imports`}>
+          Cancel
+        </Link>
+        <p className="faint">Next: match the columns, then review every change before importing.</p>
+      </footer>
     </div>
   );
 }
@@ -235,16 +279,18 @@ export function ImportSteps({ current }: { current: 1 | 2 | 3 | 4 }) {
   const steps = ['Upload', 'Match columns', 'Review', 'Import'];
   return (
     <ol className="import-steps" aria-label="Import steps">
-      {steps.map((label, i) => (
-        <li
-          key={label}
-          data-step={String(i + 1)}
-          data-done={i + 1 < current || undefined}
-          aria-current={i + 1 === current ? 'step' : undefined}
-        >
-          {label}
-        </li>
-      ))}
+      {steps.map((label, i) => {
+        const done = i + 1 < current;
+        return (
+          <li key={label} data-done={done || undefined} aria-current={i + 1 === current ? 'step' : undefined}>
+            <span className="import-steps__mark" aria-hidden="true">
+              {done ? <CheckIcon /> : String(i + 1)}
+            </span>
+            {label}
+            {done ? <span className="visually-hidden">, done</span> : null}
+          </li>
+        );
+      })}
     </ol>
   );
 }
@@ -278,7 +324,7 @@ export function ImportPage() {
           : '';
 
   return (
-    <div className="stack stack--tight">
+    <div className="import-flow">
       <p className="visually-hidden" role="status">
         {announcement}
       </p>
@@ -287,12 +333,23 @@ export function ImportPage() {
           <p className="crumbs">
             <Link to={`/w/${workspace.id}/imports`}>Imports</Link> / {d.fileName}
           </p>
-          <h1 className="tool-head__title">{d.fileName}</h1>
-          <p className="tool-head__lead">
-            <Badge tone={status.tone}>{status.label}</Badge> {plural(d.rowCount, 'row')}
-            {d.blankRows > 0 ? `, ${plural(d.blankRows, 'blank row')} skipped` : ''} · {d.fileKind.toUpperCase()}
-            {d.sheetName ? ` · sheet “${d.sheetName}”` : ''} · uploaded by {d.createdBy}{' '}
-            <time dateTime={d.createdAt}>{formatDateTime(d.createdAt)}</time>
+          <h1 className="tool-head__title import-title">
+            <span className="import-title__icon" aria-hidden="true">
+              <SpreadsheetIcon />
+            </span>
+            {d.fileName}
+          </h1>
+          <p className="tool-head__lead import-meta">
+            <Badge tone={status.tone}>{status.label}</Badge>
+            <span>
+              {plural(d.rowCount, 'row')}
+              {d.blankRows > 0 ? `, ${plural(d.blankRows, 'blank row')} skipped` : ''}
+            </span>
+            <span className="cell-mono">{d.fileKind.toUpperCase()}</span>
+            {d.sheetName ? <span>Sheet “{d.sheetName}”</span> : null}
+            <span>
+              Uploaded by {d.createdBy} <time dateTime={d.createdAt}>{formatDateTime(d.createdAt)}</time>
+            </span>
           </p>
         </div>
       </header>
@@ -319,12 +376,26 @@ export function ImportPage() {
   );
 }
 
-function sampleValues(detail: ImportDetail, column: number): string {
-  const values = detail.sample
+function sampleValues(detail: ImportDetail, column: number): string[] {
+  return detail.sample
     .map((row) => (row[column] ?? '').trim())
     .filter(Boolean)
     .slice(0, 3);
-  return values.length > 0 ? values.join(' · ') : '';
+}
+
+const GROUP_ICONS: Record<FieldGroup, typeof UserIcon> = {
+  person: UserIcon,
+  company: CompanyIcon,
+  context: TagIcon,
+  evidence: BadgeCheckIcon,
+  history: ClockIcon,
+};
+
+/** The icon beside a column's choice: the field group, a custom field or left out. */
+function targetIcon(target: ColumnMappingInput['target']) {
+  if (target === 'ignore') return EyeOffIcon;
+  if (target === 'custom') return HashIcon;
+  return GROUP_ICONS[TARGETS[target].group];
 }
 
 function TargetSelect({
@@ -470,7 +541,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
           <p className="readout">
             {detail.rememberedMapping
               ? 'Using the choices from your last import with these columns.'
-              : plural(detail.headers.length, 'column')}
+              : `${n(draft.filter((m) => m.target !== 'ignore').length)} of ${plural(detail.headers.length, 'column')} used`}
           </p>
         </div>
         <p className="tile__text">
@@ -482,9 +553,9 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             <thead>
               <tr>
                 <th scope="col">Column in the file</th>
-                <th scope="col">Sample values</th>
                 <th scope="col">Goes to</th>
-                <th scope="col">Why</th>
+                <th scope="col">Sample values</th>
+                <th scope="col">Match</th>
               </tr>
             </thead>
             <tbody>
@@ -492,24 +563,33 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                 const value = draft[column] ?? { target: 'ignore' };
                 const suggestion = detail.suggestions[column];
                 const selectId = `map-${String(column)}`;
+                const samples = sampleValues(detail, column);
+                const Icon = targetIcon(value.target);
+                const changed = (draft[column]?.target ?? 'ignore') !== (detail.mapping[column]?.target ?? 'ignore');
                 return (
-                  <tr key={`${header}-${String(column)}`}>
+                  <tr
+                    key={`${header}-${String(column)}`}
+                    data-ignored={value.target === 'ignore' || undefined}
+                    data-changed={changed || undefined}
+                  >
                     <th scope="row" data-label="Column">
-                      <label htmlFor={selectId}>{header}</label>
+                      <label htmlFor={selectId} className="map-column">
+                        {header}
+                      </label>
                     </th>
-                    <td data-label="Samples" className="cell-sample">
-                      {sampleValues(detail, column) || <span className="faint">Empty in the first rows</span>}
-                    </td>
-                    <td data-label="Goes to">
-                      <TargetSelect
-                        id={selectId}
-                        value={value}
-                        taken={taken}
-                        onChange={(next) => {
-                          setDraft((d) => d.map((m, i) => (i === column ? next : m)));
-                          setSavedNotice(false);
-                        }}
-                      />
+                    <td data-label="Goes to" className="cell-target">
+                      <span className="target-select">
+                        <Icon aria-hidden className="target-select__icon" />
+                        <TargetSelect
+                          id={selectId}
+                          value={value}
+                          taken={taken}
+                          onChange={(next) => {
+                            setDraft((d) => d.map((m, i) => (i === column ? next : m)));
+                            setSavedNotice(false);
+                          }}
+                        />
+                      </span>
                       {value.target === 'custom' ? (
                         <>
                           <input
@@ -537,13 +617,26 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                         </>
                       ) : null}
                     </td>
-                    <td data-label="Why" className="cell-why">
+                    <td data-label="Samples" className="cell-sample">
+                      {samples.length > 0 ? (
+                        <span className="samples">
+                          {samples.map((s, i) => (
+                            <span key={`${String(i)}-${s}`} className="sample">
+                              {s}
+                            </span>
+                          ))}
+                        </span>
+                      ) : (
+                        <span className="faint">Empty in the first rows</span>
+                      )}
+                    </td>
+                    <td data-label="Match" className="cell-why">
                       {suggestion && suggestion.target === value.target && suggestion.confidence !== 'none' ? (
-                        <span>
+                        <span className="match">
                           <Badge tone={suggestion.confidence === 'exact' ? 'ok' : 'warn'}>
                             {suggestion.confidence === 'exact' ? 'Matched' : 'Check'}
                           </Badge>{' '}
-                          {suggestion.reason}
+                          <span className="match__why">{suggestion.reason}</span>
                         </span>
                       ) : value.target !== (suggestion?.target ?? 'ignore') ? (
                         <span className="faint">Your choice</span>
@@ -990,19 +1083,22 @@ function ImportProgress({ detail, canImport }: { detail: ImportDetail; canImport
   });
   const pct = detail.rowCount > 0 ? Math.round((detail.processedRows / detail.rowCount) * 100) : 0;
   return (
-    <section className="card" aria-labelledby="progress-title">
-      <h2 id="progress-title" className="card__title">
-        {detail.status === 'queued' ? 'Waiting to start' : 'Importing'}
-      </h2>
+    <section className="card import-progress" aria-labelledby="progress-title" data-status={detail.status}>
+      <div className="card__head">
+        <h2 id="progress-title" className="card__title">
+          {detail.status === 'queued' ? 'Waiting to start' : 'Importing'}
+        </h2>
+        <p className="readout">{detail.status === 'queued' ? 'Queued' : `${String(pct)}%`}</p>
+      </div>
       <div
-        className="progress"
+        className="progress import-progress__bar"
         role="progressbar"
         aria-label="Import progress"
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={pct}
       >
-        <span style={{ width: `${String(pct)}%` }} />
+        <span style={{ transform: `scaleX(${String(Math.max(pct, 2) / 100)})` }} />
       </div>
       {/* Not a live region: it changes every second. The page announces only the start and the end. */}
       <p className="tile__text">
@@ -1044,17 +1140,22 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
   const flags = (Object.entries(s.flags) as [RowFlag, number][]).filter(([, v]) => v > 0);
   const nothingChanged = s.leads > 0 && s.created === 0 && s.updated === 0;
   return (
-    <section className="card" aria-labelledby="summary-title">
-      <div className="card__head">
-        <h2 id="summary-title" className="card__title">
-          {nothingChanged ? 'Imported: no leads changed' : 'Imported'}
-        </h2>
-        {detail.finishedAt ? (
-          <p className="readout">
-            Finished <time dateTime={detail.finishedAt}>{formatDateTime(detail.finishedAt)}</time> in{' '}
-            {(s.durationMs / 1000).toFixed(1)} s
-          </p>
-        ) : null}
+    <section className="card import-done" aria-labelledby="summary-title">
+      <div className="import-done__head">
+        <span className="import-done__tile" data-tone={nothingChanged ? 'muted' : 'ok'} aria-hidden="true">
+          <CheckIcon />
+        </span>
+        <div className="import-done__titles">
+          <h2 id="summary-title" className="card__title">
+            {nothingChanged ? 'Imported: no leads changed' : 'Imported'}
+          </h2>
+          {detail.finishedAt ? (
+            <p className="readout">
+              Finished <time dateTime={detail.finishedAt}>{formatDateTime(detail.finishedAt)}</time> in{' '}
+              {(s.durationMs / 1000).toFixed(1)} s
+            </p>
+          ) : null}
+        </div>
       </div>
       {nothingChanged ? (
         <p className="notice notice--ok">
@@ -1095,6 +1196,7 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
       <div className="actions">
         <Link className="btn btn--primary" to={`/w/${workspace.id}/leads?import=${detail.id}`}>
           View these leads
+          <ArrowRightIcon aria-hidden />
         </Link>
         {(notImported > 0 || flags.length > 0) && detail.rowsAvailable && canExport ? (
           <button

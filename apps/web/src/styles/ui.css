@@ -1410,12 +1410,8 @@ th[aria-sort='descending'] .sort {
     corner-shape: bevel round bevel round;
   }
 }
-.dialog[open] {
-  animation: dialog-in var(--dur-long) var(--ease-out);
-}
 .dialog::backdrop {
   background: var(--scrim);
-  animation: fade-in var(--dur-short) ease;
 }
 .dialog__title {
   font-size: var(--text-xl);
@@ -1443,9 +1439,6 @@ th[aria-sort='descending'] .sort {
     margin: auto 0 0;
     border-radius: var(--radius-card) var(--radius-card) 0 0;
     padding-bottom: calc(var(--space-lg) + env(safe-area-inset-bottom));
-  }
-  .dialog[open] {
-    animation: sheet-in var(--dur-long) var(--ease-drawer);
   }
   .dialog__actions .btn {
     flex: 1;
@@ -1482,12 +1475,8 @@ th[aria-sort='descending'] .sort {
   box-shadow: var(--shadow-drawer);
   overscroll-behavior: contain;
 }
-.drawer[open] {
-  animation: drawer-in var(--dur-long) var(--ease-drawer);
-}
 .drawer::backdrop {
   background: var(--scrim);
-  animation: fade-in var(--dur-short) ease;
 }
 @keyframes drawer-in {
   from {

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState, type SyntheticEvent } from 'react';
+import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 import { useNavigate } from 'react-router';
 import type { CreatedInvitation, Invitation, Member } from '@coldoutbox/contracts';
 import { INVITABLE_ROLES, ROLES, ROLE_DESCRIPTIONS, ROLE_LABELS, type Role } from '@coldoutbox/core';
@@ -23,6 +23,9 @@ import {
   initials,
   useDocumentTitle,
 } from '../components/common.tsx';
+import { CheckIcon, CircleCheckIcon, CopyIcon, LinkIcon, UserPlusIcon } from '../components/icons.ts';
+import { Badge, type Tone } from '../components/leads.tsx';
+import { EmptyArt } from '../components/protection.tsx';
 import { SESSION_KEY } from '../session.tsx';
 
 export const membersKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'members'] as const;
@@ -35,6 +38,17 @@ const STATE_LABELS: Record<Invitation['state'], string> = {
   revoked: 'Withdrawn',
   expired: 'Expired',
 };
+
+const STATE_TONE: Record<Invitation['state'], Tone> = {
+  pending: 'warn',
+  accepted: 'ok',
+  declined: 'muted',
+  revoked: 'muted',
+  expired: 'muted',
+};
+
+/** Owners stand out; every other role reads the same, since no role is better or worse. */
+const roleTone = (role: Role): Tone => (role === 'owner' ? 'info' : 'muted');
 
 type Pending =
   | { kind: 'remove'; member: Member }
@@ -51,6 +65,7 @@ export function TeamPage() {
   const canTransfer = workspace.permissions.includes('ownership.transfer');
   const [announcement, setAnnouncement] = useState('');
   const [pending, setPending] = useState<Pending>(null);
+  const [inviting, setInviting] = useState(false);
 
   const members = useQuery({
     queryKey: membersKey(workspace.id),
@@ -100,20 +115,36 @@ export function TeamPage() {
   const others = members.data?.members.filter((m) => !m.isYou) ?? [];
 
   return (
-    <div className="stack">
-      <header className="page-head">
-        <h1>Team</h1>
-        <p className="lead">
-          People who can open this workspace and what each may do.{' '}
-          {canManage ? 'You can invite people, change roles and remove members.' : 'Only owners can change the team.'}
-        </p>
+    <div className="stack team-page">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Team</h1>
+          <p className="tool-head__lead">
+            People who can open this workspace and what each may do.{' '}
+            {canManage ? 'You can invite people, change roles and remove members.' : 'Only owners can change the team.'}
+          </p>
+        </div>
+        {canManage ? (
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => {
+                setInviting(true);
+              }}
+            >
+              <UserPlusIcon size={16} aria-hidden="true" />
+              Invite member
+            </button>
+          </div>
+        ) : null}
       </header>
 
       <p className="visually-hidden" role="status" aria-live="polite">
         {announcement}
       </p>
 
-      <section className="card" aria-labelledby="members-title">
+      <section className="card team-members" aria-labelledby="members-title">
         <div className="card__head">
           <h2 id="members-title" className="card__title">
             Members
@@ -126,34 +157,62 @@ export function TeamPage() {
         ) : members.isError ? (
           <ErrorNotice error={members.error} onRetry={() => void members.refetch()} />
         ) : (
-          <ul className="people" aria-label="Members">
-            {members.data.members.map((m) => (
-              <MemberRow
-                key={m.userId}
-                member={m}
-                canManage={canManage}
-                busy={roleChange.isPending}
-                onRole={(role) => {
-                  roleChange.mutate({ member: m, role });
-                }}
-                onRemove={() => {
-                  confirm.reset();
-                  setPending({ kind: m.isYou ? 'leave' : 'remove', member: m });
-                }}
-              />
-            ))}
-          </ul>
+          <div className="team-table">
+            <div className="team-row team-row--head" aria-hidden="true">
+              <span />
+              <span>Name</span>
+              <span>Role</span>
+              <span>Joined</span>
+              <span />
+            </div>
+            <ul className="people team-list" aria-label="Members">
+              {members.data.members.map((m) => (
+                <MemberRow
+                  key={m.userId}
+                  member={m}
+                  canManage={canManage}
+                  busy={roleChange.isPending}
+                  onRole={(role) => {
+                    roleChange.mutate({ member: m, role });
+                  }}
+                  onRemove={() => {
+                    confirm.reset();
+                    setPending({ kind: m.isYou ? 'leave' : 'remove', member: m });
+                  }}
+                />
+              ))}
+            </ul>
+          </div>
         )}
       </section>
 
-      {canManage ? <InviteSection workspaceId={workspace.id} onChanged={refreshAll} /> : null}
+      <div className="team-split">
+        {canManage ? (
+          <Invitations
+            workspaceId={workspace.id}
+            onChanged={refreshAll}
+            onInvite={() => {
+              setInviting(true);
+            }}
+          />
+        ) : null}
+        {canTransfer && others.length > 0 ? (
+          <TransferSection
+            members={others}
+            onTransfer={(member, newRole) => {
+              confirm.reset();
+              setPending({ kind: 'transfer', member, newRole });
+            }}
+          />
+        ) : null}
+      </div>
 
-      {canTransfer && others.length > 0 ? (
-        <TransferSection
-          members={others}
-          onTransfer={(member, newRole) => {
-            confirm.reset();
-            setPending({ kind: 'transfer', member, newRole });
+      {canManage ? (
+        <InviteDialog
+          open={inviting}
+          workspaceId={workspace.id}
+          onClose={() => {
+            setInviting(false);
           }}
         />
       ) : null}
@@ -222,8 +281,8 @@ function MemberRow({
   const [draft, setDraft] = useState<Role>(member.role);
   const changed = draft !== member.role;
   return (
-    <li className="person">
-      <span className="avatar" aria-hidden="true">
+    <li className="person team-row" data-you={member.isYou}>
+      <span className="avatar team-avatar" aria-hidden="true">
         {initials(member.displayName)}
       </span>
       <div className="person__who">
@@ -232,7 +291,6 @@ function MemberRow({
           {member.isYou ? <span className="pill">You</span> : null}
         </p>
         <p className="person__email">{member.email}</p>
-        <p className="person__meta">Joined {formatDate(member.joinedAt)}</p>
       </div>
       {canManage ? (
         <div className="person__role">
@@ -284,9 +342,13 @@ function MemberRow({
       ) : (
         <p className="person__role">
           <span className="visually-hidden">Role: </span>
-          {ROLE_LABELS[member.role]}
+          <Badge tone={roleTone(member.role)}>{ROLE_LABELS[member.role]}</Badge>
         </p>
       )}
+      <p className="person__meta team-joined">
+        <span className="team-joined__label">Joined </span>
+        <time dateTime={member.joinedAt}>{formatDate(member.joinedAt)}</time>
+      </p>
       <div className="person__actions">
         {member.isYou ? (
           <button type="button" className="btn btn--secondary btn--small" onClick={onRemove}>
@@ -295,7 +357,7 @@ function MemberRow({
         ) : canManage ? (
           <button
             type="button"
-            className="btn btn--secondary btn--small"
+            className="btn btn--ghost btn--small team-remove"
             onClick={onRemove}
             aria-label={`Remove ${member.displayName}`}
           >
@@ -307,20 +369,24 @@ function MemberRow({
   );
 }
 
-function InviteSection({ workspaceId, onChanged }: { workspaceId: string; onChanged: () => Promise<void> }) {
+/**
+ * Invite one person: email and role, then a private link shown once with a copy key. Nothing is emailed by
+ * ColdOutbox. Focus moves into the dialog, Escape closes it, and focus returns to the button that opened it.
+ */
+function InviteDialog({ open, workspaceId, onClose }: { open: boolean; workspaceId: string; onClose: () => void }) {
   const client = useQueryClient();
+  const ref = useRef<HTMLDialogElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const linkRef = useRef<HTMLInputElement>(null);
+  const titleId = useId();
   const emailId = useId();
   const roleId = useId();
+  const hintId = useId();
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<(typeof INVITABLE_ROLES)[number]>('operator');
   const [created, setCreated] = useState<CreatedInvitation | null>(null);
   const [copied, setCopied] = useState(false);
 
-  const invitations = useQuery({
-    queryKey: invitationsKey(workspaceId),
-    queryFn: () => getInvitations(workspaceId),
-    refetchInterval: 30_000,
-  });
   const create = useMutation({
     mutationFn: () => createInvitation(workspaceId, { email, role }),
     onSuccess: async (result) => {
@@ -330,19 +396,40 @@ function InviteSection({ workspaceId, onChanged }: { workspaceId: string; onChan
       await client.invalidateQueries({ queryKey: invitationsKey(workspaceId) });
     },
   });
-  const revoke = useMutation({
-    mutationFn: (invitationId: string) => revokeInvitation(workspaceId, invitationId),
-    onSuccess: async (_data, invitationId) => {
-      if (created?.invitation.id === invitationId) setCreated(null);
-      await client.invalidateQueries({ queryKey: invitationsKey(workspaceId) });
-      await onChanged();
-    },
-  });
+  const { reset } = create;
+
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) {
+      // Every opening starts fresh: a link is shown once and never again.
+      setCreated(null);
+      setCopied(false);
+      reset();
+      dialog.showModal();
+      requestAnimationFrame(() => emailRef.current?.focus());
+    }
+    if (!open && dialog.open) dialog.close();
+  }, [open, reset]);
+
+  useEffect(() => {
+    if (created) linkRef.current?.focus();
+  }, [created]);
+
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => {
+      setCopied(false);
+    }, 2400);
+    return () => {
+      clearTimeout(t);
+    };
+  }, [copied]);
 
   const link = created ? `${window.location.origin}/invite#${created.secret}` : '';
   const submit = (event: SyntheticEvent) => {
     event.preventDefault();
-    create.mutate();
+    if (!create.isPending && email.trim() !== '') create.mutate();
   };
   const copy = async () => {
     try {
@@ -350,23 +437,99 @@ function InviteSection({ workspaceId, onChanged }: { workspaceId: string; onChan
       setCopied(true);
     } catch {
       setCopied(false);
-      document.getElementById('invite-link')?.focus();
+      linkRef.current?.focus();
+      linkRef.current?.select();
     }
   };
 
   return (
-    <section className="card" aria-labelledby="invite-title">
-      <h2 id="invite-title" className="card__title">
-        Invite someone
+    <dialog
+      ref={ref}
+      className="dialog team-invite"
+      aria-labelledby={titleId}
+      onClose={onClose}
+      onCancel={(event) => {
+        if (create.isPending) event.preventDefault();
+      }}
+    >
+      <h2 id={titleId} className="dialog__title">
+        Invite member
       </h2>
-      <p className="tile__text">
-        ColdOutbox creates a private link and does not email it. Send it yourself. It works once, only for the Google
-        account with this address, and expires after 7 days.
-      </p>
-      <form className="form" onSubmit={submit} noValidate>
+      {created ? (
+        <div className="dialog__body team-invite__done" key={created.invitation.id}>
+          <p className="team-invite__success" role="status">
+            <span className="team-invite__tick" aria-hidden="true">
+              <CircleCheckIcon size={20} />
+            </span>
+            <span>
+              Link for <strong>{created.invitation.email}</strong> as {ROLE_LABELS[created.invitation.role]}. Copy it
+              now: it is shown only once.
+            </span>
+          </p>
+          <label htmlFor="invite-link" className="visually-hidden">
+            Invitation link
+          </label>
+          <div className="team-invite__link">
+            <span className="team-invite__link-icon" aria-hidden="true">
+              <LinkIcon size={16} />
+            </span>
+            <input
+              ref={linkRef}
+              id="invite-link"
+              className="input input--mono"
+              readOnly
+              value={link}
+              onFocus={(event) => {
+                event.target.select();
+              }}
+            />
+            <button
+              type="button"
+              className="btn btn--secondary team-invite__copy"
+              data-copied={copied}
+              onClick={() => void copy()}
+            >
+              <span className="team-invite__copy-icons" aria-hidden="true">
+                <CopyIcon size={16} className="team-invite__copy-idle" />
+                <CheckIcon size={16} className="team-invite__copy-done" />
+              </span>
+              {copied ? 'Copied' : 'Copy link'}
+            </button>
+          </div>
+          <p className="visually-hidden" aria-live="polite">
+            {copied ? 'Link copied to the clipboard.' : ''}
+          </p>
+          <p className="faint">
+            Send it yourself. It works once, only for the Google account with this address, and expires after 7 days.
+          </p>
+          <div className="dialog__actions">
+            <button
+              type="button"
+              className="btn btn--secondary"
+              onClick={() => {
+                setCreated(null);
+                setCopied(false);
+                reset();
+                requestAnimationFrame(() => emailRef.current?.focus());
+              }}
+            >
+              Invite another
+            </button>
+            <button type="button" className="btn btn--primary" onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <form className="dialog__body team-invite__form" onSubmit={submit} noValidate hidden={created !== null}>
+        <p className="faint">
+          ColdOutbox creates a private link and does not email it. It works once, only for the Google account with this
+          address, and expires after 7 days.
+        </p>
         <div className="field">
           <label htmlFor={emailId}>Google account email</label>
           <input
+            ref={emailRef}
             id={emailId}
             className="input"
             type="email"
@@ -384,6 +547,7 @@ function InviteSection({ workspaceId, onChanged }: { workspaceId: string; onChan
             id={roleId}
             className="select"
             value={role}
+            aria-describedby={hintId}
             onChange={(event) => {
               setRole(event.target.value as typeof role);
             }}
@@ -394,69 +558,81 @@ function InviteSection({ workspaceId, onChanged }: { workspaceId: string; onChan
               </option>
             ))}
           </select>
-          <p className="field__hint">{ROLE_DESCRIPTIONS[role]}</p>
-        </div>
-        <button type="submit" className="btn btn--primary" disabled={create.isPending || email.trim() === ''}>
-          {create.isPending ? 'Creating link…' : 'Create invitation link'}
-        </button>
-      </form>
-      {create.isError ? <ErrorNotice error={create.error} /> : null}
-
-      {created ? (
-        <div className="notice notice--ok invite-link" role="status">
-          <p>
-            Link for <strong>{created.invitation.email}</strong> as {ROLE_LABELS[created.invitation.role]}. Copy it now:
-            it is shown only once.
+          <p id={hintId} className="field__hint">
+            {ROLE_DESCRIPTIONS[role]}
           </p>
-          <label htmlFor="invite-link" className="visually-hidden">
-            Invitation link
-          </label>
-          <input
-            id="invite-link"
-            className="input input--mono"
-            readOnly
-            value={link}
-            onFocus={(event) => {
-              event.target.select();
-            }}
-          />
-          <div className="actions">
-            <button type="button" className="btn btn--secondary" onClick={() => void copy()}>
-              {copied ? 'Copied' : 'Copy link'}
-            </button>
-            <button
-              type="button"
-              className="btn btn--secondary"
-              onClick={() => {
-                setCreated(null);
-              }}
-            >
-              Done
-            </button>
-          </div>
         </div>
-      ) : null}
+        {create.isError ? <ErrorNotice error={create.error} /> : null}
+        <div className="dialog__actions">
+          <button type="button" className="btn btn--secondary" disabled={create.isPending} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn--primary" disabled={create.isPending || email.trim() === ''}>
+            {create.isPending ? 'Creating link…' : 'Create invitation link'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}
 
-      <h3 className="subhead">Invitations</h3>
+function Invitations({
+  workspaceId,
+  onChanged,
+  onInvite,
+}: {
+  workspaceId: string;
+  onChanged: () => Promise<void>;
+  onInvite: () => void;
+}) {
+  const client = useQueryClient();
+  const invitations = useQuery({
+    queryKey: invitationsKey(workspaceId),
+    queryFn: () => getInvitations(workspaceId),
+    refetchInterval: 30_000,
+  });
+  const revoke = useMutation({
+    mutationFn: (invitationId: string) => revokeInvitation(workspaceId, invitationId),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: invitationsKey(workspaceId) });
+      await onChanged();
+    },
+  });
+  const waiting = invitations.data?.invitations.filter((i) => i.state === 'pending').length ?? 0;
+
+  return (
+    <section className="card team-invitations" aria-labelledby="invite-title">
+      <div className="card__head">
+        <h2 id="invite-title" className="card__title">
+          Invitations
+        </h2>
+        {invitations.data ? <p className="readout">{waiting} waiting</p> : null}
+      </div>
       {revoke.isError ? <ErrorNotice error={revoke.error} /> : null}
       {invitations.isPending ? (
         <SkeletonRows rows={2} label="Loading invitations" />
       ) : invitations.isError ? (
         <ErrorNotice error={invitations.error} onRetry={() => void invitations.refetch()} />
       ) : invitations.data.invitations.length === 0 ? (
-        <p className="tile__text">No invitations yet.</p>
+        <div className="empty-state empty-state--art empty-state--inline team-empty">
+          <EmptyArt kind="team" />
+          <p>No invitations yet.</p>
+          <button type="button" className="btn btn--secondary btn--small" onClick={onInvite}>
+            Invite someone
+          </button>
+        </div>
       ) : (
         <ul className="people" aria-label="Invitations">
           {invitations.data.invitations.map((inv) => (
-            <li key={inv.id} className="person person--invite">
+            <li key={inv.id} className="person person--invite team-invite-row" data-state={inv.state}>
               <div className="person__who">
                 <p className="person__name">{inv.email}</p>
                 <p className="person__meta">
-                  {ROLE_LABELS[inv.role]} · invited by {inv.invitedBy} · {formatDateTime(inv.createdAt)}
+                  {ROLE_LABELS[inv.role]}, invited by {inv.invitedBy} on {formatDateTime(inv.createdAt)}
                 </p>
               </div>
               <p className="person__role" data-state={inv.state}>
-                {STATE_LABELS[inv.state]}
+                <Badge tone={STATE_TONE[inv.state]}>{STATE_LABELS[inv.state]}</Badge>
                 {inv.state === 'pending' ? (
                   <span className="person__meta"> until {formatDateTime(inv.expiresAt)}</span>
                 ) : null}
@@ -465,7 +641,7 @@ function InviteSection({ workspaceId, onChanged }: { workspaceId: string; onChan
                 {inv.state === 'pending' ? (
                   <button
                     type="button"
-                    className="btn btn--secondary btn--small"
+                    className="btn btn--ghost btn--small team-remove"
                     disabled={revoke.isPending}
                     aria-label={`Withdraw invitation for ${inv.email}`}
                     onClick={() => {
@@ -499,11 +675,11 @@ function TransferSection({
   const chosen = candidates.find((m) => m.userId === target) ?? candidates[0];
   if (!chosen) return null;
   return (
-    <section className="card" aria-labelledby="transfer-title">
+    <section className="card team-transfer" aria-labelledby="transfer-title">
       <h2 id="transfer-title" className="card__title">
         Transfer ownership
       </h2>
-      <p className="tile__text">
+      <p className="faint">
         Hand the workspace to another member. They become an owner and you take the role you choose. To share ownership
         instead, change their role to Owner above.
       </p>

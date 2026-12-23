@@ -6,7 +6,7 @@ import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, useDocumentTitle } from '../components/common.tsx';
 import { FieldError, isFilled } from '../components/fields.tsx';
-import { EditIcon, ListIcon, PlusIcon, TrashIcon } from '../components/icons.ts';
+import { EditIcon, FileTextIcon, LeadsIcon, ListIcon, PlusIcon, SearchIcon, TrashIcon } from '../components/icons.ts';
 import { n, plural } from '../components/leads.tsx';
 import { settingsKey, useLeadSettings } from '../components/tracker.tsx';
 
@@ -72,14 +72,12 @@ export function ListsPage() {
   const renameMissing = renameTried && renaming !== null && !isFilled(renaming.name);
 
   return (
-    <div className="stack">
+    <div className="lists-page">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Lists</h1>
           <p className="tool-head__lead">
-            {settings.data
-              ? `${plural(total, 'list')}. A lead can be on several, so memberships (${n(people)}) can exceed people.`
-              : 'Loading…'}
+            {settings.data ? `${plural(total, 'list')}, ${plural(people, 'membership')} in all` : 'Loading…'}
           </p>
         </div>
         {canEdit ? (
@@ -98,23 +96,30 @@ export function ListsPage() {
         ) : null}
       </header>
 
-      <div className="toolbar">
-        <div className="toolbar__search">
-          <label htmlFor={`${ids}-q`} className="visually-hidden">
-            Search lists
-          </label>
-          <input
-            id={`${ids}-q`}
-            type="search"
-            className="input"
-            placeholder="Search lists"
-            value={q}
-            onChange={(e) => {
-              setQ(e.target.value);
-            }}
-          />
+      {total > 0 ? (
+        <div className="toolbar">
+          <div className="toolbar__search">
+            <label htmlFor={`${ids}-q`} className="visually-hidden">
+              Search lists
+            </label>
+            <input
+              id={`${ids}-q`}
+              type="search"
+              className="input"
+              placeholder="Search lists"
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+              }}
+            />
+          </div>
+          {q.trim() ? (
+            <p className="faint toolbar__count" aria-live="polite">
+              {plural(lists.length, 'match', 'matches')}
+            </p>
+          ) : null}
         </div>
-      </div>
+      ) : null}
 
       {done ? (
         <div className="notice notice--ok notice--dismissable">
@@ -136,7 +141,10 @@ export function ListsPage() {
       ) : settings.isError ? (
         <ErrorNotice error={settings.error} onRetry={() => void settings.refetch()} />
       ) : total === 0 ? (
-        <section className="empty-state" aria-labelledby="no-lists">
+        <section className="empty-state leads-empty" aria-labelledby="no-lists">
+          <span className="empty-tile" aria-hidden="true">
+            <ListIcon />
+          </span>
           <h2 id="no-lists">You do not have any lists yet</h2>
           <p>Group the leads you want to contact together. Campaigns use lists as their audience.</p>
           {canEdit ? (
@@ -153,7 +161,10 @@ export function ListsPage() {
           ) : null}
         </section>
       ) : lists.length === 0 ? (
-        <section className="empty-state empty-state--inline" aria-label="No lists match">
+        <section className="empty-state empty-state--inline leads-empty" aria-label="No lists match">
+          <span className="empty-tile" aria-hidden="true">
+            <SearchIcon />
+          </span>
           <h2>No lists match “{q}”.</h2>
           <button
             type="button"
@@ -167,15 +178,28 @@ export function ListsPage() {
         </section>
       ) : (
         <div className="table-scroll" role="region" aria-label="Lists" tabIndex={0}>
-          <table className="grid">
+          <table className="grid grid--lists">
             <thead>
               <tr>
-                <th scope="col">List name</th>
-                <th scope="col" className="num">
-                  Leads
-                </th>
-                <th scope="col">Description</th>
                 <th scope="col">
+                  <span className="th-label">
+                    <ListIcon aria-hidden />
+                    List name
+                  </span>
+                </th>
+                <th scope="col" className="num">
+                  <span className="th-label">
+                    <LeadsIcon aria-hidden />
+                    Leads
+                  </span>
+                </th>
+                <th scope="col">
+                  <span className="th-label">
+                    <FileTextIcon aria-hidden />
+                    Description
+                  </span>
+                </th>
+                <th scope="col" className="cell-actions">
                   <span className="visually-hidden">Actions</span>
                 </th>
               </tr>
@@ -185,19 +209,22 @@ export function ListsPage() {
                 <tr key={l.id}>
                   <th scope="row">
                     <Link className="list-name cell-link" to={`/w/${workspace.id}/leads?list=${l.id}`}>
-                      <ListIcon aria-hidden />
-                      <span>{l.name}</span>
+                      <span className="list-name__tile" aria-hidden="true">
+                        <ListIcon />
+                      </span>
+                      <span className="list-name__text">{l.name}</span>
                     </Link>
                   </th>
                   <td className="num" data-label="Leads">
                     {n(l.count)}
                   </td>
                   <td data-label="Description" className="cell-why">
-                    {l.description ?? <span className="faint">None</span>}
+                    {l.description ?? <span className="faint">—</span>}
                   </td>
-                  <td className="num">
-                    <span className="actions">
+                  <td className="cell-actions">
+                    <span className="row-actions">
                       <Link className="btn btn--ghost btn--small" to={`/w/${workspace.id}/leads?list=${l.id}`}>
+                        <LeadsIcon aria-hidden />
                         Open leads
                       </Link>
                       {canEdit ? (
@@ -217,7 +244,7 @@ export function ListsPage() {
                           </button>
                           <button
                             type="button"
-                            className="btn btn--ghost btn--icon btn--small"
+                            className="btn btn--ghost btn--icon btn--small row-actions__danger"
                             aria-label={`Remove ${l.name}`}
                             data-tip="Remove list"
                             data-tip-side="bottom"

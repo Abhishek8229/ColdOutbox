@@ -4,7 +4,16 @@
  * server verifies every token with Google's library and the test keys.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openProfile, openSection, signInAs, signOutFromMenu, test } from './fixtures.ts';
+import {
+  createInvitation,
+  expect,
+  openProfile,
+  openSection,
+  settle,
+  signInAs,
+  signOutFromMenu,
+  test,
+} from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('the public page', () => {
@@ -157,6 +166,7 @@ test.describe('sessions across tabs and people', () => {
       // Let Ben's home finish loading first: leaving mid-request would cancel it, which is not what this tests.
       await other.page.waitForLoadState('networkidle');
       // Ben opens Ann's workspace URL directly.
+      await settle(other.page);
       await other.page.goto(annHome);
       await expect(
         other.page.getByRole('heading', { level: 1, name: 'You no longer have access to this workspace.' }),
@@ -178,6 +188,9 @@ test.describe('keyboard', () => {
     await expect(page.getByRole('link', { name: 'Skip to sign-in' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('link', { name: 'ColdOutbox home' })).toBeFocused();
+    await page.keyboard.press('Tab');
+    // The appearance menu sits beside the wordmark, before the sign-in button.
+    await expect(page.getByRole('button', { name: /^Theme: / })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeFocused();
     await page.keyboard.press('Enter');
@@ -231,10 +244,7 @@ test.describe('no workspace yet', () => {
   }) => {
     const newcomer = syntheticIdentity('newcomer');
     await signInAs(page, google, syntheticIdentity('host'));
-    await openSection(page, 'Team');
-    await page.getByLabel('Google account email').fill(newcomer.email);
-    await page.getByRole('button', { name: 'Create invitation link' }).click();
-    const link = await page.getByLabel('Invitation link').inputValue();
+    const link = await createInvitation(page, newcomer.email);
 
     const other = await openProfile(browser, baseURL ?? '', problems);
     try {

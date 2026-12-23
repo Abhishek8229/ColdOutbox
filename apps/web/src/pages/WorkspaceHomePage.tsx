@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router';
 import {
   getActivity,
@@ -19,10 +19,14 @@ import {
   CampaignIcon,
   CheckIcon,
   ClockIcon,
+  HourglassIcon,
   ImportIcon,
+  LeadsIcon,
+  MailQuestionIcon,
   MailboxIcon,
   PauseIcon,
   ReplyIcon,
+  TeamIcon,
   WarnIcon,
 } from '../components/icons.ts';
 import { n, plural } from '../components/leads.tsx';
@@ -92,24 +96,41 @@ export function WorkspaceHomePage() {
   });
   const sending = useSendingOverview(workspace.id);
 
-  const mailboxCount = mailboxes.data?.total ?? 0;
+  // Each step is done only when the thing it names is true today: a mailbox
+  // that can send, leads on file, a campaign that was actually launched. A
+  // draft that was never launched leaves the last step open.
+  const mailboxTotal = mailboxes.data?.total ?? 0;
+  const mailboxConnected = mailboxes.data?.connected ?? 0;
   const leadCount = facets.data?.active ?? 0;
-  const campaignCount = (campaigns.data?.campaigns.length ?? 0) + (campaigns.data?.archived.length ?? 0);
-  const steps = [
+  const allCampaigns = [...(campaigns.data?.campaigns ?? []), ...(campaigns.data?.archived ?? [])];
+  const launched = allCampaigns.filter((c) => c.runState !== 'not_launched').length;
+  const drafts = (campaigns.data?.campaigns ?? []).filter((c) => c.runState === 'not_launched');
+  const onlyDraft = drafts.length === 1 ? drafts[0] : undefined;
+  const steps: Step[] = [
     {
-      done: mailboxCount > 0,
+      key: 'mailboxes',
+      done: mailboxConnected > 0,
       title: 'Connect inboxes',
-      text: 'Google Workspace or Microsoft 365, each with its own permission.',
+      text:
+        mailboxTotal > 0 && mailboxConnected === 0
+          ? `${plural(mailboxTotal, 'mailbox', 'mailboxes')} added, none connected. Reconnect one so it can send.`
+          : mailboxConnected > 0
+            ? `${plural(mailboxConnected, 'mailbox', 'mailboxes')} connected.`
+            : 'Google Workspace or Microsoft 365, each with its own permission.',
       to: `${base}/mailboxes`,
-      action: 'Connect a mailbox',
+      action: mailboxTotal > 0 ? 'Open Mailboxes' : 'Connect a mailbox',
       icon: <MailboxIcon aria-hidden />,
       shown: can.has('mailboxes.view'),
       known: !can.has('mailboxes.view') || mailboxes.data !== undefined,
     },
     {
+      key: 'leads',
       done: leadCount > 0,
       title: 'Load leads',
-      text: 'Upload a CSV or Excel file and review it before anything is saved.',
+      text:
+        leadCount > 0
+          ? `${plural(leadCount, 'lead')} on file.`
+          : 'Upload a CSV or Excel file and review it before anything is saved.',
       to: `${base}/imports/new`,
       action: 'Import a file',
       icon: <ImportIcon aria-hidden />,
@@ -117,11 +138,17 @@ export function WorkspaceHomePage() {
       known: !can.has('leads.view') || facets.data !== undefined,
     },
     {
-      done: campaignCount > 0,
+      key: 'launch',
+      done: launched > 0,
       title: 'Launch a campaign',
-      text: 'Pick an audience and senders, approve the drafts, simulate, then confirm.',
-      to: `${base}/campaigns`,
-      action: 'Create a campaign',
+      text:
+        launched > 0
+          ? `${plural(launched, 'campaign')} launched.`
+          : drafts.length > 0
+            ? `${plural(drafts.length, 'draft')} not launched yet. Approve the messages, simulate, then confirm.`
+            : 'Pick an audience and senders, approve the drafts, simulate, then confirm.',
+      to: onlyDraft ? `${base}/campaigns/${onlyDraft.id}` : `${base}/campaigns`,
+      action: onlyDraft ? 'Continue the draft' : drafts.length > 0 ? 'Open drafts' : 'Create a campaign',
       icon: <CampaignIcon aria-hidden />,
       shown: can.has('campaigns.view'),
       known: !can.has('campaigns.view') || campaigns.data !== undefined,
@@ -129,7 +156,6 @@ export function WorkspaceHomePage() {
   ].filter((s) => s.shown);
   const stepsKnown = steps.every((s) => s.known);
   const onboarding = stepsKnown && steps.some((s) => !s.done);
-  const nextStep = steps.find((s) => !s.done);
 
   const attention: Attention[] = [];
   const unread = replies.data?.counts.unread ?? 0;
@@ -243,132 +269,94 @@ export function WorkspaceHomePage() {
 
       {!stepsKnown ? (
         <div className="home__grid" aria-busy="true">
-          <section className="home__main panel">
-            <SkeletonRows rows={4} label="Loading the workspace" />
-          </section>
+          <div className="home__main">
+            <section className="panel">
+              <SkeletonRows rows={4} label="Loading the workspace" />
+            </section>
+          </div>
           <aside className="home__side">
             <section className="panel panel--placeholder" aria-hidden="true" />
           </aside>
         </div>
-      ) : null}
-      {stepsKnown && onboarding ? (
-        <section className="onboard cut" aria-labelledby="onboard-title">
-          <div className="onboard__head">
-            <h2 id="onboard-title">Get set up in three steps</h2>
-            <p>
-              {steps.filter((s) => s.done).length} of {steps.length} done. Nothing sends until you approve and confirm.
-            </p>
-          </div>
-          <ol className="onboard__steps">
-            {steps.map((s, i) => (
-              <li
-                key={s.title}
-                className="onboard__step"
-                data-done={s.done || undefined}
-                data-next={s === nextStep || undefined}
-              >
-                <span className="onboard__num" aria-hidden="true">
-                  {s.done ? <CheckIcon aria-hidden /> : String(i + 1).padStart(2, '0')}
-                </span>
-                <div className="onboard__text">
-                  <h3>
-                    {s.title}
-                    {s.done ? <span className="visually-hidden"> (done)</span> : null}
-                  </h3>
-                  <p>{s.text}</p>
-                </div>
-                {!s.done ? (
-                  <Link
-                    className={s === nextStep ? 'btn btn--primary btn--small' : 'btn btn--secondary btn--small'}
-                    to={s.to}
-                  >
-                    {s.icon}
-                    {s.action}
-                  </Link>
-                ) : (
-                  <span className="status-text" data-tone="ok">
-                    Done
-                  </span>
-                )}
-              </li>
-            ))}
-          </ol>
-        </section>
-      ) : null}
-
-      {stepsKnown ? (
+      ) : (
         <div className="home__grid">
-          <section className="home__main panel" aria-labelledby="attention-title">
-            <div className="card__head">
-              <h2 id="attention-title" className="card__title">
-                Needs attention
-              </h2>
-              {attention.length > 0 ? (
-                <span className="badge" data-tone="info">
-                  {n(attention.length)}
-                </span>
-              ) : null}
-            </div>
-            {attentionLoading && attention.length === 0 ? (
-              <SkeletonRows rows={3} label="Checking what needs attention" />
-            ) : attention.length === 0 ? (
-              <div className="home__clear">
-                <CheckIcon aria-hidden />
-                <p>Nothing needs you right now.</p>
+          <div className="home__main">
+            <section className="panel home__attention" aria-labelledby="attention-title">
+              <div className="card__head">
+                <h2 id="attention-title" className="card__title">
+                  Needs attention
+                </h2>
+                {attention.length > 0 ? (
+                  <span className="badge" data-tone="info">
+                    {n(attention.length)}
+                  </span>
+                ) : null}
               </div>
-            ) : (
-              <ul className="attention">
-                {attention.map((a) => (
-                  <li key={a.key} className="attention__item" data-tone={a.tone}>
-                    <span className="attention__icon">{a.icon}</span>
-                    <div className="attention__text">
-                      <p className="attention__title">{a.title}</p>
-                      <p className="attention__detail">{a.detail}</p>
-                    </div>
-                    <Link className="btn btn--secondary btn--small" to={a.to}>
-                      {a.action}
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            {can.has('inbox.read') && (replies.data?.conversations.length ?? 0) > 0 ? (
-              <div className="home__replies">
-                <div className="card__head">
-                  <h3 className="home__sub">Latest unread replies</h3>
-                  <Link className="link" to={`${base}/inbox?unread=1`}>
-                    All replies
-                  </Link>
+              {attentionLoading && attention.length === 0 ? (
+                <SkeletonRows rows={3} label="Checking what needs attention" />
+              ) : attention.length === 0 ? (
+                <div className="home__clear">
+                  <CheckIcon aria-hidden />
+                  <p>Nothing needs you right now.</p>
                 </div>
-                <ul className="reply-list">
-                  {replies.data?.conversations.slice(0, 4).map((c) => {
-                    const who =
-                      c.leads[0]?.name ?? c.lastFrom?.name ?? c.lastFrom?.address ?? c.participants[0] ?? 'Unknown';
-                    return (
-                      <li key={c.id}>
-                        <Link className="reply-row" to={`${base}/inbox?c=${c.id}`}>
-                          <LeadAvatar name={who} />
-                          <span className="reply-row__text">
-                            <span className="reply-row__top">
-                              <span className="reply-row__who">{who}</span>
-                              <time className="reply-row__when" dateTime={c.lastMessageAt}>
-                                {ago(c.lastMessageAt)}
-                              </time>
-                            </span>
-                            <span className="reply-row__subject">{c.subject || '(no subject)'}</span>
-                            {c.preview ? <span className="reply-row__preview">{c.preview}</span> : null}
-                          </span>
-                        </Link>
-                      </li>
-                    );
-                  })}
+              ) : (
+                <ul className="attention">
+                  {attention.map((a) => (
+                    <li key={a.key} className="attention__item" data-tone={a.tone}>
+                      <span className="attention__icon">{a.icon}</span>
+                      <div className="attention__text">
+                        <p className="attention__title">{a.title}</p>
+                        <p className="attention__detail">{a.detail}</p>
+                      </div>
+                      <Link className="btn btn--secondary btn--small" to={a.to}>
+                        {a.action}
+                      </Link>
+                    </li>
+                  ))}
                 </ul>
-              </div>
-            ) : null}
-          </section>
+              )}
+
+              {can.has('inbox.read') && (replies.data?.conversations.length ?? 0) > 0 ? (
+                <div className="home__replies">
+                  <div className="card__head">
+                    <h3 className="home__sub">Latest unread replies</h3>
+                    <Link className="link" to={`${base}/inbox?unread=1`}>
+                      All replies
+                    </Link>
+                  </div>
+                  <ul className="reply-list">
+                    {replies.data?.conversations.slice(0, 4).map((c) => {
+                      const who =
+                        c.leads[0]?.name ?? c.lastFrom?.name ?? c.lastFrom?.address ?? c.participants[0] ?? 'Unknown';
+                      return (
+                        <li key={c.id}>
+                          <Link className="reply-row" to={`${base}/inbox?c=${c.id}`}>
+                            <LeadAvatar name={who} />
+                            <span className="reply-row__text">
+                              <span className="reply-row__top">
+                                <span className="reply-row__who">{who}</span>
+                                <time className="reply-row__when" dateTime={c.lastMessageAt}>
+                                  {ago(c.lastMessageAt)}
+                                </time>
+                              </span>
+                              <span className="reply-row__subject">{c.subject || '(no subject)'}</span>
+                              {c.preview ? <span className="reply-row__preview">{c.preview}</span> : null}
+                            </span>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
+
+            {can.has('activity.view') ? <RecentActivity workspaceId={workspace.id} /> : null}
+          </div>
 
           <aside className="home__side" aria-label="Workspace at a glance">
+            {onboarding ? <GettingStarted steps={steps} /> : null}
+
             {sending.data ? (
               <section className="panel" aria-labelledby="sending-title">
                 <div className="card__head">
@@ -397,22 +385,47 @@ export function WorkspaceHomePage() {
                     <dd className="num">{n(sending.data.counts.scheduled)}</dd>
                   </div>
                   <div>
-                    <dt>Waiting</dt>
+                    <dt>
+                      <HourglassIcon aria-hidden /> Waiting
+                    </dt>
                     <dd className="num">{n(sending.data.counts.waiting)}</dd>
                   </div>
-                  <div>
-                    <dt>On hold</dt>
+                  <div data-warn={sending.data.counts.held > 0 || undefined}>
+                    <dt>
+                      <PauseIcon aria-hidden /> On hold
+                    </dt>
                     <dd className="num">{n(sending.data.counts.held)}</dd>
                   </div>
-                  <div>
-                    <dt>Uncertain</dt>
+                  <div data-down={sending.data.counts.unknown > 0 || undefined}>
+                    <dt>
+                      <MailQuestionIcon aria-hidden /> Uncertain
+                    </dt>
                     <dd className="num">{n(sending.data.counts.unknown)}</dd>
                   </div>
                 </dl>
+                <div className="sending-limit">
+                  <p className="sending-limit__text">
+                    <span>Daily limit</span>
+                    <span className="num">
+                      {n(sending.data.reserved24h)} of {n(sending.data.dailyLimit)} reserved in the last 24 hours
+                    </span>
+                  </p>
+                  <span className="sending-limit__track" aria-hidden="true">
+                    <span
+                      className="sending-limit__fill"
+                      style={
+                        {
+                          '--share': String(
+                            sending.data.dailyLimit > 0
+                              ? Math.min(1, sending.data.reserved24h / sending.data.dailyLimit)
+                              : 0,
+                          ),
+                        } as CSSProperties
+                      }
+                    />
+                  </span>
+                </div>
                 <p className="panel__fine">{sending.data.outboundExplanation}</p>
-                <p className="panel__fine">
-                  Daily limit {n(sending.data.dailyLimit)}, {n(sending.data.reserved24h)} reserved in the last 24 hours.
-                </p>
               </section>
             ) : sending.isError ? (
               <ErrorNotice error={sending.error} onRetry={() => void sending.refetch()} />
@@ -420,14 +433,15 @@ export function WorkspaceHomePage() {
               <section className="panel panel--placeholder" aria-hidden="true" />
             )}
 
-            <section className="panel" aria-labelledby="glance-title">
+            <section className="panel home__glance" aria-labelledby="glance-title">
               <h2 id="glance-title" className="card__title">
-                Workspace
+                Workspace statistics
               </h2>
               <ul className="glance">
                 {can.has('leads.view') ? (
                   <li>
                     <Link to={`${base}/leads`}>
+                      <LeadsIcon aria-hidden />
                       <span>Leads</span>
                       <span className="num">{facets.data ? n(facets.data.active) : '–'}</span>
                     </Link>
@@ -436,6 +450,7 @@ export function WorkspaceHomePage() {
                 {can.has('mailboxes.view') ? (
                   <li>
                     <Link to={`${base}/mailboxes`}>
+                      <MailboxIcon aria-hidden />
                       <span>Mailboxes connected</span>
                       <span className="num">
                         {mailboxes.data ? `${n(mailboxes.data.connected)} of ${n(mailboxes.data.total)}` : '–'}
@@ -446,6 +461,7 @@ export function WorkspaceHomePage() {
                 {can.has('campaigns.view') ? (
                   <li>
                     <Link to={`${base}/campaigns`}>
+                      <CampaignIcon aria-hidden />
                       <span>Campaigns sending</span>
                       <span className="num">
                         {campaigns.data ? `${n(running)} of ${n(campaigns.data.campaigns.length)}` : '–'}
@@ -455,29 +471,102 @@ export function WorkspaceHomePage() {
                 ) : null}
                 <li>
                   <Link to={`${base}/team`}>
+                    <TeamIcon aria-hidden />
                     <span>Team</span>
                     <span className="num">{plural(workspace.memberCount, 'member')}</span>
                   </Link>
                 </li>
               </ul>
             </section>
-
-            {can.has('activity.view') ? <RecentActivity workspaceId={workspace.id} /> : null}
           </aside>
         </div>
-      ) : null}
+      )}
     </div>
+  );
+}
+
+interface Step {
+  key: string;
+  done: boolean;
+  title: string;
+  text: string;
+  to: string;
+  action: string;
+  icon: ReactNode;
+  shown: boolean;
+  known: boolean;
+}
+
+/**
+ * The set-up checklist: a ring with the share done, each step with its real
+ * state, and one primary action on the first open step. Other open steps keep
+ * a plain link so every step stays reachable in any order.
+ */
+function GettingStarted({ steps }: { steps: Step[] }) {
+  const done = steps.filter((s) => s.done).length;
+  const next = steps.find((s) => !s.done);
+  const share = steps.length === 0 ? 0 : done / steps.length;
+  return (
+    <section className="panel setup" aria-labelledby="onboard-title">
+      <div className="setup__head">
+        <svg className="setup__ring" viewBox="0 0 44 44" aria-hidden="true">
+          <circle className="setup__ring-track" cx="22" cy="22" r="18" pathLength={100} />
+          <circle
+            className="setup__ring-fill"
+            cx="22"
+            cy="22"
+            r="18"
+            pathLength={100}
+            style={{ '--progress': String(100 - share * 100) } as CSSProperties}
+          />
+        </svg>
+        <div>
+          <h2 id="onboard-title" className="card__title">
+            Get set up
+          </h2>
+          <p className="setup__count">
+            {done} of {steps.length} done. Nothing sends until you approve and confirm.
+          </p>
+        </div>
+      </div>
+      <ol className="setup__steps">
+        {steps.map((s, i) => (
+          <li key={s.key} className="setup__step" data-done={s.done || undefined} data-next={s === next || undefined}>
+            <span className="setup__mark" aria-hidden="true">
+              {s.done ? <CheckIcon aria-hidden /> : String(i + 1)}
+            </span>
+            <div className="setup__text">
+              <h3>
+                {s.title}
+                <span className="visually-hidden">{s.done ? ' (done)' : ' (not done yet)'}</span>
+              </h3>
+              <p>{s.text}</p>
+              {s.done ? null : s === next ? (
+                <Link className="btn btn--primary btn--small setup__action" to={s.to}>
+                  {s.icon}
+                  {s.action}
+                </Link>
+              ) : (
+                <Link className="link setup__link" to={s.to}>
+                  {s.action}
+                </Link>
+              )}
+            </div>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 
 function RecentActivity({ workspaceId }: { workspaceId: string }) {
   const recent = useQuery({
     queryKey: ['workspace', workspaceId, 'activity', 'recent'],
-    queryFn: () => getActivity(workspaceId, undefined, 5),
+    queryFn: () => getActivity(workspaceId, undefined, 8),
     refetchInterval: 30_000,
   });
   return (
-    <section className="panel" aria-labelledby="recent-title">
+    <section className="panel home__recent" aria-labelledby="recent-title">
       <div className="card__head">
         <h2 id="recent-title" className="card__title">
           Recent activity
@@ -495,8 +584,11 @@ function RecentActivity({ workspaceId }: { workspaceId: string }) {
       ) : (
         <ul className="recent">
           {recent.data.entries.map((entry) => (
-            <li key={entry.id}>
-              <strong>{entry.actionLabel}</strong> <span className="faint">by {entry.actor}</span>{' '}
+            <li key={entry.id} className="recent__item">
+              <span className="recent__dot" aria-hidden="true" />
+              <span className="recent__text">
+                <strong>{entry.actionLabel}</strong> <span className="faint">by {entry.actor}</span>
+              </span>
               <time className="recent__when" dateTime={entry.occurredAt}>
                 {ago(entry.occurredAt)}
               </time>

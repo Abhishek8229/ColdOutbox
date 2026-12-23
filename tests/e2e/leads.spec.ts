@@ -5,7 +5,7 @@
  * Synthetic files only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openProfile, signInAs, test, openSection } from './fixtures.ts';
+import { expect, openProfile, openSection, settle, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 import type { Page } from '@playwright/test';
 
@@ -31,6 +31,25 @@ async function finishImport(page: Page, source = 'Synthetic supplier') {
   await page.getByLabel('Lead source (Required)').fill(source);
   await page.getByRole('button', { name: /^Import \d/ }).click();
   await expect(page.getByRole('heading', { name: 'Imported' })).toBeVisible({ timeout: 30_000 });
+}
+
+/** Every facet (lists, needs attention, sources, tags, imports and the rest) sits in the Filters popover. */
+async function openFilters(page: Page) {
+  await page.getByRole('button', { name: /^Filters/ }).click();
+  const filters = page.getByRole('navigation', { name: 'Lead views and filters' });
+  await expect(filters).toBeVisible();
+  return filters;
+}
+
+async function closeFilters(page: Page) {
+  await page.getByRole('button', { name: 'Close filters' }).click();
+  await expect(page.getByRole('navigation', { name: 'Lead views and filters' })).toBeHidden();
+}
+
+/** Stages and lists, Export and Check domains are in the More actions menu beside Add a lead. */
+async function openMore(page: Page) {
+  await page.getByRole('button', { name: 'More actions' }).click();
+  await expect(page.getByRole('region', { name: 'More actions' })).toBeVisible();
 }
 
 test.describe('importing leads', () => {
@@ -143,7 +162,7 @@ test.describe('refused files', () => {
 });
 
 test.describe('the lead table', () => {
-  test('sorts, pages and filters by the sidebar counts @desktop-only', async ({ page, google }) => {
+  test('sorts, pages and filters by the facet counts @desktop-only', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('kira'));
     const rows = ['Email,Company,Job Title,Tags'];
     for (let i = 0; i < 60; i += 1)
@@ -162,11 +181,9 @@ test.describe('the lead table', () => {
       'ascending',
     );
     await expect(page.locator('.grid--leads tbody tr').first()).toContainText('p000@co0.example');
-    await page
-      .getByRole('navigation', { name: 'Lead views and filters' })
-      .getByRole('button', { name: /^odd/ })
-      .click();
+    await (await openFilters(page)).getByRole('button', { name: /^odd/ }).click();
     await expect(page.getByText('1–30 of 30')).toBeVisible();
+    await closeFilters(page);
     await expect(page.getByRole('list', { name: 'Active filters' })).toContainText('Tag: odd');
     await page.getByRole('button', { name: 'Remove filter Tag: odd' }).click();
     await expect(page.getByText('1–50 of 60')).toBeVisible();
@@ -202,12 +219,21 @@ test.describe('who can see and import leads', () => {
       await expect(page.getByRole('list', { name: 'Members' })).toBeVisible();
       await expect(page.getByText('Loading invitations')).toHaveCount(0);
       // A fresh page, so the link field cannot still show the previous invitation.
+      await settle(page);
       await page.reload();
       const who = syntheticIdentity(label);
-      await page.getByLabel('Google account email').fill(who.email);
-      await page.getByLabel('Role', { exact: true }).selectOption({ label: role });
-      await page.getByRole('button', { name: 'Create invitation link' }).click();
-      const link = await page.getByLabel('Invitation link').inputValue();
+      await page.getByRole('button', { name: 'Invite member' }).click();
+      const invite = page.getByRole('dialog', { name: 'Invite member' });
+      await expect(invite).toBeVisible();
+      await invite.getByLabel('Google account email').fill(who.email);
+      await invite.getByLabel('Role', { exact: true }).selectOption({ label: role });
+      await invite.getByRole('button', { name: 'Create invitation link' }).click();
+      const linkField = invite.getByLabel('Invitation link');
+      await expect(linkField).toHaveValue(/\/invite#[A-Za-z0-9_-]{43}$/);
+      const link = await linkField.inputValue();
+      // The link is shown once; closing the dialog returns to the team lists.
+      await invite.getByRole('button', { name: 'Done' }).click();
+      await expect(invite).toBeHidden();
       const profile = await openProfile(browser, baseURL ?? '', problems);
       try {
         profile.google.as(who);
@@ -227,6 +253,7 @@ test.describe('who can see and import leads', () => {
           await profile.page.keyboard.press('Escape');
         } else {
           await expect(profile.page.getByRole('link', { name: 'Leads', exact: true })).toHaveCount(0);
+          await settle(profile.page);
           await profile.page.goto(`${new URL(profile.page.url()).pathname}/leads`);
           await expect(profile.page.getByRole('heading', { name: 'Your role does not include leads.' })).toBeVisible();
           await expectAccessible(profile.page);
@@ -250,18 +277,18 @@ test.describe('lead safety', () => {
     await openSection(page, 'Leads');
     // Domain checks run in the background with fixed test answers; the counts refresh on reload.
     await expect(async () => {
+      await settle(page);
       await page.reload();
       await expect(page.getByText(/Domains checked: 3/)).toBeVisible({ timeout: 2_000 });
     }).toPass({ timeout: 30_000 });
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
-    // On a phone the filters start folded away.
-    const phone = test.info().project.name === 'phone';
-    if (phone) await page.getByText('Lists and filters', { exact: true }).click();
-    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    // The facets are in the Filters popover on every screen size.
+    const sidebar = await openFilters(page);
     await sidebar.getByRole('button', { name: /Domain cannot receive mail/ }).click();
     const table = page.getByRole('region', { name: /^Leads, 2 results/ });
     await expect(table).toContainText('Domain not found');
     await expect(table).toContainText('Refuses mail');
+    await closeFilters(page);
     await expectAccessible(page);
 
     await page.getByRole('button', { name: 'Remove filter Domain cannot receive mail' }).click();
@@ -341,6 +368,7 @@ test.describe('working with leads', () => {
     await expect(page.getByRole('region', { name: /^Leads, 4 results/ })).toBeVisible();
 
     const download = page.waitForEvent('download');
+    await openMore(page);
     await page.getByRole('button', { name: 'Export 4 leads' }).click();
     const file = await download;
     const csv = Buffer.concat((await (await file.createReadStream()).toArray()) as Buffer[]).toString('utf8');
@@ -351,6 +379,7 @@ test.describe('working with leads', () => {
     expect(csv.split('\r\n').filter((l) => l.trim() !== '')).toHaveLength(5);
 
     // Stages are the workspace's own and can be added and renamed.
+    if (!(await page.getByRole('link', { name: 'Stages and lists' }).isVisible())) await openMore(page);
     await page.getByRole('link', { name: 'Stages and lists' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Stages and lists' })).toBeVisible();
     const stages = page.getByRole('region', { name: 'Stages' });
@@ -416,8 +445,7 @@ test.describe('importing the same file again', () => {
     await expectAccessible(page);
 
     await openSection(page, 'Leads');
-    if (test.info().project.name === 'phone') await page.getByText('Lists and filters', { exact: true }).click();
-    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    const sidebar = await openFilters(page);
     // Two imports of repeat.csv, each with its own time.
     await expect(sidebar.getByRole('button', { name: /^repeat\.csv/ })).toHaveCount(2);
     await expect(
@@ -445,15 +473,14 @@ test.describe('lists from the lead table', () => {
     await finishImport(page);
     await openSection(page, 'Leads');
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toBeVisible();
-    if (phone) await page.getByText('Lists and filters', { exact: true }).click();
-    const sidebar = page.getByRole('navigation', { name: 'Lead views and filters' });
+    const sidebar = await openFilters(page);
     await expect(sidebar.getByText('No lists yet.', { exact: false })).toBeVisible();
     await expect(sidebar.getByRole('button', { name: 'Create' })).toBeDisabled();
     await sidebar.getByLabel('New list name').fill('Warm intros');
     await sidebar.getByRole('button', { name: 'Create' }).click();
     await expect(sidebar.getByRole('status').filter({ hasText: 'List “Warm intros” created' })).toBeVisible();
     await expect(sidebar.getByRole('button', { name: /^Warm intros/ })).toBeVisible();
-    if (phone) await page.getByText('Lists and filters', { exact: true }).click();
+    await closeFilters(page);
 
     // One lead, from its panel.
     await page.getByRole('button', { name: /^One one@l\.example/ }).click();
@@ -490,17 +517,15 @@ test.describe('lists from the lead table', () => {
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Batch A');
 
     if (!phone) {
-      // The filter column can be hidden to give the table the whole width.
-      await page.getByRole('button', { name: 'Hide filters' }).click();
-      await expect(sidebar).toBeHidden();
-      await page.getByRole('button', { name: 'Show filters' }).click();
-      await expect(sidebar).toBeVisible();
-      // Review finding: hidden on desktop must never mean unreachable on a narrow screen.
-      await page.getByRole('button', { name: 'Hide filters' }).click();
+      // The filters live in a popover, so the table always has the whole width; they open and close from
+      // the Filters button. Review finding: on a narrow screen they must stay reachable too.
+      await openFilters(page);
+      await closeFilters(page);
       await page.setViewportSize({ width: 390, height: 844 });
-      await expect(page.getByText('Lists and filters', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Filters/ })).toBeVisible();
+      await openFilters(page);
+      await closeFilters(page);
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.getByRole('button', { name: 'Show filters' }).click();
     }
 
     // Review finding: "New list…" chosen for Add never carries into Remove.

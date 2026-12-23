@@ -4,6 +4,7 @@ import { getCredits } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { useDocumentTitle } from '../components/common.tsx';
 import {
+  BookIcon,
   CampaignIcon,
   ExternalIcon,
   ImportIcon,
@@ -15,6 +16,18 @@ import {
 } from '../components/icons.ts';
 
 const DOCS = 'https://github.com/Abhishek8229/ColdOutbox/blob/main';
+
+/** Documents that exist in the repository. */
+const DOC_LINKS: [string, string][] = [
+  ['Overview and setup', 'README.md'],
+  ['Mailboxes', 'docs/mailboxes.md'],
+  ['Campaigns', 'docs/campaigns.md'],
+  ['Sending, stops and holds', 'docs/sending.md'],
+  ['Deliverability', 'docs/deliverability.md'],
+  ['AI and results', 'docs/ai-and-results.md'],
+  ['Credits and payments', 'docs/credits-and-payments.md'],
+  ['Security', 'SECURITY.md'],
+];
 
 const GUIDES: { icon: typeof MailboxIcon; title: string; points: string[]; doc: string; to: string; label: string }[] =
   [
@@ -101,30 +114,32 @@ export function HelpPage() {
   });
   const contact = credits.data?.payments.supportContact ?? null;
   return (
-    <div className="stack">
+    <div className="stack sec-narrow sec-help">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Help and support</h1>
           <p className="tool-head__lead">
-            Short guides to the parts that matter most, with the full documentation one click away.
+            Short guides to the parts that matter most, with the full documentation a click away.
           </p>
         </div>
       </header>
-      <ul className="guide-grid" aria-label="Guides">
+      <ul className="sec-guides" aria-label="Guides">
         {GUIDES.map((g) => {
           const Icon = g.icon;
           return (
-            <li key={g.title} className="guide">
-              <h2>
-                <Icon aria-hidden />
+            <li key={g.title} className="sec-guide">
+              <h2 className="sec-guide__title">
+                <span className="sec-guide__icon" aria-hidden="true">
+                  <Icon />
+                </span>
                 {g.title}
               </h2>
-              <ul>
+              <ul className="sec-guide__points">
                 {g.points.map((p) => (
                   <li key={p}>{p}</li>
                 ))}
               </ul>
-              <div className="actions">
+              <div className="actions sec-guide__actions">
                 <Link className="btn btn--secondary btn--small" to={`/w/${workspace.id}/${g.to}`}>
                   {g.label}
                 </Link>
@@ -142,28 +157,37 @@ export function HelpPage() {
           );
         })}
       </ul>
-      <section className="settings-rows" aria-labelledby="help-support">
-        <div className="settings-row">
-          <div className="settings-row__label">
-            <h2 id="help-support">
-              <SupportIcon aria-hidden className="inline-icon" /> Support
-            </h2>
-            <p>Who to contact about this server.</p>
-          </div>
-          <div className="settings-row__value">
-            {contact ? (
-              <p>
-                The operator of this ColdOutbox server lists <strong>{contact}</strong> for help with payments and
-                accounts.
-              </p>
-            ) : (
-              <p>
-                This server is run by whoever installed it. ColdOutbox is open source, so the project itself has no
-                support desk. Ask the person or team that gave you access.
-              </p>
-            )}
-          </div>
-        </div>
+      <section className="sec-panel" aria-labelledby="help-docs">
+        <h2 id="help-docs" className="sec-panel__title">
+          <BookIcon aria-hidden className="inline-icon" /> Documentation
+        </h2>
+        <ul className="sec-docs">
+          {DOC_LINKS.map(([title, path]) => (
+            <li key={path}>
+              <a href={`${DOCS}/${path}`} rel="noopener noreferrer" target="_blank" className="sec-doc">
+                <span className="sec-doc__title">{title}</span>
+                <span className="sec-doc__path">{path}</span>
+                <ExternalIcon aria-hidden />
+                <span className="visually-hidden"> (opens in a new tab)</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="sec-panel" aria-labelledby="help-support">
+        <h2 id="help-support" className="sec-panel__title">
+          <SupportIcon aria-hidden className="inline-icon" /> Support
+        </h2>
+        {contact ? (
+          <p>
+            The operator of this ColdOutbox server lists <strong>{contact}</strong> for help with payments and accounts.
+          </p>
+        ) : (
+          <p>
+            This server is run by whoever installed it. ColdOutbox is open source, so the project itself has no support
+            desk. Ask the person or team that gave you access.
+          </p>
+        )}
       </section>
     </div>
   );

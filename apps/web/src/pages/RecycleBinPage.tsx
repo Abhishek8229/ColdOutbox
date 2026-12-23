@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import type { BulkResult, LeadListItem } from '@coldoutbox/contracts';
 import { applyBulk, previewBulk, queryLeads } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { RestoreIcon } from '../components/icons.ts';
 import { Badge, CheckBadges, n, plural } from '../components/leads.tsx';
 
 const binKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'recycle-bin'] as const;
@@ -30,6 +31,16 @@ export function RecycleBinPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<{ ids: string[]; preview: BulkResult } | null>(null);
   const [done, setDone] = useState('');
+  // Restored rows fade out before the list refreshes, so the change reads as the rows leaving.
+  const [leaving, setLeaving] = useState<Set<string>>(new Set());
+  const leaveTimer = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(leaveTimer.current);
+    },
+    [],
+  );
+  const doneRef = useRef<HTMLDivElement>(null);
 
   const list = useQuery({
     queryKey: [...binKey(workspace.id), q, page],
@@ -60,11 +71,20 @@ export function RecycleBinPage() {
         p.preview.matched,
         p.preview.selectionKey,
       ),
-    onSuccess: async (result) => {
+    onSuccess: (result, p) => {
       setPending(null);
       setSelected(new Set());
       setDone(`${plural(result.willChange, 'lead')} restored. Every block, hold and history entry stayed as it was.`);
-      await client.invalidateQueries({ queryKey: workspaceKey(workspace.id) });
+      setLeaving(new Set(p.ids));
+      window.clearTimeout(leaveTimer.current);
+      leaveTimer.current = window.setTimeout(() => {
+        // The restore keys fade out with their rows; keep focus on the confirmation instead of losing it.
+        const at = document.activeElement;
+        if (!at || at === document.body || at.closest('[data-leaving]')) doneRef.current?.focus();
+        void client.invalidateQueries({ queryKey: workspaceKey(workspace.id) }).then(() => {
+          setLeaving(new Set());
+        });
+      }, 220);
     },
   });
 
@@ -95,8 +115,8 @@ export function RecycleBinPage() {
         <div>
           <h1 className="tool-head__title">Recycle bin</h1>
           <p className="tool-head__lead">
-            Archived leads. They are out of lists, counts and campaigns but keep their history. Restoring brings a lead
-            back as it was; do-not-contact entries and holds stay in force.
+            Archived leads keep their history but sit out of lists, counts and campaigns. Restoring brings a lead back
+            as it was, and do-not-contact entries and holds stay in force.
           </p>
         </div>
         <Link className="btn btn--secondary" to={`/w/${workspace.id}/leads`}>
@@ -105,7 +125,7 @@ export function RecycleBinPage() {
       </header>
 
       {done ? (
-        <div className="notice notice--ok notice--dismissable" role="status">
+        <div ref={doneRef} tabIndex={-1} className="notice notice--ok notice--dismissable sec-done" role="status">
           <p>{done}</p>
           <button
             type="button"
@@ -120,18 +140,22 @@ export function RecycleBinPage() {
       ) : null}
 
       <form
-        className="filters-row"
+        className="toolbar sec-bin-bar"
+        role="search"
         onSubmit={(e) => {
           e.preventDefault();
           update({ q: search.trim() || null });
         }}
       >
-        <div className="field">
-          <label htmlFor={searchId}>Search archived leads</label>
+        <div className="toolbar__search sec-bin-bar__search">
+          <label htmlFor={searchId} className="visually-hidden">
+            Search archived leads
+          </label>
           <input
             id={searchId}
             className="input"
             type="search"
+            placeholder="Search archived leads"
             value={search}
             maxLength={200}
             onChange={(e) => {
@@ -139,20 +163,47 @@ export function RecycleBinPage() {
             }}
           />
         </div>
-        <button type="submit" className="btn btn--secondary btn--small">
+        <button type="submit" className="btn btn--secondary">
           Search
         </button>
-        {canRestore && selected.size > 0 ? (
+        {q ? (
           <button
             type="button"
-            className="btn btn--primary btn--small"
-            aria-busy={preview.isPending}
+            className="btn btn--ghost btn--small"
             onClick={() => {
-              if (!preview.isPending) preview.mutate([...selected]);
+              setSearch('');
+              update({ q: null });
             }}
           >
-            Restore {plural(selected.size, 'selected lead')}
+            Clear search
           </button>
+        ) : null}
+        <span className="toolbar__spacer" />
+        {canRestore && selected.size > 0 ? (
+          <div className="sec-selection" role="group" aria-label="Selected leads">
+            <p className="sec-selection__count">{plural(selected.size, 'lead')} selected</p>
+            <button
+              type="button"
+              className="btn btn--ghost btn--small"
+              onClick={() => {
+                setSelected(new Set());
+              }}
+            >
+              Clear selection
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary btn--small"
+              aria-busy={preview.isPending}
+              onClick={() => {
+                if (!preview.isPending) preview.mutate([...selected]);
+              }}
+            >
+              <RestoreIcon aria-hidden /> Restore {plural(selected.size, 'selected lead')}
+            </button>
+          </div>
+        ) : list.data && rows.length > 0 ? (
+          <p className="readout">{plural(list.data.total, 'archived lead')}</p>
         ) : null}
       </form>
       {preview.isError ? <p className="notice notice--error">{errorText(preview.error)}</p> : null}
@@ -165,10 +216,21 @@ export function RecycleBinPage() {
         <section className="empty-state" aria-labelledby="bin-empty">
           <h2 id="bin-empty">{q ? 'No archived lead matches.' : 'The recycle bin is empty.'}</h2>
           <p>Archive leads from the lead tracker. They wait here until someone restores them.</p>
+          {q ? (
+            <button
+              type="button"
+              className="btn btn--secondary btn--small"
+              onClick={() => {
+                setSearch('');
+                update({ q: null });
+              }}
+            >
+              Clear search
+            </button>
+          ) : null}
         </section>
       ) : (
         <>
-          <p className="readout">{plural(list.data.total, 'archived lead')}</p>
           <div className="table-scroll" role="region" aria-label="Archived leads" tabIndex={0}>
             <table className="grid">
               <thead>
@@ -199,7 +261,12 @@ export function RecycleBinPage() {
               </thead>
               <tbody>
                 {rows.map((r: LeadListItem) => (
-                  <tr key={r.id} data-selected={selected.has(r.id) || undefined}>
+                  <tr
+                    key={r.id}
+                    className="sec-bin-row"
+                    data-selected={selected.has(r.id) || undefined}
+                    data-leaving={leaving.has(r.id) || undefined}
+                  >
                     {canRestore ? (
                       <td className="cell-check">
                         <input
@@ -239,7 +306,7 @@ export function RecycleBinPage() {
                             if (!preview.isPending) preview.mutate([r.id]);
                           }}
                         >
-                          Restore
+                          <RestoreIcon aria-hidden /> Restore
                         </button>
                       </td>
                     ) : null}

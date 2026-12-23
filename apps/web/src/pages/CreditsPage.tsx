@@ -18,7 +18,9 @@ import {
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { CreditsIcon, ReceiptIcon, SparklesIcon } from '../components/icons.ts';
 import { Badge } from '../components/leads.tsx';
+import { EmptyArt } from '../components/protection.tsx';
 import { WritingTabs } from './WritingPage.tsx';
 
 export const creditsKey = (workspaceId: string) => ['workspace', workspaceId, 'credits'] as const;
@@ -42,23 +44,25 @@ export function CreditsPage() {
   });
   if (!can('credits.view')) {
     return (
-      <section className="empty-state" aria-labelledby="no-credits">
+      <section className="empty-state empty-state--art" aria-labelledby="no-credits">
+        <EmptyArt kind="credits" />
         <h1 id="no-credits">Your role does not include drafting units or purchases.</h1>
         <p>Manual writing and pasted text never need them.</p>
       </section>
     );
   }
   return (
-    <div className="stack">
-      <header className="page-head">
-        <h1>Credits and purchases</h1>
-        <p className="lead">
-          Drafting units pay for hosted AI drafts only. One usable new draft uses one unit; writing it again uses
-          another. Editing, writing by hand and pasting text from another tool are always free. A failed or empty draft
-          uses nothing.
-        </p>
-        <WritingTabs workspaceId={workspace.id} />
+    <div className="stack cr-page">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Credits and purchases</h1>
+          <p className="tool-head__lead">
+            Drafting units pay for hosted AI drafts only. Writing by hand, editing and pasting text from another tool
+            are always free.
+          </p>
+        </div>
       </header>
+      <WritingTabs workspaceId={workspace.id} />
       {overview.isPending ? (
         <SkeletonRows rows={5} label="Loading credits" />
       ) : overview.isError ? (
@@ -66,8 +70,17 @@ export function CreditsPage() {
       ) : (
         <>
           {can('billing.manage') ? <ReturnFromCheckout workspaceId={workspace.id} /> : null}
-          <Trial workspaceId={workspace.id} o={overview.data} />
-          <Balances o={overview.data} />
+          <div className="cr-overview">
+            <Trial workspaceId={workspace.id} o={overview.data} />
+            <Balances o={overview.data} />
+          </div>
+          <ul className="cr-rules" aria-label="How drafting units are used">
+            <li>One usable new draft uses one unit; writing it again uses another.</li>
+            <li>A failed or empty draft uses nothing.</li>
+            <li>
+              Who pays is shown before each draft is written, and a request never switches to another way of paying.
+            </li>
+          </ul>
           {overview.data.pending.length > 0 ? <Pending workspaceId={workspace.id} o={overview.data} /> : null}
           {can('billing.manage') ? <Buy workspaceId={workspace.id} o={overview.data} /> : null}
           {can('billing.manage') ? <Orders workspaceId={workspace.id} /> : null}
@@ -78,11 +91,31 @@ export function CreditsPage() {
   );
 }
 
-function Stat({ label, value }: { label: string; value: number }) {
+/** The figure people look for first, with its parts beside it. */
+function Balance({
+  left,
+  leftLabel,
+  parts,
+  label,
+}: {
+  left: number;
+  leftLabel: string;
+  parts: { label: string; value: number }[];
+  label: string;
+}) {
   return (
-    <div className="stat">
-      <dt>{label}</dt>
-      <dd>{value.toLocaleString('en')}</dd>
+    <div className="cr-balance">
+      <p className="cr-balance__left">
+        <strong>{left.toLocaleString('en')}</strong> <span>{leftLabel}</span>
+      </p>
+      <dl className="cr-balance__parts" aria-label={label}>
+        {parts.map((p) => (
+          <div key={p.label}>
+            <dt>{p.label}</dt>
+            <dd>{p.value.toLocaleString('en')}</dd>
+          </div>
+        ))}
+      </dl>
     </div>
   );
 }
@@ -114,24 +147,29 @@ function Trial({ workspaceId, o }: { workspaceId: string; o: CreditsOverview }) 
   const used = t.balance.consumed;
   const granted = t.balance.available + t.balance.reserved + t.balance.consumed + t.balance.frozen;
   return (
-    <section className="card" aria-labelledby="trial-title">
+    <section className="card cr-card" data-kind="trial" aria-labelledby="trial-title">
       <div className="card__head">
-        <h2 id="trial-title" className="card__title">
+        <h2 id="trial-title" className="card__title cr-card__title">
+          <SparklesIcon size={16} aria-hidden="true" />
           Free trial
         </h2>
         <Badge tone={tone}>{label[t.state]}</Badge>
       </div>
-      <p>{t.explanation}</p>
       {granted > 0 ? (
-        <dl className="stats stats--compact" aria-label="Free trial drafts in this workspace">
-          <Stat label="Received" value={granted} />
-          <Stat label="Used" value={used} />
-          <Stat label="In progress" value={t.balance.reserved} />
-          <Stat label="Left" value={t.balance.available} />
-        </dl>
+        <Balance
+          left={t.balance.available}
+          leftLabel={t.balance.available === 1 ? 'free draft left' : 'free drafts left'}
+          label="Free trial drafts in this workspace"
+          parts={[
+            { label: 'Received', value: granted },
+            { label: 'Used', value: used },
+            { label: 'In progress', value: t.balance.reserved },
+          ]}
+        />
       ) : null}
+      <p className="cr-card__text">{t.explanation}</p>
       {granted > 0 && t.balance.available === 0 && t.balance.reserved === 0 ? (
-        <div className="well">
+        <div className="cr-after">
           <p>
             <strong>All free trial drafts are used.</strong> You can keep going without paying anything:
           </p>
@@ -181,26 +219,28 @@ function Trial({ workspaceId, o }: { workspaceId: string; o: CreditsOverview }) 
 function Balances({ o }: { o: CreditsOverview }) {
   const p = o.purchased;
   return (
-    <section className="card" aria-labelledby="units-title">
+    <section className="card cr-card" data-kind="purchased" aria-labelledby="units-title">
       <div className="card__head">
-        <h2 id="units-title" className="card__title">
+        <h2 id="units-title" className="card__title cr-card__title">
+          <CreditsIcon size={16} aria-hidden="true" />
           Purchased drafting units
         </h2>
         <Badge tone={o.hosted.available ? 'ok' : 'muted'}>
           {o.hosted.mode === 'off' ? 'Hosted AI off' : o.hosted.available ? 'Usable now' : 'Not usable now'}
         </Badge>
       </div>
-      <dl className="stats stats--compact" aria-label="Purchased drafting units">
-        <Stat label="Left" value={p.available} />
-        <Stat label="In progress" value={p.reserved} />
-        <Stat label="Used" value={p.consumed} />
-        <Stat label="Held in a dispute" value={p.frozen} />
-      </dl>
-      {o.hosted.reason ? <p className="faint">{o.hosted.reason}</p> : null}
-      <p className="faint">
-        Units belong to this workspace and never expire on their own. Who pays for each draft is shown before it is
-        written, and a request never switches to another way of paying.
-      </p>
+      <Balance
+        left={p.available}
+        leftLabel={p.available === 1 ? 'unit left' : 'units left'}
+        label="Purchased drafting units"
+        parts={[
+          { label: 'In progress', value: p.reserved },
+          { label: 'Used', value: p.consumed },
+          { label: 'Held in a dispute', value: p.frozen },
+        ]}
+      />
+      {o.hosted.reason ? <p className="cr-card__text">{o.hosted.reason}</p> : null}
+      <p className="faint">Units belong to this workspace and never expire on their own.</p>
     </section>
   );
 }
@@ -233,14 +273,18 @@ function Pending({ workspaceId, o }: { workspaceId: string; o: CreditsOverview }
         be read again, or an owner can close it and get the unit back.
         {o.payments.supportContact ? ` Questions: ${o.payments.supportContact}.` : ''}
       </p>
-      <ul className="plain-list">
+      <ul className="cr-pending">
         {o.pending.map((t) => (
-          <li key={t.id} className="pending-row">
-            <span>
-              <strong>{t.statusText}</strong> · {t.step ? STEP_LABELS[t.step] : 'Draft'}
-              {t.campaignName ? ` · ${t.campaignName}` : ''} · {AI_PAYER_TEXT[t.payer].label} ·{' '}
-              <span className="faint">{formatDateTime(t.createdAt)}</span>
-            </span>
+          <li key={t.id} className="cr-pending__row">
+            <div>
+              <strong>{t.statusText}</strong>
+              <p className="meta-line">
+                <span>{t.step ? STEP_LABELS[t.step] : 'Draft'}</span>
+                {t.campaignName ? <span>{t.campaignName}</span> : null}
+                <span>{AI_PAYER_TEXT[t.payer].label}</span>
+                <span>{formatDateTime(t.createdAt)}</span>
+              </p>
+            </div>
             <span className="actions">
               {t.checkable ? (
                 <button
@@ -316,7 +360,7 @@ function Buy({ workspaceId, o }: { workspaceId: string; o: CreditsOverview }) {
         </Badge>
       </div>
       {!o.payments.available ? (
-        <p className="faint">{o.payments.reason}</p>
+        <p className="quiet-empty">{o.payments.reason}</p>
       ) : (
         <form
           className="stack stack--tight"
@@ -325,10 +369,10 @@ function Buy({ workspaceId, o }: { workspaceId: string; o: CreditsOverview }) {
             setConfirming(true);
           }}
         >
-          <fieldset className="pack-list">
+          <fieldset className="cr-packs">
             <legend className="subhead">Choose a one-time pack</legend>
             {o.payments.packs.map((p) => (
-              <label key={p.id} className="pack">
+              <label key={p.id} className="cr-pack">
                 <input
                   type="radio"
                   name={name}
@@ -337,8 +381,12 @@ function Buy({ workspaceId, o }: { workspaceId: string; o: CreditsOverview }) {
                   onChange={() => {
                     setPack(p.id);
                   }}
-                />{' '}
-                <strong>{p.label}</strong> · {p.units.toLocaleString('en')} drafting units · {p.priceText}
+                />
+                <span className="cr-pack__name">{p.label}</span>
+                <span className="cr-pack__units">
+                  <strong>{p.units.toLocaleString('en')}</strong> drafting units
+                </span>
+                <span className="cr-pack__price">{p.priceText}</span>
               </label>
             ))}
           </fieldset>
@@ -446,7 +494,8 @@ function Orders({ workspaceId }: { workspaceId: string }) {
   return (
     <section className="card" aria-labelledby="orders-title">
       <div className="card__head">
-        <h2 id="orders-title" className="card__title">
+        <h2 id="orders-title" className="card__title cr-card__title">
+          <ReceiptIcon size={16} aria-hidden="true" />
           Purchases and receipts
         </h2>
       </div>
@@ -455,7 +504,7 @@ function Orders({ workspaceId }: { workspaceId: string }) {
       ) : list.isError ? (
         <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
       ) : list.data.orders.length === 0 ? (
-        <p className="faint">No purchases yet.</p>
+        <p className="quiet-empty">No purchases yet.</p>
       ) : (
         <div className="table-scroll" tabIndex={0} role="region" aria-label="Purchases">
           <table className="grid">
@@ -626,7 +675,7 @@ function History({ workspaceId }: { workspaceId: string }) {
       ) : list.isError ? (
         <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
       ) : list.data.entries.length === 0 ? (
-        <p className="faint">No units have been added or used yet.</p>
+        <p className="quiet-empty">No units have been added or used yet.</p>
       ) : (
         <div className="table-scroll table-scroll--short" tabIndex={0} role="region" aria-label="Usage history">
           <table className="grid">
@@ -650,9 +699,13 @@ function History({ workspaceId }: { workspaceId: string }) {
                   <td>{e.pool === 'trial' ? 'Free trial' : 'Purchased'}</td>
                   <td>
                     {e.kindText}
-                    {e.step ? ` · ${STEP_LABELS[e.step]}` : ''}
-                    {e.campaignName ? ` · ${e.campaignName}` : ''}
-                    {e.receiptNumber ? ` · ${e.receiptNumber}` : ''}
+                    {e.step || e.campaignName || e.receiptNumber ? (
+                      <span className="meta-line cr-history__meta">
+                        {e.step ? <span>{STEP_LABELS[e.step]}</span> : null}
+                        {e.campaignName ? <span>{e.campaignName}</span> : null}
+                        {e.receiptNumber ? <span className="cell-mono">{e.receiptNumber}</span> : null}
+                      </span>
+                    ) : null}
                     {e.taskStatusText && e.kind === 'reserve' ? (
                       <span className="cell-sub">Request: {e.taskStatusText}</span>
                     ) : null}

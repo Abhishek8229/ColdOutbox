@@ -7,9 +7,11 @@ import {
   BLOCKLIST_ERROR_TEXT,
   BLOCKLIST_TEXT,
   CHECK_LABELS,
+  HEALTH_CHECKS,
   READINESS_DISCLAIMER,
   READINESS_OVERALL_TEXT,
   isDkimSelector,
+  type CheckStatus,
   type ReadinessItemStatus,
 } from '@coldoutbox/core';
 import {
@@ -24,8 +26,20 @@ import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
+import {
+  AlertIcon,
+  CircleCheckIcon,
+  CircleDashedIcon,
+  CircleXIcon,
+  GlobeIcon,
+  HandIcon,
+  MailIcon,
+  MailXIcon,
+  RefreshIcon,
+  TargetIcon,
+} from '../components/icons.ts';
 import { Badge, n, plural, type Tone } from '../components/leads.tsx';
-import { CheckBadge, EventList, HoldList } from '../components/protection.tsx';
+import { CheckBadge, EmptyArt, EventList, HoldList, StatTiles } from '../components/protection.tsx';
 import { ago, providerLabel } from '../mail-text.ts';
 
 export const deliverabilityKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'deliverability'] as const;
@@ -43,6 +57,23 @@ const OVERALL_TONE: Record<MailboxReadinessView['readiness']['overall'], Tone> =
   incomplete: 'muted',
   no_known_problems: 'ok',
 };
+
+/** Status icon beside a record row; the badge next to it carries the words. */
+function CheckIcon({ status }: { status: CheckStatus | 'not_checked' }) {
+  const Icon =
+    status === 'ok'
+      ? CircleCheckIcon
+      : status === 'warning'
+        ? AlertIcon
+        : status === 'missing' || status === 'incorrect'
+          ? CircleXIcon
+          : CircleDashedIcon;
+  return (
+    <span className="record__icon" data-status={status} aria-hidden="true">
+      <Icon size={18} />
+    </span>
+  );
+}
 
 /**
  * Deliverability (1.03, 1.17, 2.05, 2.07): each sending domain's published
@@ -85,20 +116,48 @@ export function DeliverabilityPage() {
   });
 
   const data = overview.data;
+  const hasDomains = Boolean(data && data.domains.length > 0);
   return (
-    <div className="stack">
-      <header className="page-head">
-        <h1>Deliverability</h1>
-        <p className="lead">
-          What your sending domains publish, what blocklist monitoring reports, and what stands between each mailbox and
-          sending. ColdOutbox shows the evidence it has and says when evidence is missing. It never invents a reputation
-          score.
-        </p>
-        <p>
-          <Link className="btn btn--secondary btn--small" to={`/w/${workspace.id}/deliverability/placement-tests`}>
+    <div className="stack dlv-page">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Deliverability</h1>
+          <p className="tool-head__lead">
+            Published records, blocklist results and holds for each sending domain. Evidence only, never a reputation
+            score.
+          </p>
+        </div>
+        <div className="actions">
+          <Link className="btn btn--secondary" to={`/w/${workspace.id}/deliverability/placement-tests`}>
+            <TargetIcon size={16} aria-hidden="true" />
             Manual placement tests
           </Link>
-        </p>
+          {data && hasDomains && canCheck && data.blocklist.mode !== 'off' && data.blocklist.configured ? (
+            <button
+              type="button"
+              className="btn btn--secondary"
+              aria-busy={blocklist.isPending}
+              onClick={() => {
+                if (!blocklist.isPending) blocklist.mutate();
+              }}
+            >
+              {blocklist.isPending ? 'Starting…' : 'Read blocklist results'}
+            </button>
+          ) : null}
+          {data && hasDomains && canCheck && data.dnsChecks !== 'off' ? (
+            <button
+              type="button"
+              className="btn btn--primary"
+              aria-busy={check.isPending}
+              onClick={() => {
+                if (!check.isPending) check.mutate();
+              }}
+            >
+              <RefreshIcon size={16} aria-hidden="true" />
+              {check.isPending ? 'Starting…' : 'Check domains now'}
+            </button>
+          ) : null}
+        </div>
       </header>
       <p className="visually-hidden" role="status" aria-live="polite">
         {announcement}
@@ -109,7 +168,8 @@ export function DeliverabilityPage() {
       ) : overview.isError ? (
         <ErrorNotice error={overview.error} onRetry={() => void overview.refetch()} />
       ) : !data || data.domains.length === 0 ? (
-        <section className="empty-state" aria-labelledby="no-domains">
+        <section className="empty-state empty-state--art" aria-labelledby="no-domains">
+          <EmptyArt kind="domain" chips={['SPF', 'DKIM', 'DMARC', 'MX']} />
           <h2 id="no-domains">No sending domains yet.</h2>
           <p>
             Domains appear here once a mailbox is connected. Their SPF, DKIM, DMARC and MX records are then checked
@@ -122,38 +182,40 @@ export function DeliverabilityPage() {
       ) : (
         <>
           <ModeNotices data={data} />
-          <div className="actions">
-            {canCheck && data.dnsChecks !== 'off' ? (
-              <button
-                type="button"
-                className="btn btn--primary"
-                aria-busy={check.isPending}
-                onClick={() => {
-                  if (!check.isPending) check.mutate();
-                }}
-              >
-                {check.isPending ? 'Starting…' : 'Check domains now'}
-              </button>
-            ) : null}
-            {canCheck && data.blocklist.mode !== 'off' && data.blocklist.configured ? (
-              <button
-                type="button"
-                className="btn btn--secondary"
-                aria-busy={blocklist.isPending}
-                onClick={() => {
-                  if (!blocklist.isPending) blocklist.mutate();
-                }}
-              >
-                {blocklist.isPending ? 'Starting…' : 'Read blocklist results'}
-              </button>
-            ) : null}
-          </div>
           {check.isError ? <p className="notice notice--error">{errorText(check.error)}</p> : null}
           {blocklist.isError ? <p className="notice notice--error">{errorText(blocklist.error)}</p> : null}
 
-          <section aria-labelledby="readiness-title" className="stack stack--tight">
-            <h2 id="readiness-title">Mailbox readiness</h2>
-            <p className="faint">{READINESS_DISCLAIMER}</p>
+          <Overview data={data} />
+
+          <section aria-labelledby="domains-title" className="section">
+            <div className="section__head">
+              <h2 id="domains-title">Domain health</h2>
+            </div>
+            <details className="disclosure disclosure--inline">
+              <summary>What these records prove</summary>
+              <div className="disclosure__body">
+                <p>{AUTHENTICATION_EVIDENCE_TEXT}</p>
+              </div>
+            </details>
+            <div className="dlv-domains">
+              {data.domains.map((d) => (
+                <DomainHealthCard
+                  key={d.domain}
+                  domain={d}
+                  workspaceId={workspace.id}
+                  canManage={canManage}
+                  blocklistMode={data.blocklist.mode}
+                  onChanged={() => void refresh()}
+                />
+              ))}
+            </div>
+          </section>
+
+          <section aria-labelledby="readiness-title" className="section">
+            <div className="section__head">
+              <h2 id="readiness-title">Mailbox readiness</h2>
+            </div>
+            <p className="faint dlv-note">{READINESS_DISCLAIMER}</p>
             <div className="readiness-grid">
               {data.mailboxes.map((m) => (
                 <MailboxReadinessCard
@@ -166,49 +228,96 @@ export function DeliverabilityPage() {
             </div>
           </section>
 
-          <section aria-labelledby="domains-title" className="stack stack--tight">
-            <h2 id="domains-title">Domain health</h2>
-            <p className="faint">{AUTHENTICATION_EVIDENCE_TEXT}</p>
-            {data.domains.map((d) => (
-              <DomainHealthCard
-                key={d.domain}
-                domain={d}
+          <div className="dlv-split">
+            <section className="card" aria-labelledby="failures-title">
+              <div className="card__head">
+                <h2 id="failures-title" className="card__title">
+                  Delivery reports
+                </h2>
+                <p className="readout">Latest {n(data.failures.length)}</p>
+              </div>
+              <p className="faint">
+                Bounces and provider refusals found in connected mailboxes. Each report is acted on once.
+              </p>
+              <EventList
                 workspaceId={workspace.id}
-                canManage={canManage}
-                blocklistMode={data.blocklist.mode}
-                onChanged={() => void refresh()}
+                events={data.failures}
+                label="Delivery reports"
+                empty="No delivery reports found in the connected mailboxes."
               />
-            ))}
-          </section>
+            </section>
 
-          <section className="card" aria-labelledby="failures-title">
-            <div className="card__head">
-              <h2 id="failures-title" className="card__title">
-                Delivery reports
-              </h2>
-              <p className="readout">Latest {n(data.failures.length)}</p>
-            </div>
-            <p className="faint">
-              Bounces and provider refusals found in connected mailboxes, sorted into permanent failures, temporary
-              delays, sender restrictions and unclear results. Each report is acted on once.
-            </p>
-            <EventList
+            <BlocklistSettingsCard
+              data={data}
               workspaceId={workspace.id}
-              events={data.failures}
-              label="Delivery reports"
-              empty="No delivery reports found in the connected mailboxes."
+              canManage={canManage}
+              onChanged={() => void refresh()}
             />
-          </section>
-
-          <BlocklistSettingsCard
-            data={data}
-            workspaceId={workspace.id}
-            canManage={canManage}
-            onChanged={() => void refresh()}
-          />
+          </div>
         </>
       )}
     </div>
+  );
+}
+
+/** Counts from the overview itself; a hold that covers both a domain and its mailbox counts once. */
+function Overview({ data }: { data: DeliverabilityOverview }) {
+  const clear = data.mailboxes.filter((m) => m.readiness.overall === 'no_known_problems').length;
+  const attention = data.mailboxes.filter(
+    (m) => m.readiness.overall === 'needs_attention' || m.readiness.overall === 'blocked',
+  ).length;
+  const incomplete = data.mailboxes.filter((m) => m.readiness.overall === 'incomplete').length;
+  const holds = new Set<string>();
+  for (const d of data.domains) for (const h of d.holds) if (!h.releasedAt) holds.add(h.id);
+  for (const m of data.mailboxes) for (const h of m.holds) if (!h.releasedAt) holds.add(h.id);
+  return (
+    <StatTiles
+      label="Deliverability summary"
+      tiles={[
+        {
+          key: 'domains',
+          value: n(data.domains.length),
+          label: data.domains.length === 1 ? 'sending domain' : 'sending domains',
+          tone: 'accent',
+          icon: <GlobeIcon size={16} />,
+        },
+        {
+          key: 'clear',
+          value: n(clear),
+          label: clear === 1 ? 'mailbox with no known problems' : 'mailboxes with no known problems',
+          tone: 'ok',
+          icon: <CircleCheckIcon size={16} />,
+        },
+        {
+          key: 'attention',
+          value: n(attention),
+          label: 'need attention',
+          tone: attention > 0 ? 'warn' : 'muted',
+          icon: <AlertIcon size={16} />,
+        },
+        {
+          key: 'incomplete',
+          value: n(incomplete),
+          label: 'with incomplete evidence',
+          tone: 'muted',
+          icon: <MailIcon size={16} />,
+        },
+        {
+          key: 'holds',
+          value: n(holds.size),
+          label: holds.size === 1 ? 'active hold' : 'active holds',
+          tone: holds.size > 0 ? 'warn' : 'muted',
+          icon: <HandIcon size={16} />,
+        },
+        {
+          key: 'reports',
+          value: n(data.failures.length),
+          label: data.failures.length === 1 ? 'delivery report' : 'delivery reports',
+          tone: data.failures.length > 0 ? 'down' : 'muted',
+          icon: <MailXIcon size={16} />,
+        },
+      ]}
+    />
   );
 }
 
@@ -220,19 +329,21 @@ function ModeNotices({ data }: { data: DeliverabilityOverview }) {
           <p>DNS checks are turned off on this server (DOMAIN_CHECKS=off), so domain records are not checked.</p>
         </div>
       ) : data.dnsChecks === 'fixture' ? (
-        <div className="notice">
-          <p>
+        <p className="status-line">
+          <Badge tone="info">Test answers</Badge>
+          <span>
             <strong>Test answers.</strong> This server answers DNS lookups with fixed test results.
-          </p>
-        </div>
+          </span>
+        </p>
       ) : null}
       {data.blocklist.mode === 'simulated' ? (
-        <div className="notice">
-          <p>
+        <p className="status-line">
+          <Badge tone="info">Simulated</Badge>
+          <span>
             <strong>Simulated blocklist results.</strong> No HetrixTools account is used. Results are fixed examples for
             development and say nothing about your real domains.
-          </p>
-        </div>
+          </span>
+        </p>
       ) : null}
     </>
   );
@@ -250,26 +361,27 @@ function MailboxReadinessCard({
   const id = useId();
   const overall = READINESS_OVERALL_TEXT[m.readiness.overall];
   return (
-    <section className="card readiness" aria-labelledby={id}>
+    <section className="card readiness" aria-labelledby={id} data-overall={m.readiness.overall}>
       <div className="card__head">
         <h3 id={id} className="card__title cell-mono">
           {m.email}
         </h3>
         <Badge tone={OVERALL_TONE[m.readiness.overall]}>{overall.label}</Badge>
       </div>
-      <p className="faint">
-        {providerLabel(m.provider)}
-        {m.simulated ? ' · simulated' : ''} · {overall.explanation}
+      <p className="meta-line">
+        <span>{providerLabel(m.provider)}</span>
+        {m.simulated ? <span>Simulated</span> : null}
+        <span>{overall.explanation}</span>
       </p>
       <ul className="readiness__items" aria-label={`Readiness of ${m.email}`}>
         {m.readiness.items.map((item) => (
-          <li key={item.key} className="readiness__item">
+          <li key={item.key} className="readiness__item" data-status={item.status}>
             <Badge tone={ITEM_TONE[item.status]}>{ITEM_LABEL[item.status]}</Badge>
             <div>
               <p>
                 <strong>{item.label}</strong>. {item.text}
               </p>
-              {item.action ? <p className="faint">Next step: {item.action}</p> : null}
+              {item.action ? <p className="readiness__next">Next step: {item.action}</p> : null}
             </div>
           </li>
         ))}
@@ -284,6 +396,35 @@ function MailboxReadinessCard({
         />
       ) : null}
     </section>
+  );
+}
+
+/** One segment per record, filled once when the result first arrives. */
+function RecordMeter({
+  domain,
+  cells,
+}: {
+  domain: string;
+  cells: { key: string; status: CheckStatus | 'not_checked' }[];
+}) {
+  const statuses = cells.map((c) => c.status);
+  const ok = statuses.filter((s) => s === 'ok').length;
+  const checked = statuses.some((s) => s !== 'not_checked');
+  return (
+    <div className="record-meter">
+      <span
+        className="record-meter__track"
+        role="img"
+        aria-label={`${domain}: ${n(ok)} of ${n(statuses.length)} records OK`}
+      >
+        {cells.map((c) => (
+          <span key={c.key} className="record-meter__cell" data-status={c.status} />
+        ))}
+      </span>
+      <span className="record-meter__text">
+        {checked ? `${n(ok)} of ${n(statuses.length)} records OK` : 'Not checked yet'}
+      </span>
+    </div>
   );
 }
 
@@ -310,78 +451,80 @@ function DomainHealthCard({
         : bl.state === 'stale' || bl.state === 'error'
           ? 'warn'
           : 'muted';
+  const checks = d.health?.checks ?? [];
+  const rows = HEALTH_CHECKS.map((key) => ({ key, result: checks.find((c) => c.check === key) ?? null }));
+  const activeHolds = d.holds.filter((h) => !h.releasedAt);
+  const releasedHolds = d.holds.filter((h) => h.releasedAt);
   return (
     <section className="card domain-health" aria-labelledby={id}>
-      <div className="card__head">
-        <h3 id={id} className="card__title">
-          {d.domain}
-        </h3>
-        <p className="readout">
-          {plural(d.mailboxes, 'mailbox', 'mailboxes')} · {d.providers.map(providerLabel).join(', ')}
-        </p>
-      </div>
-      <p className="faint" aria-busy={d.checking}>
-        {d.checking
-          ? 'Checking now…'
-          : d.health
-            ? `Records last checked ${ago(d.health.checkedAt)} (${formatDateTime(d.health.checkedAt)})${d.health.method === 'fixture' ? ' with test answers' : d.health.method === 'none' ? ', not looked up' : ''}.`
-            : 'Not checked yet.'}
-      </p>
-      {d.health ? (
-        <div className="table-scroll" role="region" aria-label={`DNS records of ${d.domain}`} tabIndex={0}>
-          <table className="grid health-table">
-            <thead>
-              <tr>
-                <th scope="col">Record</th>
-                <th scope="col">Result</th>
-                <th scope="col">What ColdOutbox found</th>
-                <th scope="col">Next step</th>
-              </tr>
-            </thead>
-            <tbody>
-              {d.health.checks.map((c) => (
-                <tr key={c.check}>
-                  <th scope="row" data-label="Record">
-                    <abbr title={CHECK_LABELS[c.check].meaning}>{CHECK_LABELS[c.check].name}</abbr>
-                    <span className="cell-sub">{CHECK_LABELS[c.check].meaning}</span>
-                  </th>
-                  <td data-label="Result">
-                    <CheckBadge status={c.status} />
-                  </td>
-                  <td data-label="What ColdOutbox found">
-                    {c.summary}
-                    {c.records.length > 0 ? (
-                      <details className="records">
-                        <summary>Published value{c.records.length === 1 ? '' : 's'}</summary>
-                        <ul className="plain-list">
-                          {c.records.map((r) => (
-                            <li key={r} className="cell-mono">
-                              {r}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    ) : null}
-                  </td>
-                  <td data-label="Next step">{c.recommendation ?? <span className="faint">Nothing needed.</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <div className="domain-health__head">
+        <div className="domain-health__title">
+          <h3 id={id} className="card__title">
+            {d.domain}
+          </h3>
+          <p className="meta-line">
+            <span>{plural(d.mailboxes, 'mailbox', 'mailboxes')}</span>
+            <span>{d.providers.map(providerLabel).join(', ')}</span>
+          </p>
         </div>
-      ) : null}
+        <RecordMeter
+          domain={d.domain}
+          cells={rows.map((r) => ({ key: r.key, status: r.result?.status ?? 'not_checked' }))}
+        />
+      </div>
+      <p className="domain-health__checked" aria-busy={d.checking}>
+        {d.checking ? (
+          <>
+            <RefreshIcon size={14} aria-hidden="true" className="spin-once" />
+            Checking now…
+          </>
+        ) : d.health ? (
+          `Records last checked ${ago(d.health.checkedAt)} (${formatDateTime(d.health.checkedAt)})${d.health.method === 'fixture' ? ' with test answers' : d.health.method === 'none' ? ', not looked up' : ''}.`
+        ) : (
+          'Not checked yet.'
+        )}
+      </p>
+      <ul className="record-list" aria-label={`DNS records of ${d.domain}`}>
+        {rows.map(({ key, result: c }) => (
+          <li key={key} className="record" data-status={c?.status ?? 'not_checked'}>
+            <CheckIcon status={c?.status ?? 'not_checked'} />
+            <div className="record__name">
+              <abbr title={CHECK_LABELS[key].meaning}>{CHECK_LABELS[key].name}</abbr>
+              {c ? <CheckBadge status={c.status} /> : <Badge tone="muted">Not checked</Badge>}
+            </div>
+            <div className="record__body">
+              <p>{c ? c.summary : CHECK_LABELS[key].meaning}</p>
+              {c?.recommendation ? <p className="record__next">Next step: {c.recommendation}</p> : null}
+              {c && c.records.length > 0 ? (
+                <details className="records disclosure">
+                  <summary>Published value{c.records.length === 1 ? '' : 's'}</summary>
+                  <div className="disclosure__body">
+                    <ul className="plain-list">
+                      {c.records.map((r) => (
+                        <li key={r} className="cell-mono">
+                          {r}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </details>
+              ) : null}
+            </div>
+          </li>
+        ))}
+      </ul>
       <div className="evidence-split">
         <div>
-          <h4 className="drawer__heading">Message authentication results</h4>
+          <h4 className="evidence__title">Message authentication</h4>
           <p className="faint">
-            ColdOutbox records message authentication only from manual placement tests a person observed. Until one is
-            recorded for this domain, it cannot say that SPF, DKIM or DMARC pass. Results are listed under Manual
-            placement tests.
+            Not proven by records alone. Pass results come only from a{' '}
+            <Link to={`/w/${workspaceId}/deliverability/placement-tests`}>manual placement test</Link> a person
+            recorded.
           </p>
         </div>
         <div>
-          <h4 className="drawer__heading">Blocklists (HetrixTools)</h4>
-          <p>
+          <h4 className="evidence__title">Blocklists (HetrixTools)</h4>
+          <p className="badges">
             <Badge tone={blTone}>{BLOCKLIST_TEXT[bl.state].label}</Badge>
             {bl.simulated ? <Badge tone="muted">Simulated</Badge> : null}
           </p>
@@ -391,33 +534,40 @@ function DomainHealthCard({
               Listed on: <span className="cell-mono">{bl.listed.join(', ')}</span>
             </p>
           ) : null}
-          <p className="faint">
-            {bl.checkedAt ? `HetrixTools last checked ${formatDateTime(bl.checkedAt)}. ` : ''}
-            {bl.fetchedAt ? `Read ${ago(bl.fetchedAt)}.` : blocklistMode === 'off' ? '' : 'Not read yet.'}
-          </p>
+          {bl.checkedAt || bl.fetchedAt || blocklistMode !== 'off' ? (
+            <p className="faint">
+              {bl.checkedAt ? `HetrixTools last checked ${formatDateTime(bl.checkedAt)}. ` : ''}
+              {bl.fetchedAt ? `Read ${ago(bl.fetchedAt)}.` : blocklistMode === 'off' ? '' : 'Not read yet.'}
+            </p>
+          ) : null}
         </div>
       </div>
-      <HoldList
-        workspaceId={workspaceId}
-        holds={d.holds.filter((h) => !h.releasedAt)}
-        onChanged={onChanged}
-        label={`Holds on ${d.domain}`}
-        empty="No hold on this domain."
-        showTarget={false}
-      />
-      {d.holds.some((h) => h.releasedAt) ? (
-        <details>
-          <summary>Released holds ({n(d.holds.filter((h) => h.releasedAt).length)})</summary>
-          <HoldList
-            workspaceId={workspaceId}
-            holds={d.holds.filter((h) => h.releasedAt)}
-            onChanged={onChanged}
-            label={`Released holds on ${d.domain}`}
-            empty=""
-            showTarget={false}
-          />
-        </details>
-      ) : null}
+      <div className="domain-health__holds">
+        <h4 className="evidence__title">Holds</h4>
+        <HoldList
+          workspaceId={workspaceId}
+          holds={activeHolds}
+          onChanged={onChanged}
+          label={`Holds on ${d.domain}`}
+          empty="No hold on this domain."
+          showTarget={false}
+        />
+        {releasedHolds.length > 0 ? (
+          <details className="disclosure">
+            <summary>Released holds ({n(releasedHolds.length)})</summary>
+            <div className="disclosure__body">
+              <HoldList
+                workspaceId={workspaceId}
+                holds={releasedHolds}
+                onChanged={onChanged}
+                label={`Released holds on ${d.domain}`}
+                empty=""
+                showTarget={false}
+              />
+            </div>
+          </details>
+        ) : null}
+      </div>
       <SelectorEditor domain={d} workspaceId={workspaceId} canManage={canManage} onChanged={onChanged} />
     </section>
   );
@@ -447,50 +597,52 @@ function SelectorEditor({
     onSuccess: onChanged,
   });
   return (
-    <details className="selector-editor">
+    <details className="selector-editor disclosure">
       <summary>DKIM selectors checked: {d.selectorsChecked.join(', ') || 'none'}</summary>
-      <p className="faint">
-        DNS cannot list a domain’s DKIM keys, so ColdOutbox looks up the provider defaults (google for Google Workspace,
-        selector1 and selector2 for Microsoft 365) and any selector you add here.
-      </p>
-      {canManage ? (
-        <form
-          className="form--inline"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (invalid.length === 0 && !tooMany && !save.isPending) save.mutate();
-          }}
-        >
-          <label htmlFor={id}>Extra selectors, separated by commas</label>
-          <input
-            id={id}
-            className="input"
-            value={value}
-            maxLength={600}
-            aria-invalid={invalid.length > 0 || tooMany || undefined}
-            aria-describedby={invalid.length > 0 || tooMany ? `${id}-error` : undefined}
-            onChange={(e) => {
-              setValue(e.target.value);
+      <div className="disclosure__body">
+        <p className="faint">
+          DNS cannot list a domain’s DKIM keys, so ColdOutbox looks up the provider defaults (google for Google
+          Workspace, selector1 and selector2 for Microsoft 365) and any selector you add here.
+        </p>
+        {canManage ? (
+          <form
+            className="form--inline"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (invalid.length === 0 && !tooMany && !save.isPending) save.mutate();
             }}
-          />
-          <button type="submit" className="btn btn--secondary btn--small" disabled={invalid.length > 0 || tooMany}>
-            {save.isPending ? 'Saving…' : 'Save and check'}
-          </button>
-          <FieldError
-            id={`${id}-error`}
-            message={
-              tooMany
-                ? 'At most 10 extra selectors.'
-                : invalid.length > 0
-                  ? `Not a valid selector: ${invalid.join(', ')}. Use letters, digits, dots, hyphens and underscores.`
-                  : null
-            }
-          />
-          {save.isError ? <p className="notice notice--error">{errorText(save.error)}</p> : null}
-        </form>
-      ) : (
-        <p className="faint">An owner can add selectors.</p>
-      )}
+          >
+            <label htmlFor={id}>Extra selectors, separated by commas</label>
+            <input
+              id={id}
+              className="input"
+              value={value}
+              maxLength={600}
+              aria-invalid={invalid.length > 0 || tooMany || undefined}
+              aria-describedby={invalid.length > 0 || tooMany ? `${id}-error` : undefined}
+              onChange={(e) => {
+                setValue(e.target.value);
+              }}
+            />
+            <button type="submit" className="btn btn--secondary btn--small" disabled={invalid.length > 0 || tooMany}>
+              {save.isPending ? 'Saving…' : 'Save and check'}
+            </button>
+            <FieldError
+              id={`${id}-error`}
+              message={
+                tooMany
+                  ? 'At most 10 extra selectors.'
+                  : invalid.length > 0
+                    ? `Not a valid selector: ${invalid.join(', ')}. Use letters, digits, dots, hyphens and underscores.`
+                    : null
+              }
+            />
+            {save.isError ? <p className="notice notice--error">{errorText(save.error)}</p> : null}
+          </form>
+        ) : (
+          <p className="faint">An owner can add selectors.</p>
+        )}
+      </div>
     </details>
   );
 }
@@ -544,11 +696,6 @@ function BlocklistSettingsCard({
                 : 'No account'}
         </Badge>
       </div>
-      <p className="faint">
-        ColdOutbox reads the blacklist monitors you create in your own HetrixTools account (the free plan monitors up to
-        32 targets, checks once a day and needs a login every 90 days). It never creates monitors, shares one account
-        between workspaces or treats a missing result as “not listed”.
-      </p>
       {b.mode === 'off' ? (
         <p>The server operator turns this on with BLOCKLIST_MONITOR. Everything else works without it.</p>
       ) : b.mode === 'simulated' ? (
@@ -574,7 +721,7 @@ function BlocklistSettingsCard({
           ) : null}
           {canManage ? (
             <form
-              className="stack stack--tight"
+              className="stack stack--tight dlv-key-form"
               onSubmit={(e) => {
                 e.preventDefault();
                 setTouched(true);
@@ -629,6 +776,16 @@ function BlocklistSettingsCard({
           )}
         </>
       )}
+      <details className="disclosure">
+        <summary>How blocklist monitoring works</summary>
+        <div className="disclosure__body">
+          <p className="faint">
+            ColdOutbox reads the blacklist monitors you create in your own HetrixTools account (the free plan monitors
+            up to 32 targets, checks once a day and needs a login every 90 days). It never creates monitors, shares one
+            account between workspaces or treats a missing result as “not listed”.
+          </p>
+        </div>
+      </details>
       <ConfirmDialog
         open={confirmRemove}
         title="Remove the HetrixTools key?"

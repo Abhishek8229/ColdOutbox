@@ -15,7 +15,19 @@ import {
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import {
+  AlertIcon,
+  CircleCheckIcon,
+  GlobeIcon,
+  InboxIcon,
+  LockIcon,
+  MailIcon,
+  PlusIcon,
+  RefreshIcon,
+  SendIcon,
+} from '../components/icons.ts';
 import { Badge, n, plural, type Tone } from '../components/leads.tsx';
+import { EmptyArt, StatTiles } from '../components/protection.tsx';
 import { CONNECT_RESULT_TEXT, REVOKE_HELP, STATUS_LABEL, ago, isConnectResult, providerLabel } from '../mail-text.ts';
 
 export const mailboxesKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'mailboxes'] as const;
@@ -42,6 +54,7 @@ export function MailboxesPage() {
   useDocumentTitle(`Mailboxes · ${workspace.name}`);
   const client = useQueryClient();
   const canManage = workspace.permissions.includes('mailboxes.manage');
+  const canSeeHealth = workspace.permissions.includes('deliverability.view');
   const [params, setParams] = useSearchParams();
   const [pending, setPending] = useState<Pending>(null);
   const [announcement, setAnnouncement] = useState('');
@@ -98,21 +111,33 @@ export function MailboxesPage() {
 
   const data = overview.data;
   const providersOn = data?.settings.providers.filter((p) => p.available) ?? [];
+  const canConnect = canManage && providersOn.length > 0;
+  const hasMailboxes = Boolean(data && data.total > 0);
+  const startConnect = (provider: MailProviderValue) => {
+    action.reset();
+    setPending({ kind: 'connect', provider });
+  };
+  const sending = data?.domains.reduce(
+    (sum, d) => sum + d.mailboxes.filter((m) => m.status === 'connected' && m.canSend).length,
+    0,
+  );
 
   return (
-    <div className="stack">
+    <div className="stack mbx-page">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Mailboxes</h1>
           <p className="tool-head__lead">
-            Work mailboxes on Google Workspace or Microsoft 365, each connected separately from your sign-in. Reading
-            and sending are separate permissions. Nothing is tracked.
+            Work mailboxes you write from, each connected separately from your sign-in. Nothing is tracked.
           </p>
         </div>
-        {canManage && providersOn.length > 0 && data ? (
-          <p className="readout">
-            {n(data.total)} of {n(data.settings.maxPerWorkspace)} mailboxes used
-          </p>
+        {canConnect && data && hasMailboxes ? (
+          <div className="actions">
+            <p className="readout">
+              {n(data.total)} of {n(data.settings.maxPerWorkspace)} used
+            </p>
+            <ConnectButtons available={providersOn.map((p) => p.provider)} onConnect={startConnect} />
+          </div>
         ) : null}
       </header>
 
@@ -167,60 +192,56 @@ export function MailboxesPage() {
       ) : (
         <>
           <ModeNotice settings={data?.settings} />
-          {canManage && providersOn.length > 0 ? (
-            <section className="card" aria-labelledby="connect-title">
-              <div className="card__head">
-                <h2 id="connect-title" className="card__title">
-                  Connect a mailbox
-                </h2>
-                <p className="readout">
-                  {data ? `${n(data.total)} of ${n(data.settings.maxPerWorkspace)} used` : null}
-                </p>
-              </div>
-              <p className="faint">
-                You choose the account on the provider’s own screen. Reading comes first; sending is a separate
-                permission you can add per mailbox. Personal Gmail and Outlook.com accounts cannot be connected.
-              </p>
-              <div className="actions">
-                {(['google', 'microsoft'] as const).map((provider) => {
-                  const available = providersOn.some((p) => p.provider === provider);
-                  return (
-                    <button
-                      key={provider}
-                      type="button"
-                      className={provider === 'google' ? 'btn btn--primary' : 'btn btn--secondary'}
-                      disabled={!available}
-                      onClick={() => {
-                        action.reset();
-                        setPending({ kind: 'connect', provider });
-                      }}
-                    >
-                      Connect {providerLabel(provider)}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
 
-          {data && data.total > 0 ? (
+          {data && hasMailboxes ? (
             <>
-              <p className="summary-strip" aria-label="Mailbox summary">
-                <span className="summary-strip__item">{plural(data.total, 'mailbox', 'mailboxes')}</span>
-                <span className="summary-strip__item" data-tone="ok">
-                  {n(data.connected)} connected
-                </span>
-                <span className="summary-strip__item" data-tone={data.needsAttention > 0 ? 'warn' : undefined}>
-                  {data.needsAttention > 0 ? `${n(data.needsAttention)} need attention` : 'Nothing needs attention'}
-                </span>
-                <span className="summary-strip__item">{plural(data.domains.length, 'domain')}</span>
-              </p>
+              <StatTiles
+                label="Mailbox summary"
+                tiles={[
+                  {
+                    key: 'total',
+                    value: n(data.total),
+                    label: data.total === 1 ? 'mailbox' : 'mailboxes',
+                    tone: 'accent',
+                    icon: <MailIcon size={16} />,
+                  },
+                  {
+                    key: 'connected',
+                    value: n(data.connected),
+                    label: 'connected',
+                    tone: 'ok',
+                    icon: <CircleCheckIcon size={16} />,
+                  },
+                  {
+                    key: 'sending',
+                    value: n(sending ?? 0),
+                    label: 'allowed to send',
+                    tone: 'info',
+                    icon: <SendIcon size={16} />,
+                  },
+                  {
+                    key: 'attention',
+                    value: n(data.needsAttention),
+                    label: 'need attention',
+                    tone: data.needsAttention > 0 ? 'warn' : 'muted',
+                    icon: <AlertIcon size={16} />,
+                  },
+                  {
+                    key: 'domains',
+                    value: n(data.domains.length),
+                    label: data.domains.length === 1 ? 'domain' : 'domains',
+                    tone: 'violet',
+                    icon: <GlobeIcon size={16} />,
+                  },
+                ]}
+              />
               {data.domains.map((domain) => (
                 <DomainCard
                   key={domain.domain}
                   domain={domain}
                   workspaceId={workspace.id}
                   canManage={canManage}
+                  canSeeHealth={canSeeHealth}
                   available={providersOn.map((p) => p.provider)}
                   onAction={(p) => {
                     action.reset();
@@ -231,13 +252,50 @@ export function MailboxesPage() {
               ))}
             </>
           ) : (
-            <section className="empty-state" aria-labelledby="no-mailboxes">
+            <section className="empty-state empty-state--art mbx-empty" aria-labelledby="no-mailboxes">
+              <EmptyArt kind="mailbox" />
               <h2 id="no-mailboxes">No mailboxes connected yet.</h2>
               <p>
                 {canManage
                   ? 'Connect the work mailboxes you write from. ColdOutbox then shows conversations with your leads in one inbox.'
                   : 'An owner of this workspace connects mailboxes.'}
               </p>
+              {canConnect && data ? (
+                <>
+                  <ol className="setup-steps" aria-label="How connecting works">
+                    <li>
+                      <span className="setup-steps__icon" aria-hidden="true">
+                        <LockIcon size={16} />
+                      </span>
+                      <span>
+                        <strong>Choose the account on the provider’s screen.</strong> Google Workspace or Microsoft 365
+                        only. Personal Gmail and Outlook.com accounts cannot be connected.
+                      </span>
+                    </li>
+                    <li>
+                      <span className="setup-steps__icon" aria-hidden="true">
+                        <InboxIcon size={16} />
+                      </span>
+                      <span>
+                        <strong>Reading comes first.</strong> ColdOutbox looks at the last{' '}
+                        {n(data.settings.lookbackDays)} days and keeps only conversations with your leads.
+                      </span>
+                    </li>
+                    <li>
+                      <span className="setup-steps__icon" aria-hidden="true">
+                        <SendIcon size={16} />
+                      </span>
+                      <span>
+                        <strong>Allow sending when you are ready.</strong> A separate permission, added per mailbox.
+                      </span>
+                    </li>
+                  </ol>
+                  <div className="actions mbx-empty__actions">
+                    <ConnectButtons available={providersOn.map((p) => p.provider)} onConnect={startConnect} />
+                  </div>
+                  <p className="faint">Up to {n(data.settings.maxPerWorkspace)} mailboxes in this workspace.</p>
+                </>
+              ) : null}
             </section>
           )}
         </>
@@ -259,6 +317,33 @@ export function MailboxesPage() {
   );
 }
 
+function ConnectButtons({
+  available,
+  onConnect,
+}: {
+  available: MailProviderValue[];
+  onConnect: (provider: MailProviderValue) => void;
+}) {
+  return (
+    <>
+      {(['google', 'microsoft'] as const).map((provider) => (
+        <button
+          key={provider}
+          type="button"
+          className={provider === 'google' ? 'btn btn--primary' : 'btn btn--secondary'}
+          disabled={!available.includes(provider)}
+          onClick={() => {
+            onConnect(provider);
+          }}
+        >
+          <PlusIcon size={16} aria-hidden="true" />
+          Connect {providerLabel(provider)}
+        </button>
+      ))}
+    </>
+  );
+}
+
 function ModeNotice({ settings }: { settings: MailboxOverview['settings'] | undefined }) {
   if (!settings) return null;
   if (settings.mode === 'off') {
@@ -273,12 +358,13 @@ function ModeNotice({ settings }: { settings: MailboxOverview['settings'] | unde
   }
   if (settings.mode === 'simulated') {
     return (
-      <div className="notice">
-        <p>
-          <strong>Simulated providers.</strong> This server uses ColdOutbox’s local provider double for development and
-          tests. No real Google or Microsoft account is involved.
-        </p>
-      </div>
+      <p className="status-line">
+        <Badge tone="info">Simulated</Badge>
+        <span>
+          <strong>Simulated providers.</strong> This server uses a local provider double for development and tests. No
+          real Google or Microsoft account is involved.
+        </span>
+      </p>
     );
   }
   return null;
@@ -379,6 +465,7 @@ function DomainCard({
   domain,
   workspaceId,
   canManage,
+  canSeeHealth,
   available,
   onAction,
   onChanged,
@@ -386,6 +473,7 @@ function DomainCard({
   domain: DomainGroup;
   workspaceId: string;
   canManage: boolean;
+  canSeeHealth: boolean;
   available: MailProviderValue[];
   onAction: (p: NonNullable<Pending>) => void;
   onChanged: () => void;
@@ -394,24 +482,37 @@ function DomainCard({
   const a = domain.activity;
   const readable = domain.mailboxes.some((m) => m.canRead);
   return (
-    <section className="card mail-domain" aria-labelledby={id}>
-      <div className="card__head">
-        <h2 id={id} className="card__title">
-          {domain.domain}
-        </h2>
-        <p className="readout">
-          {plural(domain.mailboxes.length, 'mailbox', 'mailboxes')} · {n(domain.connected)} connected
-        </p>
+    <section className="card mail-domain mbx-domain" aria-labelledby={id}>
+      <div className="mbx-domain__head">
+        <span className="mbx-domain__mark" aria-hidden="true">
+          <GlobeIcon size={18} />
+        </span>
+        <div className="mbx-domain__title">
+          <h2 id={id} className="card__title">
+            {domain.domain}
+          </h2>
+          <p className="meta-line">
+            <span>{plural(domain.mailboxes.length, 'mailbox', 'mailboxes')}</span>
+            <span>{n(domain.connected)} connected</span>
+            {readable ? (
+              <>
+                <span>{plural(a.conversations, 'conversation')} with leads</span>
+                <span>
+                  Last 30 days: {n(a.inbound30)} received, {n(a.outbound30)} sent
+                </span>
+                {a.lastMessageAt ? <span>Latest {formatDateTime(a.lastMessageAt)}</span> : null}
+              </>
+            ) : (
+              <span>You have no message access to these mailboxes, so their activity is not shown.</span>
+            )}
+          </p>
+        </div>
+        {canSeeHealth ? (
+          <Link className="btn btn--ghost btn--small" to={`/w/${workspaceId}/deliverability`}>
+            Domain health
+          </Link>
+        ) : null}
       </div>
-      {readable ? (
-        <p className="mail-domain__activity">
-          Combined: {plural(a.conversations, 'conversation')} with leads · last 30 days {n(a.inbound30)} received,{' '}
-          {n(a.outbound30)} sent
-          {a.lastMessageAt ? ` · latest ${formatDateTime(a.lastMessageAt)}` : ''}
-        </p>
-      ) : (
-        <p className="faint">You have no message access to these mailboxes, so their activity is not shown.</p>
-      )}
       <ul className="mailbox-list" aria-label={`Mailboxes on ${domain.domain}`}>
         {domain.mailboxes.map((m) => (
           <MailboxRow
@@ -429,12 +530,26 @@ function DomainCard({
   );
 }
 
+/** Lets a long address wrap before the @ rather than at a hyphen. */
+function breakAtSign(email: string) {
+  const at = email.lastIndexOf('@');
+  if (at <= 0) return email;
+  return (
+    <>
+      {email.slice(0, at)}
+      <wbr />
+      {email.slice(at)}
+    </>
+  );
+}
+
 function SyncLine({ mailbox }: { mailbox: MailboxSummary }) {
   const s = mailbox.sync;
   if (mailbox.status !== 'connected') return null;
   if (s.syncing) {
     return (
-      <p className="mailbox__sync" aria-busy="true">
+      <p className="mailbox__sync" aria-busy="true" data-syncing="true">
+        <RefreshIcon size={14} aria-hidden="true" className="mailbox__sync-icon" />
         Syncing now…{s.lastSuccessAt ? ` Last finished ${ago(s.lastSuccessAt)}.` : ''}
       </p>
     );
@@ -446,7 +561,7 @@ function SyncLine({ mailbox }: { mailbox: MailboxSummary }) {
       <time dateTime={s.lastSuccessAt} title={formatDateTime(s.lastSuccessAt)}>
         {ago(s.lastSuccessAt)}
       </time>
-      {s.coverage === 'partial' ? ' · some folders or older mail not checked yet' : ''}
+      {s.coverage === 'partial' ? '. Some folders or older mail not checked yet.' : ''}
     </p>
   );
 }
@@ -471,32 +586,39 @@ function MailboxRow({
     onSuccess: onChanged,
   });
   return (
-    <li className="mailbox" data-status={m.status}>
+    <li className="mailbox" data-status={m.status} data-send={m.status === 'connected' && m.canSend}>
       <div className="mailbox__who">
-        <p className="mailbox__email">{m.email}</p>
+        <span className="mailbox__mark" data-provider={m.provider} aria-hidden="true">
+          <MailIcon size={16} />
+        </span>
+        <div className="mailbox__id">
+          <p className="mailbox__email">{breakAtSign(m.email)}</p>
+          <p className="meta-line">
+            <span>{providerLabel(m.provider)}</span>
+            {m.simulated ? <span>Simulated</span> : null}
+          </p>
+          <p className="faint mailbox__by">
+            Connected by {m.connectedByYou ? 'you' : (m.connectedBy ?? 'a former member')} on{' '}
+            {formatDateTime(m.connectedAt)}
+          </p>
+          {m.aliases.length > 0 ? (
+            <p className="faint">
+              Aliases, part of this mailbox: <span className="cell-mono">{m.aliases.join(', ')}</span>
+            </p>
+          ) : null}
+        </div>
+      </div>
+      <div className="mailbox__state">
         <p className="badges">
           <Badge tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</Badge>
-          <Badge tone="info">{providerLabel(m.provider)}</Badge>
-          {m.simulated ? <Badge tone="muted">Simulated</Badge> : null}
           {m.status === 'connected' ? (
             m.canSend ? (
-              <Badge tone="ok">Can send</Badge>
+              <Badge tone="info">Sending allowed</Badge>
             ) : (
               <Badge tone="muted">Reading only</Badge>
             )
           ) : null}
         </p>
-        {m.aliases.length > 0 ? (
-          <p className="faint">
-            Aliases, part of this mailbox: <span className="cell-mono">{m.aliases.join(', ')}</span>
-          </p>
-        ) : null}
-        <p className="faint">
-          Connected by {m.connectedByYou ? 'you' : (m.connectedBy ?? 'a former member')} on{' '}
-          {formatDateTime(m.connectedAt)}
-        </p>
-      </div>
-      <div className="mailbox__state">
         <SyncLine mailbox={m} />
         {m.statusText ? (
           <p className={m.status === 'reconnect_required' ? 'mailbox__problem' : 'faint'}>{m.statusText}</p>
@@ -507,34 +629,24 @@ function MailboxRow({
             {m.sync.problem.at ? ` (${ago(m.sync.problem.at)})` : ''}
           </p>
         ) : null}
+        {sync.isError ? <p className="mailbox__problem">{errorText(sync.error)}</p> : null}
+      </div>
+      <div className="mailbox__numbers">
         {m.activity ? (
-          <p className="faint">
-            {plural(m.activity.conversations, 'conversation')} · 30 days: {n(m.activity.inbound30)} in,{' '}
-            {n(m.activity.outbound30)} out
-          </p>
+          <>
+            <p>
+              <strong>{n(m.activity.conversations)}</strong>{' '}
+              {m.activity.conversations === 1 ? 'conversation' : 'conversations'}
+            </p>
+            <p className="faint">
+              30 days: {n(m.activity.inbound30)} in, {n(m.activity.outbound30)} out
+            </p>
+          </>
         ) : (
           <p className="faint">No message access for you.</p>
         )}
-        {sync.isError ? <p className="mailbox__problem">{errorText(sync.error)}</p> : null}
       </div>
       <div className="mailbox__actions">
-        {m.status === 'connected' && (canManage || m.canRead) ? (
-          <button
-            type="button"
-            className="btn btn--secondary btn--small"
-            aria-busy={sync.isPending}
-            onClick={() => {
-              if (!sync.isPending) sync.mutate();
-            }}
-          >
-            {sync.isPending ? 'Starting…' : 'Sync now'}
-          </button>
-        ) : null}
-        {m.canRead ? (
-          <Link className="btn btn--secondary btn--small" to={`/w/${workspaceId}/inbox?mailbox=${m.id}`}>
-            Open inbox
-          </Link>
-        ) : null}
         {canManage && m.status !== 'connected' && canReconnect ? (
           <button
             type="button"
@@ -557,10 +669,27 @@ function MailboxRow({
             Allow sending
           </button>
         ) : null}
-        {canManage && m.status === 'connected' ? (
+        {m.status === 'connected' && (canManage || m.canRead) ? (
           <button
             type="button"
             className="btn btn--secondary btn--small"
+            aria-busy={sync.isPending}
+            onClick={() => {
+              if (!sync.isPending) sync.mutate();
+            }}
+          >
+            {sync.isPending ? 'Starting…' : 'Sync now'}
+          </button>
+        ) : null}
+        {m.canRead ? (
+          <Link className="btn btn--secondary btn--small" to={`/w/${workspaceId}/inbox?mailbox=${m.id}`}>
+            Open inbox
+          </Link>
+        ) : null}
+        {canManage && m.status === 'connected' ? (
+          <button
+            type="button"
+            className="btn btn--ghost btn--small"
             onClick={() => {
               onAction({ kind: 'disconnect', mailbox: m });
             }}
@@ -571,7 +700,7 @@ function MailboxRow({
         {canManage ? (
           <button
             type="button"
-            className="btn btn--secondary btn--small"
+            className="btn btn--ghost btn--small mailbox__remove"
             onClick={() => {
               onAction({ kind: 'remove', mailbox: m });
             }}
@@ -615,63 +744,65 @@ function AccessPanel({
     (p) => (p.role === 'owner' || p.role === 'operator') && !access.some((a) => a.userId === p.userId),
   );
   return (
-    <details className="mailbox__access">
+    <details className="mailbox__access disclosure">
       <summary>Message access ({n(access.length)})</summary>
-      <p className="faint">
-        Only these people see this mailbox’s conversations in the inbox and on lead profiles.
-        {m.connectedByYou ? ' You connected it, so you decide.' : ''}
-      </p>
-      <ul className="plain-list">
-        {access.map((a) => (
-          <li key={a.userId} className="mailbox__access-row">
-            <span>
-              {a.displayName} <span className="faint">({a.role})</span>
-            </span>
-            {m.canManageAccess ? (
-              <button
-                type="button"
-                className="btn btn--secondary btn--small"
-                aria-label={`Remove access for ${a.displayName}`}
-                onClick={() => {
-                  if (!change.isPending) change.mutate({ userId: a.userId, give: false });
-                }}
-              >
-                Remove
-              </button>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-      {m.connectedByYou && eligible.length > 0 ? (
-        <form
-          className="form--inline"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (choice && !change.isPending) change.mutate({ userId: choice, give: true });
-          }}
-        >
-          <label htmlFor={selectId}>Give access to</label>
-          <select
-            id={selectId}
-            className="select select--compact"
-            value={choice}
-            onChange={(e) => {
-              setChoice(e.target.value);
+      <div className="disclosure__body">
+        <p className="faint">
+          Only these people see this mailbox’s conversations in the inbox and on lead profiles.
+          {m.connectedByYou ? ' You connected it, so you decide.' : ''}
+        </p>
+        <ul className="plain-list">
+          {access.map((a) => (
+            <li key={a.userId} className="mailbox__access-row">
+              <span>
+                {a.displayName} <span className="faint">({a.role})</span>
+              </span>
+              {m.canManageAccess ? (
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--small"
+                  aria-label={`Remove access for ${a.displayName}`}
+                  onClick={() => {
+                    if (!change.isPending) change.mutate({ userId: a.userId, give: false });
+                  }}
+                >
+                  Remove
+                </button>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+        {m.connectedByYou && eligible.length > 0 ? (
+          <form
+            className="form--inline"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (choice && !change.isPending) change.mutate({ userId: choice, give: true });
             }}
           >
-            <option value="">Choose a member</option>
-            {eligible.map((p) => (
-              <option key={p.userId} value={p.userId}>
-                {p.displayName}
-              </option>
-            ))}
-          </select>
-          <button type="submit" className="btn btn--secondary btn--small" disabled={!choice}>
-            Give access
-          </button>
-        </form>
-      ) : null}
-      {change.isError ? <p className="mailbox__problem">{errorText(change.error)}</p> : null}
+            <label htmlFor={selectId}>Give access to</label>
+            <select
+              id={selectId}
+              className="select select--compact"
+              value={choice}
+              onChange={(e) => {
+                setChoice(e.target.value);
+              }}
+            >
+              <option value="">Choose a member</option>
+              {eligible.map((p) => (
+                <option key={p.userId} value={p.userId}>
+                  {p.displayName}
+                </option>
+              ))}
+            </select>
+            <button type="submit" className="btn btn--secondary btn--small" disabled={!choice}>
+              Give access
+            </button>
+          </form>
+        ) : null}
+        {change.isError ? <p className="mailbox__problem">{errorText(change.error)}</p> : null}
+      </div>
     </details>
   );
 }
@@ -684,7 +815,8 @@ export function MailboxConnectionResultPage() {
   const text = isConnectResult(result) ? CONNECT_RESULT_TEXT[result].text : CONNECT_RESULT_TEXT.invalid.text;
   return (
     <main id="main" className="container page">
-      <section className="empty-state" aria-labelledby="connection-title">
+      <section className="empty-state empty-state--art" aria-labelledby="connection-title">
+        <EmptyArt kind="mailbox" />
         <h1 id="connection-title">Mailbox not connected</h1>
         <p role="alert">{text}</p>
         <Link className="btn btn--primary" to="/">

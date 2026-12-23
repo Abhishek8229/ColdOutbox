@@ -9,17 +9,31 @@ import { AiBatchPanel } from '../components/campaign-writing.tsx';
 import { DraftDrawer, Pager, StateBadge, campaignKey } from '../components/campaigns.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { ApprovalsIcon, ArrowRightIcon, CheckIcon, CloseIcon } from '../components/icons.ts';
 import { Badge, n, plural } from '../components/leads.tsx';
 
-const STATE_FILTERS = [
-  { value: 'awaiting', label: 'Awaiting approval' },
-  { value: 'needs_acknowledgment', label: 'Warnings to review' },
-  { value: 'rejected', label: 'Rejected' },
-  { value: 'approved', label: 'Approved' },
-  { value: 'needs_details', label: 'Missing details' },
-  { value: 'not_allowed', label: 'Not allowed' },
-  { value: 'all', label: 'All drafts' },
-] as const;
+type Counts = {
+  awaiting: number;
+  needsAcknowledgment: number;
+  approved: number;
+  rejected: number;
+  needsDetails: number;
+  notAllowed: number;
+};
+
+const STATE_FILTERS: { value: string; label: string; count: (c: Counts) => number; alert?: boolean }[] = [
+  { value: 'awaiting', label: 'Awaiting approval', count: (c) => c.awaiting },
+  { value: 'needs_acknowledgment', label: 'Warnings to review', count: (c) => c.needsAcknowledgment },
+  { value: 'rejected', label: 'Rejected', count: (c) => c.rejected },
+  { value: 'approved', label: 'Approved', count: (c) => c.approved },
+  { value: 'needs_details', label: 'Missing details', count: (c) => c.needsDetails, alert: true },
+  { value: 'not_allowed', label: 'Not allowed', count: (c) => c.notAllowed, alert: true },
+  {
+    value: 'all',
+    label: 'All drafts',
+    count: (c) => c.awaiting + c.needsAcknowledgment + c.rejected + c.approved + c.needsDetails + c.notAllowed,
+  },
+];
 
 /**
  * Approvals (1.45–1.48): the exact drafts of each campaign under its own
@@ -39,80 +53,77 @@ export function ApprovalsPage() {
   const campaigns = overview.data?.campaigns ?? [];
   const current = campaigns.find((c) => c.id === selected) ?? null;
   return (
-    <div className="stack">
-      <header className="page-head">
-        <h1>Approvals</h1>
-        <p className="lead">
-          Review the exact message each person would receive, with its facts, warnings and changes since an earlier
-          approval. Approving is not sending: a campaign sends only after you launch it, and every safety check runs
-          again just before each message leaves.
-        </p>
+    <div className="stack approvals-page">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Approvals</h1>
+          <p className="tool-head__lead">Review the exact message each person would receive. Approving never sends.</p>
+        </div>
       </header>
+      <details className="approvals-about">
+        <summary>How approval works</summary>
+        <p>
+          Each draft shows its facts, warnings and changes since an earlier approval. A campaign sends only after you
+          launch it, and every safety check runs again just before each message leaves.
+        </p>
+      </details>
       {overview.isPending ? (
         <SkeletonRows rows={3} label="Loading approvals" />
       ) : overview.isError ? (
         <ErrorNotice error={overview.error} onRetry={() => void overview.refetch()} />
       ) : campaigns.length === 0 ? (
-        <section className="empty-state empty-state--inline">
-          <p>
-            No campaign drafts yet. <Link to={`/w/${workspace.id}/campaigns`}>Create a campaign</Link> first.
-          </p>
+        <section className="empty-state approvals-empty" aria-labelledby="no-approvals">
+          <span className="campaigns-empty__icon" aria-hidden="true">
+            <ApprovalsIcon />
+          </span>
+          <h2 id="no-approvals">Nothing to approve yet</h2>
+          <p>Drafts appear here once a campaign has an audience and messages.</p>
+          <Link className="btn btn--primary" to={`/w/${workspace.id}/campaigns`}>
+            Go to Campaigns
+          </Link>
         </section>
       ) : (
-        <>
-          <div className="table-scroll table-scroll--short">
-            <table className="grid">
-              <caption className="visually-hidden">Campaigns with drafts to review</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Campaign</th>
-                  <th scope="col">Supervision</th>
-                  <th scope="col" className="num">
-                    Awaiting
-                  </th>
-                  <th scope="col" className="num">
-                    Warnings to review
-                  </th>
-                  <th scope="col" className="num">
-                    Approved drafts
-                  </th>
-                  <th scope="col">Plan</th>
-                </tr>
-              </thead>
-              <tbody>
-                {campaigns.map((c) => (
-                  <tr key={c.id} data-selected={c.id === selected ? '' : undefined}>
-                    <th scope="row">
-                      <button
-                        type="button"
-                        className="link"
-                        aria-current={c.id === selected ? 'true' : undefined}
-                        onClick={() => {
-                          setParams({ campaign: c.id });
-                        }}
-                      >
-                        {c.name}
-                      </button>
-                      <span className="cell-sub">{plural(c.audienceCount, 'person', 'people')}</span>
-                    </th>
-                    <td>{APPROVAL_MODE_TEXT[c.approvalMode].label}</td>
-                    <td className="num">{n(c.awaiting)}</td>
-                    <td className="num">{n(c.needsAcknowledgment)}</td>
-                    <td className="num">{n(c.approved)}</td>
-                    <td>
-                      {c.planApproved === null ? (
-                        <span className="faint">Not used</span>
-                      ) : c.planApproved ? (
-                        <Badge tone="ok">Approved</Badge>
-                      ) : (
-                        <Badge tone="warn">Not approved</Badge>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        <div className="approvals">
+          <nav className="approvals__campaigns" aria-label="Campaigns with drafts to review">
+            <ul className="approval-campaigns">
+              {campaigns.map((c) => {
+                const open = c.awaiting + c.needsAcknowledgment;
+                return (
+                  <li key={c.id}>
+                    <button
+                      type="button"
+                      className="approval-campaign"
+                      aria-current={c.id === selected ? 'true' : undefined}
+                      onClick={() => {
+                        setParams({ campaign: c.id });
+                      }}
+                    >
+                      <span className="approval-campaign__top">
+                        <span className="approval-campaign__name">{c.name}</span>
+                        <span className="approval-campaign__count" data-open={open > 0 ? '' : undefined}>
+                          {n(open)}
+                          <span className="visually-hidden"> to review</span>
+                        </span>
+                      </span>
+                      <span className="approval-campaign__meta">
+                        {APPROVAL_MODE_TEXT[c.approvalMode].label}, {plural(c.audienceCount, 'person', 'people')}
+                      </span>
+                      <span className="approval-campaign__facts">
+                        <span>{n(c.awaiting)} awaiting</span>
+                        <span>{n(c.needsAcknowledgment)} with warnings</span>
+                        <span>{n(c.approved)} approved</span>
+                        {c.planApproved === null ? null : c.planApproved ? (
+                          <Badge tone="ok">Plan approved</Badge>
+                        ) : (
+                          <Badge tone="warn">Plan not approved</Badge>
+                        )}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
           {current ? (
             <CampaignReview
               key={`${current.id}-${current.approvalMode}`}
@@ -123,9 +134,15 @@ export function ApprovalsPage() {
               onChanged={() => void overview.refetch()}
             />
           ) : (
-            <p className="faint">Choose a campaign to review its drafts.</p>
+            <section className="approvals__idle" aria-label="No campaign chosen">
+              <span className="campaigns-empty__icon" aria-hidden="true">
+                <ApprovalsIcon />
+              </span>
+              <p className="approvals__idle-title">Choose a campaign</p>
+              <p className="faint">Its drafts open here, one exact version at a time.</p>
+            </section>
           )}
-        </>
+        </div>
       )}
     </div>
   );
@@ -182,75 +199,58 @@ function CampaignReview({
   const selectable = (r: QueueRow) => mode === 'batch' && (r.state === 'awaiting' || r.state === 'rejected');
   const pageSelectable = data?.rows.filter(selectable) ?? [];
   const awaitingTotal = (data?.counts.awaiting ?? 0) + (data?.counts.rejected ?? 0);
+  const allPicked = pageSelectable.length > 0 && pageSelectable.every((r) => picked.has(keyOf(r)));
+  const barOpen = mode === 'batch' && picked.size > 0;
   return (
-    <section className="card" aria-labelledby={`${id}-title`}>
-      <div className="card__head">
-        <h2 id={`${id}-title`} className="card__title">
-          {name}
-        </h2>
-        <p className="readout">{APPROVAL_MODE_TEXT[mode].label}</p>
-      </div>
-      <p className="faint">
-        {APPROVAL_MODE_TEXT[mode].explanation}{' '}
-        <Link to={`/w/${workspaceId}/campaigns/${campaignId}?step=details`}>Change supervision</Link> (earlier approvals
-        then stop counting).
-      </p>
+    <section className="approval-review" aria-labelledby={`${id}-title`}>
+      <header className="approval-review__head">
+        <div>
+          <h2 id={`${id}-title`} className="approval-review__title">
+            {name}
+          </h2>
+          <p className="approval-review__mode">
+            <Badge tone="info">{APPROVAL_MODE_TEXT[mode].label}</Badge>{' '}
+            <Link to={`/w/${workspaceId}/campaigns/${campaignId}?step=details`}>Change supervision</Link>
+          </p>
+        </div>
+        <details className="approval-review__about">
+          <summary>About this supervision</summary>
+          <p className="faint">
+            {APPROVAL_MODE_TEXT[mode].explanation} Changing supervision means earlier approvals stop counting.
+          </p>
+        </details>
+      </header>
       {canAi ? <AiBatchPanel workspaceId={workspaceId} campaignId={campaignId} onQueued={refresh} /> : null}
       {mode === 'campaign' ? (
         <PlanApproval workspaceId={workspaceId} campaignId={campaignId} onChanged={refresh} />
       ) : null}
-      {data ? (
-        <dl className="tally" aria-label="Drafts by state">
-          <div className="tally__item">
-            <dt>Awaiting approval</dt>
-            <dd>{n(data.counts.awaiting)}</dd>
-          </div>
-          <div className="tally__item">
-            <dt>Warnings to review</dt>
-            <dd>{n(data.counts.needsAcknowledgment)}</dd>
-          </div>
-          <div className="tally__item" data-tone="ok">
-            <dt>Approved</dt>
-            <dd>{n(data.counts.approved)}</dd>
-          </div>
-          <div className="tally__item">
-            <dt>Rejected</dt>
-            <dd>{n(data.counts.rejected)}</dd>
-          </div>
-          <div className="tally__item" data-tone={data.counts.needsDetails > 0 ? 'down' : undefined}>
-            <dt>Missing details</dt>
-            <dd>{n(data.counts.needsDetails)}</dd>
-          </div>
-          <div className="tally__item" data-tone={data.counts.notAllowed > 0 ? 'down' : undefined}>
-            <dt>Not allowed</dt>
-            <dd>{n(data.counts.notAllowed)}</dd>
-          </div>
-        </dl>
-      ) : null}
-      <div className="filters-row">
-        <div className="field">
-          <label htmlFor={`${id}-state`}>Show</label>
-          <select
-            id={`${id}-state`}
-            className="select"
-            value={state}
-            onChange={(e) => {
-              setState(e.target.value);
-              setPage(1);
-            }}
-          >
-            {STATE_FILTERS.map((f) => (
-              <option key={f.value} value={f.value}>
-                {f.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
+      <div className="subtabs approval-states" role="group" aria-label="Show drafts">
+        {STATE_FILTERS.map((f) => {
+          const count = data ? f.count(data.counts) : null;
+          return (
+            <button
+              key={f.value}
+              type="button"
+              className="subtab"
+              aria-pressed={state === f.value}
+              data-alert={f.alert && count ? '' : undefined}
+              onClick={() => {
+                setState(f.value);
+                setPage(1);
+              }}
+            >
+              {f.label}
+              <span className="tab__count">{count === null ? '' : n(count)}</span>
+            </button>
+          );
+        })}
+      </div>
+      <div className="toolbar approval-tools">
+        <div className="field field--inline">
           <label htmlFor={`${id}-step`}>Step</label>
           <select
             id={`${id}-step`}
-            className="select"
+            className="select select--compact"
             value={step}
             onChange={(e) => {
               setStep(e.target.value);
@@ -265,12 +265,15 @@ function CampaignReview({
             ))}
           </select>
         </div>
-        <div className="field">
-          <label htmlFor={`${id}-q`}>Find a person</label>
+        <div className="toolbar__search">
+          <label htmlFor={`${id}-q`} className="visually-hidden">
+            Find a person
+          </label>
           <input
             id={`${id}-q`}
             className="input"
             type="search"
+            placeholder="Find a person"
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
@@ -278,12 +281,7 @@ function CampaignReview({
             }}
           />
         </div>
-      </div>
-      {mode === 'batch' ? (
-        <div className="bulkbar" role="region" aria-label="Batch approval">
-          <span className="bulkbar__count">
-            {plural(picked.size, 'draft')} selected · {n(Math.max(0, awaitingTotal - picked.size))} awaiting left out
-          </span>
+        {mode === 'batch' ? (
           <button
             type="button"
             className="btn btn--secondary btn--small"
@@ -298,35 +296,15 @@ function CampaignReview({
           >
             Select this page ({n(pageSelectable.length)})
           </button>
-          <button
-            type="button"
-            className="btn btn--secondary btn--small"
-            disabled={picked.size === 0}
-            onClick={() => {
-              setPicked(new Map());
-            }}
-          >
-            Clear selection
-          </button>
-          <button
-            type="button"
-            className="btn btn--primary btn--small"
-            disabled={picked.size === 0 || picked.size > 500}
-            onClick={() => {
-              setConfirming(true);
-            }}
-          >
-            Approve {plural(picked.size, 'selected version')}
-          </button>
-          {picked.size > 500 ? <span className="faint">At most 500 at a time.</span> : null}
-        </div>
-      ) : null}
-      {mode === 'individual' ? (
-        <p className="faint">Individual approval: open each draft, read it and approve that exact version.</p>
-      ) : null}
+        ) : null}
+        {mode === 'individual' ? (
+          <p className="faint approval-tools__hint">Open each draft, read it and approve that exact version.</p>
+        ) : null}
+      </div>
       {batch.isError ? <ErrorNotice error={batch.error} /> : null}
       {batch.isSuccess ? (
-        <p className="notice notice--ok" role="status">
+        <p className="notice notice--ok approval-done" role="status">
+          <CheckIcon aria-hidden />
           {plural(batch.data.approved, 'exact version')} approved. {plural(batch.data.remaining, 'draft')} still
           awaiting approval.
         </p>
@@ -336,19 +314,42 @@ function CampaignReview({
       ) : queue.isError ? (
         <ErrorNotice error={queue.error} onRetry={() => void queue.refetch()} />
       ) : data && data.rows.length === 0 ? (
-        <p className="empty-state empty-state--inline">
-          {state === 'awaiting' ? 'Nothing awaits approval with these filters.' : 'No drafts match.'}
-        </p>
+        <div className="approval-none">
+          <p className="approval-none__title">
+            {state === 'awaiting' ? 'Nothing awaits approval with these filters.' : 'No drafts match.'}
+          </p>
+          <p className="faint">
+            {state === 'awaiting' && !q && !step
+              ? 'New drafts appear here when the audience or messages change.'
+              : 'Try another state, step or name.'}
+          </p>
+        </div>
       ) : data ? (
         <>
-          <div className="table-scroll">
+          <div className="table-scroll approval-table">
             <table className="grid">
               <caption className="visually-hidden">Drafts</caption>
               <thead>
                 <tr>
                   {mode === 'batch' ? (
                     <th scope="col" className="cell-check">
-                      <span className="visually-hidden">Select</span>
+                      <input
+                        type="checkbox"
+                        aria-label="Select every draft on this page that can be approved"
+                        checked={allPicked}
+                        disabled={pageSelectable.length === 0}
+                        onChange={(e) => {
+                          const on = e.target.checked;
+                          setPicked((cur) => {
+                            const next = new Map(cur);
+                            for (const r of pageSelectable) {
+                              if (on) next.set(keyOf(r), r);
+                              else next.delete(keyOf(r));
+                            }
+                            return next;
+                          });
+                        }}
+                      />
                     </th>
                   ) : null}
                   <th scope="col">Person</th>
@@ -357,6 +358,9 @@ function CampaignReview({
                   <th scope="col">From</th>
                   <th scope="col">State</th>
                   <th scope="col">Version</th>
+                  <th scope="col" className="cell-actions">
+                    <span className="visually-hidden">Open</span>
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -397,7 +401,7 @@ function CampaignReview({
                       {STEP_LABELS[r.step]}
                       {r.edited ? <span className="cell-sub">Edited by hand</span> : null}
                     </td>
-                    <td className="cell-why">
+                    <td className="cell-why approval-table__message">
                       <strong>{r.subject || '(no subject)'}</strong>
                       <span className="cell-sub">{r.preview}</span>
                     </td>
@@ -408,6 +412,19 @@ function CampaignReview({
                     <td className="cell-mono" title="The fingerprint of this exact version">
                       {r.fingerprint.slice(0, 8)}
                     </td>
+                    <td className="cell-actions">
+                      <button
+                        type="button"
+                        className="btn btn--ghost btn--small"
+                        aria-label={`Review the ${STEP_LABELS[r.step]} for ${r.email}`}
+                        onClick={() => {
+                          setOpen({ leadId: r.leadId, step: r.step });
+                        }}
+                      >
+                        Review
+                        <ArrowRightIcon aria-hidden />
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -415,6 +432,42 @@ function CampaignReview({
           </div>
           <Pager page={data.page} pageCount={data.pageCount} onPage={setPage} label="Draft pages" />
         </>
+      ) : null}
+      {mode === 'batch' ? (
+        <div
+          className="approve-bar"
+          role="region"
+          aria-label="Batch approval"
+          data-open={barOpen ? '' : undefined}
+          inert={!barOpen}
+        >
+          <span className="approve-bar__count">
+            <strong>{plural(picked.size, 'draft')} selected</strong>
+            <span className="faint">{n(Math.max(0, awaitingTotal - picked.size))} awaiting left out</span>
+          </span>
+          {picked.size > 500 ? <span className="approve-bar__limit">At most 500 at a time.</span> : null}
+          <button
+            type="button"
+            className="btn btn--ghost btn--small"
+            disabled={picked.size === 0}
+            onClick={() => {
+              setPicked(new Map());
+            }}
+          >
+            <CloseIcon aria-hidden />
+            Clear selection
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary btn--small"
+            disabled={picked.size === 0 || picked.size > 500}
+            onClick={() => {
+              setConfirming(true);
+            }}
+          >
+            Approve {plural(picked.size, 'selected version')}
+          </button>
+        </div>
       ) : null}
       <ConfirmDialog
         open={confirming}

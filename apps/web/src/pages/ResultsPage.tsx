@@ -9,10 +9,30 @@ import { Pager } from '../components/campaigns.tsx';
 import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { Badge, n } from '../components/leads.tsx';
 import { TimelineDialog } from '../components/timeline.tsx';
-import { TrendChart } from '../components/charts.tsx';
-import { AlertIcon, BanIcon, MailCheckIcon, ReplyIcon, ZapIcon } from '../components/icons.ts';
+import { TrendChart, type Series } from '../components/charts.tsx';
+import { PopoverPanel, useIds, usePopover } from '../components/ui/Popover.tsx';
+import {
+  BanIcon,
+  CampaignIcon,
+  ChevronDownIcon,
+  DateRangeIcon,
+  InfoIcon,
+  MailCheckIcon,
+  MailboxIcon,
+  MailXIcon,
+  ReplyIcon,
+  ThumbsUpIcon,
+} from '../components/icons.ts';
 
-const pct = (v: number | null) => (v === null ? 'No data' : `${(v * 100).toFixed(1)}%`);
+/** A rate as a percentage; null (nobody in the denominator yet) reads as an em dash. */
+const pct = (v: number | null) => (v === null ? '—' : `${(v * 100).toFixed(1)}%`);
+const NO_RATE = 'No rate yet: nobody in this group has an accepted initial email.';
+
+/** "22 Dec 2026" for a YYYY-MM-DD filter value, read as a calendar date. */
+const dayText = (d: string) =>
+  new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(
+    new Date(`${d}T00:00:00Z`),
+  );
 
 const STATUS_TEXT: Record<string, string> = {
   waiting: 'Waiting',
@@ -50,13 +70,15 @@ export function ResultsPage() {
   const mailboxId = params.get('mailbox') ?? '';
   const from = params.get('from') ?? '';
   const to = params.get('to') ?? '';
-  const set = (key: string, value: string) => {
+  const set = (values: Record<string, string>) => {
     const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
+    for (const [key, value] of Object.entries(values)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
     setParams(next, { replace: true });
   };
-  const ids = { campaign: useId(), mailbox: useId(), from: useId(), to: useId() };
+  const ids = { campaign: useId(), mailbox: useId() };
   const [days, setDays] = useState(30);
   const scope = {
     campaignId: campaignId || undefined,
@@ -78,68 +100,57 @@ export function ResultsPage() {
     );
   }
   const r = results.data;
+  const canSending = workspace.permissions.includes('sending.view');
   return (
-    <div className="stack">
+    <div className="stack results">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Results</h1>
           <p className="tool-head__lead">
-            Counted from recorded sends, replies and outcomes. Accepted means a provider took the message, not that it
-            arrived. Opens and clicks are never tracked.
+            Counted from recorded sends, replies and outcomes. Opens and clicks are never tracked.
           </p>
         </div>
       </header>
 
-      <div className="tabs-bar">
+      <div className="tabs-bar results-bar">
         <div className="view-tabs" role="group" aria-label="Results views">
           <a className="tab" href="#performance">
             Performance
           </a>
-          {workspace.permissions.includes('sending.view') ? (
+          {canSending ? (
             <a className="tab" href="#mailbox-activity-title">
               Mailbox activity
             </a>
           ) : null}
         </div>
         <form
-          className="toolbar results-filters"
+          className="results-filters"
           aria-label="Filters"
           onSubmit={(e) => {
             e.preventDefault();
           }}
         >
-          <div className="filter-field">
-            <label htmlFor={ids.from}>Initial email from</label>
-            <input
-              id={ids.from}
-              className="input input--compact"
-              type="date"
-              value={from}
-              onChange={(e) => {
-                set('from', e.target.value);
-              }}
-            />
-          </div>
-          <div className="filter-field">
-            <label htmlFor={ids.to}>to</label>
-            <input
-              id={ids.to}
-              className="input input--compact"
-              type="date"
-              value={to}
-              onChange={(e) => {
-                set('to', e.target.value);
-              }}
-            />
-          </div>
-          <div className="filter-field">
-            <label htmlFor={ids.campaign}>Campaign</label>
+          <DateRange
+            days={days}
+            setDays={setDays}
+            from={from}
+            to={to}
+            setDates={(f, t) => {
+              set({ from: f, to: t });
+            }}
+            showPeriod={canSending}
+          />
+          <div className="filter-select">
+            <label htmlFor={ids.campaign} className="visually-hidden">
+              Campaign
+            </label>
+            <CampaignIcon aria-hidden />
             <select
               id={ids.campaign}
               className="select select--compact"
               value={campaignId}
               onChange={(e) => {
-                set('campaign', e.target.value);
+                set({ campaign: e.target.value });
               }}
             >
               <option value="">All campaigns</option>
@@ -151,14 +162,17 @@ export function ResultsPage() {
             </select>
           </div>
           {r?.can.mailboxes ? (
-            <div className="filter-field">
-              <label htmlFor={ids.mailbox}>Sending mailbox</label>
+            <div className="filter-select">
+              <label htmlFor={ids.mailbox} className="visually-hidden">
+                Sending mailbox
+              </label>
+              <MailboxIcon aria-hidden />
               <select
                 id={ids.mailbox}
                 className="select select--compact"
                 value={mailboxId}
                 onChange={(e) => {
-                  set('mailbox', e.target.value);
+                  set({ mailbox: e.target.value });
                 }}
               >
                 <option value="">All mailboxes</option>
@@ -173,13 +187,14 @@ export function ResultsPage() {
         </form>
       </div>
       {from || to ? (
-        <p className="faint results-cohort">
-          Showing people whose initial email was handed over {from ? `from ${from}` : ''} {to ? `to ${to}` : ''}. Their
-          follow-ups, replies and outcomes count whenever they happened.
+        <p className="results-cohort">
+          Counting people whose initial email was handed over
+          {from ? ` from ${dayText(from)}` : ''}
+          {to ? ` to ${dayText(to)}` : ''}. Their follow-ups, replies and outcomes count whenever they happened.
         </p>
       ) : null}
 
-      <div id="performance" className="stack">
+      <div id="performance" className="stack results__body">
         {results.isPending ? (
           <div className="results-loading" aria-busy="true">
             <SkeletonRows rows={2} label="Counting results" />
@@ -192,40 +207,138 @@ export function ResultsPage() {
             workspaceId={workspace.id}
             r={r}
             scope={scope}
-            trend={
-              workspace.permissions.includes('sending.view') ? (
-                <ActivityTrend workspaceId={workspace.id} mailboxId={mailboxId} days={days} setDays={setDays} />
-              ) : null
-            }
+            trend={canSending ? <ActivityTrend workspaceId={workspace.id} mailboxId={mailboxId} days={days} /> : null}
           />
         ) : null}
       </div>
 
-      {workspace.permissions.includes('sending.view') ? (
-        <MailboxActivity workspaceId={workspace.id} days={days} setDays={setDays} />
-      ) : null}
+      {canSending ? <MailboxActivity workspaceId={workspace.id} days={days} /> : null}
     </div>
   );
 }
 
 const PERIODS = [7, 30, 90] as const;
 
-function PeriodSwitch({ days, setDays, label }: { days: number; setDays: (d: number) => void; label: string }) {
+/**
+ * One date control for the page. The period (7, 30 or 90 days) sets the chart
+ * and the mailbox table; the optional initial-email dates narrow the people
+ * counted everywhere else, exactly as the separate date fields did before.
+ */
+function DateRange({
+  days,
+  setDays,
+  from,
+  to,
+  setDates,
+  showPeriod,
+}: {
+  days: number;
+  setDays: (d: number) => void;
+  from: string;
+  to: string;
+  setDates: (from: string, to: string) => void;
+  showPeriod: boolean;
+}) {
+  const [pop, trigger, panel] = usePopover();
+  const panelId = useIds('results-dates');
+  const fromId = useId();
+  const toId = useId();
+  const dated = Boolean(from || to);
+  const datesText =
+    from && to
+      ? `${dayText(from)} – ${dayText(to)}`
+      : from
+        ? `from ${dayText(from)}`
+        : to
+          ? `until ${dayText(to)}`
+          : '';
+  const label = showPeriod ? `Last ${String(days)} days` : dated ? `Initial email ${datesText}` : 'All dates';
   return (
-    <div className="segmented" role="group" aria-label={label}>
-      {PERIODS.map((d) => (
-        <button
-          key={d}
-          type="button"
-          className="segmented__key"
-          aria-pressed={days === d}
-          onClick={() => {
-            setDays(d);
-          }}
-        >
-          {d} days
-        </button>
-      ))}
+    <div className="date-range">
+      <button
+        ref={trigger}
+        type="button"
+        className="btn btn--secondary date-range__trigger"
+        aria-expanded={pop.open}
+        aria-controls={panelId}
+        onClick={pop.toggle}
+      >
+        <DateRangeIcon aria-hidden />
+        <span className="date-range__label">
+          {label}
+          {showPeriod && dated ? <span className="date-range__extra">Initial email {datesText}</span> : null}
+        </span>
+        <ChevronDownIcon aria-hidden className="date-range__chev" />
+      </button>
+      <PopoverPanel state={pop} panel={panel} id={panelId} label="Date range" align="end" className="date-range__panel">
+        {showPeriod ? (
+          <div className="date-range__part">
+            <p className="date-range__title">Activity period</p>
+            <p className="date-range__hint">For the chart and the mailbox table.</p>
+            <div className="date-range__presets" role="group" aria-label="Activity period">
+              {PERIODS.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className="date-range__preset"
+                  aria-pressed={days === d}
+                  data-autofocus={days === d || undefined}
+                  onClick={() => {
+                    setDays(d);
+                    pop.close();
+                  }}
+                >
+                  Last {d} days
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+        <div className="date-range__part">
+          <p className="date-range__title">Initial email sent</p>
+          <p className="date-range__hint">Counts only people whose first email was handed over in these dates.</p>
+          <div className="date-range__dates">
+            <div className="field">
+              <label htmlFor={fromId}>Initial email from</label>
+              <input
+                id={fromId}
+                className="input input--compact"
+                type="date"
+                value={from}
+                max={to || undefined}
+                data-autofocus={showPeriod ? undefined : true}
+                onChange={(e) => {
+                  setDates(e.target.value, to);
+                }}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={toId}>to</label>
+              <input
+                id={toId}
+                className="input input--compact"
+                type="date"
+                value={to}
+                min={from || undefined}
+                onChange={(e) => {
+                  setDates(from, e.target.value);
+                }}
+              />
+            </div>
+          </div>
+          {dated ? (
+            <button
+              type="button"
+              className="btn btn--ghost btn--small date-range__clear"
+              onClick={() => {
+                setDates('', '');
+              }}
+            >
+              Clear dates
+            </button>
+          ) : null}
+        </div>
+      </PopoverPanel>
     </div>
   );
 }
@@ -247,18 +360,23 @@ function buckets(days: number): { from: string; to: string; label: string }[] {
   return out;
 }
 
-/** Messages accepted, human replies and refusals over time, summed across the mailboxes in scope. */
-function ActivityTrend({
-  workspaceId,
-  mailboxId,
-  days,
-  setDays,
-}: {
-  workspaceId: string;
-  mailboxId: string;
+/** Each line keeps its metric's colour everywhere: cards, chart, legend and tooltip. */
+const TREND_SERIES = [
+  { key: 'accepted', label: 'Accepted by provider', color: '--tone-accepted', field: 'accepted' },
+  { key: 'replies', label: 'Human replies', color: '--tone-replied', field: 'humanReplies' },
+  { key: 'auto', label: 'Automatic replies', color: '--color-muted', field: 'automaticReplies' },
+  { key: 'refused', label: 'Refused by provider', color: '--tone-violet', field: 'refused' },
+] as const;
+
+interface Drawn {
+  signature: string;
   days: number;
-  setDays: (d: number) => void;
-}) {
+  labels: string[];
+  series: Series[];
+}
+
+/** Messages accepted, human replies and refusals over time, summed across the mailboxes in scope. */
+function ActivityTrend({ workspaceId, mailboxId, days }: { workspaceId: string; mailboxId: string; days: number }) {
   const ranges = useMemo(() => buckets(days), [days]);
   const parts = useQueries({
     queries: ranges.map((b) => ({
@@ -269,67 +387,161 @@ function ActivityTrend({
   });
   const ready = parts.every((p) => p.data);
   const failed = parts.find((p) => p.isError);
-  const sum = (key: 'accepted' | 'humanReplies' | 'refused' | 'automaticReplies') =>
-    parts.map((p) => (p.data?.mailboxes ?? []).reduce((s, m) => s + m[key], 0));
+  let current: Drawn | null = null;
+  if (ready) {
+    const series: Series[] = TREND_SERIES.map((s) => ({
+      key: s.key,
+      label: s.label,
+      color: s.color,
+      values: parts.map((p) => (p.data?.mailboxes ?? []).reduce((sum, m) => sum + m[s.field], 0)),
+    }));
+    current = {
+      signature: `${String(days)}:${mailboxId}:${series.map((s) => s.values.join(',')).join('|')}`,
+      days,
+      labels: ranges.map((b) => b.label),
+      series,
+    };
+  }
+  // Keep the last drawing on screen while another period loads, so the chart
+  // changes once, from the old lines to the new, instead of blinking out.
+  const [shown, setShown] = useState<Drawn | null>(null);
+  if (current && current.signature !== shown?.signature) setShown(current);
+  const view = current ?? shown;
   return (
-    <section className="panel" aria-labelledby="trend-title">
+    <section className="panel trend-panel" aria-labelledby="trend-title">
       <div className="card__head">
         <div>
           <h2 id="trend-title" className="card__title">
             Activity over time
           </h2>
-          <p className="panel__fine">Every message the mailboxes handed over and what came back, by day or period.</p>
+          <p className="panel__fine">What the mailboxes handed over and what came back. Dates are in UTC.</p>
         </div>
-        <PeriodSwitch days={days} setDays={setDays} label="Trend period" />
+        <p className="readout">Last {days} days</p>
       </div>
       {failed ? (
         <ErrorNotice error={failed.error} onRetry={() => void failed.refetch()} />
-      ) : !ready ? (
+      ) : !view ? (
         <div className="trend trend--loading" aria-busy="true">
           <span className="skeleton trend__skeleton" aria-hidden="true" />
           <p className="visually-hidden">Loading activity</p>
         </div>
       ) : (
         <TrendChart
-          labels={ranges.map((b) => b.label)}
-          caption={`Accepted messages, human replies, automatic replies and refusals, last ${String(days)} days.`}
-          series={[
-            { key: 'accepted', label: 'Accepted by provider', color: '--color-accent', values: sum('accepted') },
-            { key: 'replies', label: 'Human replies', color: '--color-success', values: sum('humanReplies') },
-            { key: 'auto', label: 'Automatic replies', color: '--color-glyph-3', values: sum('automaticReplies') },
-            { key: 'refused', label: 'Refused', color: '--color-error', values: sum('refused') },
-          ]}
+          labels={view.labels}
+          busy={!current}
+          caption={`Accepted messages, human replies, automatic replies and refusals, last ${String(view.days)} days.`}
+          emptyText={`No messages handed over in the last ${String(view.days)} days.`}
+          series={view.series}
         />
       )}
     </section>
   );
 }
+type Tone = 'accepted' | 'replied' | 'positive' | 'bounced' | 'optout';
+
 function SummaryCard({
   icon,
   label,
   value,
   sub,
+  subTip,
   tone,
   title,
 }: {
   icon: ReactNode;
   label: string;
   value: number;
-  sub: string;
-  tone: 'accent' | 'ok' | 'down' | 'muted' | 'info';
+  sub: ReactNode;
+  /** Explains a missing rate on hover or focus. */
+  subTip?: string;
+  tone: Tone;
   title: string;
 }) {
+  const defId = useId();
   return (
-    <div className="summary" data-tone={tone} title={title}>
+    <div className="summary" data-tone={tone}>
       <p className="summary__label">
-        {icon}
-        {label}
+        <span className="summary__icon" aria-hidden="true">
+          {icon}
+        </span>
+        <span className="summary__name">
+          {label}
+          <button
+            type="button"
+            className="summary__info"
+            aria-label={`About ${label}`}
+            aria-describedby={defId}
+            data-tip={title}
+            data-tip-side="bottom"
+          >
+            <InfoIcon aria-hidden />
+          </button>
+        </span>
       </p>
       <p className="summary__value num">{n(value)}</p>
-      <p className="summary__sub">{sub}</p>
-      {/* The definition, for screen readers; pointer users also get it on hover. */}
-      <p className="visually-hidden">{title}</p>
+      <p className="summary__sub" data-tip={subTip} data-tip-side="bottom">
+        {sub}
+      </p>
+      <p id={defId} className="visually-hidden">
+        {title}
+      </p>
     </div>
+  );
+}
+
+/** A rate line: the figure and its name, or an em dash with the reason the rate does not exist yet. */
+function Rate({ value, name }: { value: number | null; name: string }) {
+  if (value === null)
+    return (
+      <>
+        <span className="summary__rate" aria-hidden="true">
+          —
+        </span>{' '}
+        {name} appears after the first accepted email
+      </>
+    );
+  return (
+    <>
+      <span className="summary__rate">{pct(value)}</span> {name}
+    </>
+  );
+}
+
+/** Non-uniform stagger: each bar starts a little sooner after the previous one. */
+const STAGGER_MS = [0, 45, 80, 105, 125, 140, 150];
+
+function Bars({
+  rows,
+  label,
+}: {
+  rows: { key: string; label: string; value: number; tone?: Tone | 'neutral' }[];
+  label: string;
+}) {
+  const top = Math.max(1, ...rows.map((r) => r.value));
+  // Bars grow again only when the numbers change, never on a refetch that returns the same ones.
+  const signature = rows.map((r) => `${r.key}:${String(r.value)}`).join('|');
+  return (
+    <ol key={signature} className="bars" aria-label={label}>
+      {rows.map((row, i) => (
+        <li
+          key={row.key}
+          className="bars__row"
+          data-tone={row.tone ?? 'neutral'}
+          style={
+            {
+              '--share': String(row.value / top),
+              '--delay': `${String(STAGGER_MS[Math.min(i, STAGGER_MS.length - 1)] ?? 0)}ms`,
+            } as CSSProperties
+          }
+        >
+          <span className="bars__label">{row.label}</span>
+          <span className="bars__track" aria-hidden="true">
+            <span className="bars__fill" />
+          </span>
+          <span className="bars__value num">{n(row.value)}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -345,48 +557,64 @@ function ResultsBody({
   trend: ReactNode;
 }) {
   const p = r.people;
-  const ofAccepted = (v: number) =>
-    p.acceptedInitial === 0 ? 'No data' : `${((v / p.acceptedInitial) * 100).toFixed(1)}%`;
+  const noAccepted = p.acceptedInitial === 0;
   const cards = (
     <div className="summaries" role="group" aria-label="Summary">
       <SummaryCard
-        icon={<MailCheckIcon aria-hidden />}
+        icon={<MailCheckIcon />}
         label="Initial emails accepted"
         value={p.acceptedInitial}
-        sub={`of ${n(p.contacted)} handed over, ${n(p.inScope)} planned`}
-        tone="accent"
+        sub={
+          p.inScope === 0
+            ? 'Nothing planned yet'
+            : p.contacted === 0
+              ? `None handed over yet, ${n(p.inScope)} planned`
+              : `of ${n(p.contacted)} handed over, ${n(p.inScope)} planned`
+        }
+        tone="accepted"
         title="People whose first email a provider accepted. Acceptance is not proof of delivery."
       />
       <SummaryCard
-        icon={<ReplyIcon aria-hidden />}
+        icon={<ReplyIcon />}
         label="Human replies"
         value={p.replied}
-        sub={`${pct(r.rates.reply)} reply rate`}
-        tone="info"
+        sub={<Rate value={r.rates.reply} name="reply rate" />}
+        subTip={r.rates.reply === null ? NO_RATE : undefined}
+        tone="replied"
         title="Distinct people with a human reply, divided by people whose initial email was accepted."
       />
       <SummaryCard
-        icon={<ZapIcon aria-hidden />}
+        icon={<ThumbsUpIcon />}
         label="Positive"
         value={p.positive}
-        sub={`${pct(r.rates.positive)} positive rate`}
-        tone="ok"
+        sub={<Rate value={r.rates.positive} name="positive rate" />}
+        subTip={r.rates.positive === null ? NO_RATE : undefined}
+        tone="positive"
         title="Interest confirmed by a person: a label, a handoff or a recorded outcome."
       />
       <SummaryCard
-        icon={<AlertIcon aria-hidden />}
+        icon={<MailXIcon />}
         label="Delivery failures"
         value={p.bounced}
-        sub={`${ofAccepted(p.bounced)} of accepted`}
-        tone="down"
+        sub={
+          noAccepted ? (
+            'No emails accepted yet'
+          ) : (
+            <>
+              <span className="summary__rate">{`${((p.bounced / p.acceptedInitial) * 100).toFixed(1)}%`}</span> of
+              accepted
+            </>
+          )
+        }
+        tone="bounced"
         title="Delivery failures reported back to the mailbox."
       />
       <SummaryCard
-        icon={<BanIcon aria-hidden />}
+        icon={<BanIcon />}
         label="Asked to stop"
         value={p.optedOut}
         sub={`${n(p.automatic)} automatic replies, not counted as replies`}
-        tone="muted"
+        tone="optout"
         title="People who asked not to be contacted. They stay blocked in every campaign."
       />
     </div>
@@ -396,7 +624,7 @@ function ResultsBody({
       <>
         {cards}
         {trend}
-        <section className="empty-state empty-state--inline" aria-labelledby="results-empty">
+        <section className="empty-state empty-state--inline results-empty" aria-labelledby="results-empty">
           <h2 id="results-empty">No results yet.</h2>
           <p>
             Results appear once a campaign has been launched and its first messages were handed to a provider. Nothing
@@ -409,43 +637,69 @@ function ResultsBody({
     <>
       {cards}
       {trend}
-      <section className="panel" aria-labelledby="people-title">
-        <div className="card__head">
-          <h2 id="people-title" className="card__title">
-            People
-          </h2>
-          <p className="readout">
-            {r.firstSubmittedAt ? `First sent ${formatDate(r.firstSubmittedAt)}` : 'Nothing sent yet'}
-            {r.lastSubmittedAt ? `, latest ${formatDate(r.lastSubmittedAt)}` : ''}
+      <div className="results-pair">
+        <section className="panel" aria-labelledby="people-title">
+          <div className="card__head">
+            <h2 id="people-title" className="card__title">
+              People
+            </h2>
+            <p className="readout">
+              {r.firstSubmittedAt ? `First sent ${formatDate(r.firstSubmittedAt)}` : 'Nothing sent yet'}
+              {r.lastSubmittedAt ? `, latest ${formatDate(r.lastSubmittedAt)}` : ''}
+            </p>
+          </div>
+          <Bars
+            label="People at each stage"
+            rows={[
+              ...(p.audience !== null ? [{ key: 'audience', label: 'In the audience', value: p.audience }] : []),
+              { key: 'planned', label: 'Planned', value: p.inScope },
+              { key: 'contacted', label: 'Initial email handed over', value: p.contacted },
+              { key: 'accepted', label: 'Initial email accepted', value: p.acceptedInitial, tone: 'accepted' },
+              { key: 'replied', label: 'Replied (human)', value: p.replied, tone: 'replied' },
+              { key: 'positive', label: 'Positive', value: p.positive, tone: 'positive' },
+            ]}
+          />
+          <p className="panel__fine">
+            {r.rates.reply === null
+              ? 'The reply rate appears once a provider accepts the first initial email.'
+              : `Reply rate ${pct(r.rates.reply)}: ${n(p.replied)} of ${n(p.acceptedInitial)} people whose initial email was accepted.`}{' '}
+            Delivery failures reported: {n(p.bounced)}. Automatic replies (not counted as replies): {n(p.automatic)}.
+            Asked to stop: {n(p.optedOut)}.
           </p>
-        </div>
-        <ol className="funnel" aria-label="People at each stage">
-          {(
-            [
-              ...(p.audience !== null ? [['In the audience', p.audience]] : []),
-              ['Planned', p.inScope],
-              ['Initial email handed over', p.contacted],
-              ['Initial email accepted', p.acceptedInitial],
-              ['Replied (human)', p.replied],
-              ['Positive', p.positive],
-            ] as [string, number][]
-          ).map(([label, value], _i, all) => {
-            const top = Math.max(1, all[0]?.[1] ?? 1);
-            return (
-              <li key={label} className="funnel__row" style={{ '--share': String(value / top) } as CSSProperties}>
-                <span className="funnel__label">{label}</span>
-                <span className="funnel__bar" aria-hidden="true" />
-                <span className="funnel__value num">{n(value)}</span>
-              </li>
-            );
-          })}
-        </ol>
-        <p className="panel__fine">
-          Reply rate {pct(r.rates.reply)}: {n(p.replied)} of {n(p.acceptedInitial)} people whose initial email was
-          accepted. Delivery failures reported: {n(p.bounced)}. Automatic replies (not counted as replies):{' '}
-          {n(p.automatic)}. Asked to stop: {n(p.optedOut)}.
-        </p>
-      </section>
+        </section>
+
+        <section className="panel" aria-labelledby="outcomes-title">
+          <div className="card__head">
+            <h2 id="outcomes-title" className="card__title">
+              Labels and outcomes recorded by people
+            </h2>
+          </div>
+          <div className="results-split">
+            <div className="breakdown">
+              <h3 className="breakdown__title">Reply labels</h3>
+              {r.labels.length === 0 ? (
+                <p className="faint">No replies labelled yet.</p>
+              ) : (
+                <Bars
+                  label="People per reply label"
+                  rows={r.labels.map((l) => ({ key: l.label, label: l.text, value: l.people }))}
+                />
+              )}
+            </div>
+            <div className="breakdown">
+              <h3 className="breakdown__title">Outcomes</h3>
+              {r.outcomes.length === 0 ? (
+                <p className="faint">No outcomes recorded yet.</p>
+              ) : (
+                <Bars
+                  label="People per outcome"
+                  rows={r.outcomes.map((o) => ({ key: o.outcome, label: o.text, value: o.people }))}
+                />
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
       <section className="card" aria-labelledby="steps-title">
         <div className="card__head">
           <h2 id="steps-title" className="card__title">
@@ -566,46 +820,6 @@ function ResultsBody({
             variants are measured the same way. Each person received one variant only. At least{' '}
             {r.variants.minimumPerVariant} people per variant are needed before any comparison.
           </p>
-        </section>
-      ) : null}
-
-      {r.labels.length > 0 || r.outcomes.length > 0 ? (
-        <section className="card" aria-labelledby="outcomes-title">
-          <div className="card__head">
-            <h2 id="outcomes-title" className="card__title">
-              Labels and outcomes recorded by people
-            </h2>
-          </div>
-          <div className="results-split">
-            <div>
-              <h3 className="subhead">Reply labels</h3>
-              {r.labels.length === 0 ? (
-                <p className="faint">No replies labelled yet.</p>
-              ) : (
-                <ul className="flag-list">
-                  {r.labels.map((l) => (
-                    <li key={l.label}>
-                      <span className="flag-list__count">{n(l.people)}</span> {l.text}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-            <div>
-              <h3 className="subhead">Outcomes</h3>
-              {r.outcomes.length === 0 ? (
-                <p className="faint">No outcomes recorded yet.</p>
-              ) : (
-                <ul className="flag-list">
-                  {r.outcomes.map((o) => (
-                    <li key={o.outcome}>
-                      <span className="flag-list__count">{n(o.people)}</span> {o.text}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </div>
         </section>
       ) : null}
 
@@ -734,15 +948,7 @@ function Contacts({
   );
 }
 
-function MailboxActivity({
-  workspaceId,
-  days,
-  setDays,
-}: {
-  workspaceId: string;
-  days: number;
-  setDays: (d: number) => void;
-}) {
+function MailboxActivity({ workspaceId, days }: { workspaceId: string; days: number }) {
   const activity = useQuery({
     queryKey: ['workspace', workspaceId, 'results', 'mailboxes', days],
     queryFn: () => {
@@ -758,7 +964,7 @@ function MailboxActivity({
         <h2 id="mailbox-activity-title" className="card__title">
           Mailbox activity
         </h2>
-        <PeriodSwitch days={days} setDays={setDays} label="Period" />
+        <p className="readout">Last {days} days</p>
       </div>
       <p className="faint">
         Every message each mailbox handed to its provider (campaign steps, manual replies and placement tests) and what

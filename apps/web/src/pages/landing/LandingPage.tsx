@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { AsciiField, type Lane } from '../../components/ascii/AsciiField.tsx';
 import { Wordmark } from '../../components/shell/Brand.tsx';
+import { ThemeMenu } from '../../components/shell/ThemeMenu.tsx';
 import { ArrowRightIcon, CheckIcon, PauseIcon, PlayIcon } from '../../components/icons.ts';
 import { ProductPreview } from './ProductPreview.tsx';
 import { AsciiWordmark } from './AsciiWordmark.tsx';
@@ -207,6 +208,7 @@ export function LandingPage() {
             <a href="#pricing">Pricing</a>
           </nav>
           <div className="lp-nav__actions">
+            <ThemeMenu align="end" className="lp-nav__theme" />
             <Link to="/sign-in" className="btn btn--secondary">
               Sign in
             </Link>
@@ -244,14 +246,19 @@ export function LandingPage() {
               </div>
               <p className="lp-hero__note">Manual use is free. No card, no AI needed.</p>
             </div>
-            <ol className="lp-outcomes" aria-label="What happens to each message">
-              {OUTCOMES.map((o) => (
-                <li key={o.event} data-tone={o.tone}>
-                  <span className="lp-outcomes__event">{o.event}</span>
-                  <span className="lp-outcomes__text">{o.text}</span>
-                </li>
-              ))}
-            </ol>
+            <div className="lp-ledger">
+              <p className="lp-ledger__title" id="outcomes-title">
+                What happens to each message
+              </p>
+              <ol className="lp-outcomes" aria-labelledby="outcomes-title">
+                {OUTCOMES.map((o) => (
+                  <li key={o.event} data-tone={o.tone}>
+                    <span className="lp-outcomes__event">{o.event}</span>
+                    <span className="lp-outcomes__text">{o.text}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
           </div>
         </section>
 

@@ -20,7 +20,8 @@ import {
 } from '../api.ts';
 import { EventList, HoldItem, HoldList, RequiredNote, SUPPRESSION_REASON_TEXT } from '../components/protection.tsx';
 import { workspaceKey } from '../components/AppShell.tsx';
-import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
+import { ErrorNotice, LeadAvatar, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
+import { CheckIcon, CloseIcon, CopyIcon } from '../components/icons.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
 import {
@@ -69,7 +70,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
   return (
     <button
       type="button"
-      className="btn btn--secondary btn--small"
+      className="btn btn--ghost btn--small"
       onClick={() => {
         void navigator.clipboard
           .writeText(text)
@@ -82,7 +83,8 @@ function CopyButton({ text, label }: { text: string; label: string }) {
           .catch(() => undefined);
       }}
     >
-      {done ? 'Copied' : label}
+      {done ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+      <span aria-live="polite">{done ? 'Copied' : label}</span>
     </button>
   );
 }
@@ -140,7 +142,7 @@ export function LeadDrawer({
   return (
     <dialog
       ref={ref}
-      className="drawer"
+      className="drawer drawer--lead"
       aria-labelledby={titleId}
       // React passes a nested dialog's close event up the tree; only this dialog's own close counts.
       onClose={(event) => {
@@ -148,11 +150,19 @@ export function LeadDrawer({
       }}
     >
       <div className="drawer__bar">
-        <h2 id={titleId} className="drawer__title">
-          {d ? (d.fields.fullName ?? d.email) : 'Lead'}
-        </h2>
-        <button type="button" className="btn btn--secondary btn--small" onClick={onClose}>
-          Close
+        <div className="lead-head">
+          {d ? <LeadAvatar name={d.fields.fullName ?? d.email} size="lg" /> : null}
+          <div className="lead-head__text">
+            <h2 id={titleId} className="drawer__title">
+              {d ? (d.fields.fullName ?? d.email) : 'Lead'}
+            </h2>
+            {d && (d.fields.title || d.fields.company) ? (
+              <p className="lead-head__sub">{[d.fields.title, d.fields.company].filter(Boolean).join(' · ')}</p>
+            ) : null}
+          </div>
+        </div>
+        <button type="button" className="btn btn--ghost btn--icon btn--small" onClick={onClose} aria-label="Close">
+          <CloseIcon aria-hidden="true" />
         </button>
       </div>
       {lead.isPending && leadId ? (
@@ -161,21 +171,23 @@ export function LeadDrawer({
         <ErrorNotice error={lead.error} onRetry={() => void lead.refetch()} />
       ) : d ? (
         <div className="drawer__body">
-          <div className="drawer__identity">
-            <p className="cell-mono">{d.email}</p>
-            <CopyButton text={d.email} label="Copy address" />
+          <div className="lead-identity">
+            <div className="drawer__identity">
+              <p className="cell-mono lead-identity__email">{d.email}</p>
+              <CopyButton text={d.email} label="Copy address" />
+            </div>
+            <CheckBadges
+              lead={{
+                checks: {
+                  shared: d.checks.shared,
+                  disposable: d.checks.disposable,
+                  companyMatch: d.checks.companyMatch,
+                  suppressed: d.suppressed,
+                },
+                prior: d.prior,
+              }}
+            />
           </div>
-          <CheckBadges
-            lead={{
-              checks: {
-                shared: d.checks.shared,
-                disposable: d.checks.disposable,
-                companyMatch: d.checks.companyMatch,
-                suppressed: d.suppressed,
-              },
-              prior: d.prior,
-            }}
-          />
           {d.archived ? (
             <p className="notice">
               Archived{d.archivedAt ? ` on ${formatDateTime(d.archivedAt)}` : ''}. It stays out of lists and counts

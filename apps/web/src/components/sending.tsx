@@ -27,6 +27,19 @@ export function useSendingOverview(workspaceId: string) {
 
 /** Whether this person may stop sending right now (allowed and not already stopped). */
 export function useCanStop(workspace: WorkspaceDetail | undefined): boolean {
+  return useStopState(workspace).canStop;
+}
+
+/**
+ * Where the emergency stop lives. While messages are waiting, scheduled or being handed to a provider
+ * ("sending is active") it is a red key in the top bar, on every screen and on phones; otherwise it sits in
+ * the profile menu (owner decision, Phase 2). Both open the same confirmation; the server decides.
+ */
+export function useStopState(workspace: WorkspaceDetail | undefined): {
+  canStop: boolean;
+  active: boolean;
+  stopped: boolean;
+} {
   const allowed = workspace?.permissions.includes('sending.stop') ?? false;
   const overview = useQuery({
     queryKey: sendingKey(workspace?.id ?? ''),
@@ -34,14 +47,16 @@ export function useCanStop(workspace: WorkspaceDetail | undefined): boolean {
     refetchInterval: 20_000,
     enabled: allowed,
   });
-  return allowed && overview.data?.stop.stopped === false;
+  const data = overview.data;
+  const stopped = data?.stop.stopped ?? false;
+  const active = Boolean(data && !stopped && data.counts.waiting + data.counts.scheduled + data.counts.submitting > 0);
+  return { canStop: allowed && data?.stop.stopped === false, active, stopped };
 }
 
 /**
- * The emergency stop: a red key in the top bar, visible on every screen and on
- * phones to people allowed to stop. The profile menu opens the same
- * confirmation through `open` and `onOpenChange`. While stopped, the bar says
- * so and the banner under it offers the reviewed resume.
+ * The emergency stop. While sending is active it is a red key in the top bar (on phones too); otherwise only
+ * the profile menu offers it. Both open this confirmation through `open` and `onOpenChange`. While stopped,
+ * the bar says so and the banner under it offers the reviewed resume.
  */
 export function EmergencyStop({
   workspace,
@@ -75,26 +90,31 @@ export function EmergencyStop({
       </span>
     );
   }
+  const active = data.counts.waiting + data.counts.scheduled + data.counts.submitting > 0;
   const label: ReactNode = (
     <>
+      <span className="stop-button__pulse" aria-hidden="true" />
       <StopIcon aria-hidden />
       <span className="stop-button__label">Emergency stop</span>
     </>
   );
   return (
     <>
-      <button
-        type="button"
-        className="btn btn--danger btn--small stop-button"
-        aria-label="Emergency stop"
-        data-tip="Stop all sending now"
-        data-tip-side="bottom"
-        onClick={() => {
-          onOpenChange(true);
-        }}
-      >
-        {label}
-      </button>
+      {active ? (
+        <button
+          type="button"
+          className="btn btn--danger btn--small stop-button"
+          aria-label="Emergency stop"
+          data-tip="Stop all sending now"
+          data-tip-sub={`${plural(data.counts.waiting + data.counts.scheduled + data.counts.submitting, 'message')} waiting, scheduled or being sent`}
+          data-tip-side="bottom"
+          onClick={() => {
+            onOpenChange(true);
+          }}
+        >
+          {label}
+        </button>
+      ) : null}
       <ConfirmDialog
         open={open}
         title="Stop all sending in this workspace?"

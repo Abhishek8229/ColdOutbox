@@ -10,21 +10,21 @@ export function AccountPage() {
   const { session, workspace } = useWorkspaceOutlet();
   useDocumentTitle('Account settings');
   return (
-    <div className="stack narrow">
+    <div className="stack sec-narrow">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Account settings</h1>
           <p className="tool-head__lead">Your sign-in, this session and the workspaces you belong to.</p>
         </div>
       </header>
-      <div className="settings-rows">
+      <div className="settings-rows sec-rows">
         <section className="settings-row" aria-labelledby="acct-who">
           <div className="settings-row__label">
             <h2 id="acct-who">Profile</h2>
             <p>From your Google account.</p>
           </div>
           <div className="settings-row__value">
-            <div className="person-line">
+            <div className="sec-profile">
               <span className="avatar avatar--large" aria-hidden="true">
                 {initials(session.user.displayName)}
               </span>
@@ -33,7 +33,9 @@ export function AccountPage() {
                 <p className="person__email">{session.user.email}</p>
               </div>
             </div>
-            <p className="faint">To change your name or address, change it in your Google account and sign in again.</p>
+            <p className="faint">
+              To change your name or address, change it in your Google account, then sign in again.
+            </p>
           </div>
         </section>
         <section className="settings-row" aria-labelledby="acct-signin">
@@ -65,13 +67,13 @@ export function AccountPage() {
             <p>Each one is private to its members.</p>
           </div>
           <div className="settings-row__value">
-            <ul className="ws-list">
+            <ul className="sec-ws">
               {session.workspaces.map((w) => (
                 <li key={w.id}>
                   <span className="switcher__badge switcher__badge--small" aria-hidden="true">
                     {w.name.trim().charAt(0).toUpperCase() || 'W'}
                   </span>
-                  <span className="ws-list__name">
+                  <span className="sec-ws__name">
                     {w.id === workspace.id ? <strong>{w.name}</strong> : <Link to={`/w/${w.id}`}>{w.name}</Link>}
                   </span>
                   <span className="faint">{ROLE_LABELS[w.role]}</span>

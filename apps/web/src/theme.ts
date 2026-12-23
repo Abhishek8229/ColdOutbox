@@ -34,24 +34,65 @@ function apply(pref: ThemePreference) {
 
 const listeners = new Set<(pref: ThemePreference) => void>();
 
-export function setPreference(pref: ThemePreference): void {
+type ViewTransitionDocument = Document & { startViewTransition?: (update: () => void) => { finished: Promise<void> } };
+
+/**
+ * Switches the colours with a short transition: where the browser supports view transitions, the new theme
+ * spreads as a circle from the control that changed it; elsewhere colours cross-fade for a quarter second.
+ * Reduced motion switches at once.
+ */
+function applyWithTransition(pref: ThemePreference, origin?: { x: number; y: number }) {
+  const root = document.documentElement;
+  if (resolved(pref) === root.dataset.mode) {
+    apply(pref);
+    return;
+  }
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    apply(pref);
+    return;
+  }
+  const doc = document as ViewTransitionDocument;
+  if (typeof doc.startViewTransition === 'function') {
+    const x = origin?.x ?? window.innerWidth - 48;
+    const y = origin?.y ?? 28;
+    const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    root.style.setProperty('--theme-x', `${String(Math.round(x))}px`);
+    root.style.setProperty('--theme-y', `${String(Math.round(y))}px`);
+    root.style.setProperty('--theme-r', `${String(Math.ceil(r))}px`);
+    root.dataset.themeSwitch = '';
+    const t = doc.startViewTransition(() => {
+      apply(pref);
+    });
+    void t.finished.finally(() => {
+      delete root.dataset.themeSwitch;
+    });
+    return;
+  }
+  root.dataset.themeFade = '';
+  apply(pref);
+  window.setTimeout(() => {
+    delete root.dataset.themeFade;
+  }, 320);
+}
+
+export function setPreference(pref: ThemePreference, origin?: { x: number; y: number }): void {
   try {
     if (pref === 'system') localStorage.removeItem(STORE);
     else localStorage.setItem(STORE, pref);
   } catch {
     // Not remembered; applies to this page only.
   }
-  apply(pref);
+  applyWithTransition(pref, origin);
   for (const listener of listeners) listener(pref);
 }
 
-export function useTheme(): [ThemePreference, (pref: ThemePreference) => void] {
+export function useTheme(): [ThemePreference, (pref: ThemePreference, origin?: { x: number; y: number }) => void] {
   const [pref, setPref] = useState<ThemePreference>(readPreference);
   useEffect(() => {
     listeners.add(setPref);
     const query = media();
     const onChange = () => {
-      if (readPreference() === 'system') apply('system');
+      if (readPreference() === 'system') applyWithTransition('system');
     };
     query.addEventListener('change', onChange);
     return () => {
@@ -59,8 +100,8 @@ export function useTheme(): [ThemePreference, (pref: ThemePreference) => void] {
       query.removeEventListener('change', onChange);
     };
   }, []);
-  const set = useCallback((next: ThemePreference) => {
-    setPreference(next);
+  const set = useCallback((next: ThemePreference, origin?: { x: number; y: number }) => {
+    setPreference(next, origin);
   }, []);
   return [pref, set];
 }

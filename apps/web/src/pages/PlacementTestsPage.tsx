@@ -20,7 +20,9 @@ import {
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { BanIcon, GaugeIcon, LockIcon } from '../components/icons.ts';
 import { Badge, formatDay } from '../components/leads.tsx';
+import { EmptyArt } from '../components/protection.tsx';
 
 const AUTH_TEXT: Record<(typeof AUTH_RESULTS)[number], string> = {
   pass: 'Pass',
@@ -50,26 +52,43 @@ export function PlacementTestsPage() {
     client.setQueryData(key, next);
   };
   return (
-    <div className="stack">
-      <header className="page-head">
-        <p className="crumbs">
-          <Link to={`/w/${workspace.id}/deliverability`}>Deliverability</Link>
-        </p>
-        <h1>Manual placement tests</h1>
-        <p className="lead">
-          Optional. Send one message to a test mailbox you control, open it yourself and record where it landed and what
-          its authentication results said. Tests go only to addresses an owner authorized here, never to leads or
-          personal Gmail, and they count against the same limits as every other message.
-        </p>
+    <div className="stack plc-page">
+      <header className="tool-head">
+        <div>
+          <p className="crumbs">
+            <Link to={`/w/${workspace.id}/deliverability`}>Deliverability</Link>
+          </p>
+          <h1 className="tool-head__title">Manual placement tests</h1>
+          <p className="tool-head__lead">
+            Optional. Send one plain message to a test mailbox you control, open it yourself and record where it landed
+            and what its authentication results said.
+          </p>
+        </div>
       </header>
+      <ul className="plc-rules" aria-label="Rules for placement tests">
+        <li>
+          <LockIcon size={14} aria-hidden="true" />
+          Only to addresses an owner authorized here
+        </li>
+        <li>
+          <BanIcon size={14} aria-hidden="true" />
+          Never to leads or personal Gmail
+        </li>
+        <li>
+          <GaugeIcon size={14} aria-hidden="true" />
+          Counts against the same limits as every other message
+        </li>
+      </ul>
       {data.isPending ? (
         <SkeletonRows rows={4} label="Loading placement tests" />
       ) : data.isError ? (
         <ErrorNotice error={data.error} onRetry={() => void data.refetch()} />
       ) : (
         <>
-          <Addresses workspaceId={workspace.id} data={data.data} onChange={set} />
-          <SendTest workspaceId={workspace.id} data={data.data} onSent={() => void data.refetch()} />
+          <div className="plc-grid">
+            <Addresses workspaceId={workspace.id} data={data.data} onChange={set} />
+            <SendTest workspaceId={workspace.id} data={data.data} onSent={() => void data.refetch()} />
+          </div>
           <Results workspaceId={workspace.id} data={data.data} onChange={set} />
         </>
       )}
@@ -107,23 +126,26 @@ function Addresses({
         </h2>
       </div>
       {data.addresses.length === 0 ? (
-        <p className="faint">
+        <p className="quiet-empty">
           None yet.{data.can.manageAddresses ? ' Add a test mailbox you control.' : ' An owner adds them.'}
         </p>
       ) : (
-        <ul className="plain-list">
+        <ul className="plc-addresses">
           {data.addresses.map((a) => (
-            <li key={a.id}>
-              <span className="cell-mono">{a.address}</span>{' '}
-              <span className="faint">
-                added {formatDateTime(a.addedAt)}
-                {a.addedBy ? ` by ${a.addedBy}` : ''}
-              </span>{' '}
+            <li key={a.id} className="plc-address">
+              <div>
+                <span className="cell-mono">{a.address}</span>
+                <span className="faint">
+                  Added {formatDateTime(a.addedAt)}
+                  {a.addedBy ? ` by ${a.addedBy}` : ''}
+                </span>
+              </div>
               {data.can.manageAddresses ? (
                 <button
                   type="button"
-                  className="btn btn--secondary btn--small"
+                  className="btn btn--ghost btn--small"
                   disabled={remove.isPending}
+                  aria-label={`Remove ${a.address}`}
                   onClick={() => {
                     remove.mutate(a.id);
                   }}
@@ -185,11 +207,19 @@ function SendTest({ workspaceId, data, onSent }: { workspaceId: string; data: Pl
   });
   if (!data.can.send) {
     return (
-      <p className="notice">
-        {data.outbound === 'off'
-          ? 'Sending is turned off on this server, so no test can be sent.'
-          : 'Your role cannot send placement tests.'}
-      </p>
+      <section className="card" aria-labelledby={`${id}-t`}>
+        <div className="card__head">
+          <h2 id={`${id}-t`} className="card__title">
+            Send a test
+          </h2>
+          <Badge tone="muted">{data.outbound === 'off' ? 'Sending off' : 'Not your role'}</Badge>
+        </div>
+        <p className="quiet-empty">
+          {data.outbound === 'off'
+            ? 'Sending is turned off on this server, so no test can be sent.'
+            : 'Your role cannot send placement tests.'}
+        </p>
+      </section>
     );
   }
   const sender = usable.find((m) => m.id === mailboxId);
@@ -324,7 +354,16 @@ function Results({
   data: PlacementOverview;
   onChange: (d: PlacementOverview) => void;
 }) {
-  if (data.tests.length === 0) return <p className="faint">No tests yet.</p>;
+  if (data.tests.length === 0) {
+    return (
+      <section className="card" aria-label="Test results">
+        <div className="empty-state empty-state--art empty-state--inline">
+          <EmptyArt kind="mailbox" chips={['SPF', 'DKIM', 'DMARC']} />
+          <p>No tests yet.</p>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="card" aria-label="Test results">
       <div className="card__head">
@@ -367,11 +406,19 @@ function Results({
                   {t.observed ? (
                     <>
                       {t.observed.folderLabel} at {t.observed.testProvider}, {formatDay(t.observed.observedOn)}
-                      <span className="cell-sub">
-                        SPF {AUTH_TEXT[t.observed.spf]} · DKIM {AUTH_TEXT[t.observed.dkim]} · DMARC{' '}
-                        {AUTH_TEXT[t.observed.dmarc]}
-                        {t.observed.observedBy ? ` · ${t.observed.observedBy}` : ''}
+                      <span className="plc-auth">
+                        {(['spf', 'dkim', 'dmarc'] as const).map((k) => (
+                          <Badge
+                            key={k}
+                            tone={t.observed?.[k] === 'pass' ? 'ok' : t.observed?.[k] === 'fail' ? 'down' : 'muted'}
+                          >
+                            {k.toUpperCase()} {AUTH_TEXT[t.observed?.[k] ?? 'not_checked']}
+                          </Badge>
+                        ))}
                       </span>
+                      {t.observed.observedBy ? (
+                        <span className="cell-sub">Recorded by {t.observed.observedBy}</span>
+                      ) : null}
                     </>
                   ) : (
                     <span className="faint">Not recorded yet</span>
