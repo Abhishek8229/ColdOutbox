@@ -52,6 +52,10 @@ import {
   companyPage,
   deliverabilityOverview,
   holdView,
+  postmasterConnectResponse,
+  postmasterDisconnectResponse,
+  postmasterOverview,
+  postmasterRefreshResponse,
   protectionOverview,
   queuedResponse,
   suppressionPage,
@@ -529,6 +533,26 @@ export const saveHetrixToolsKey = (workspaceId: string, apiKey: string) =>
   requestNoContent(`/workspaces/${workspaceId}/deliverability/hetrixtools`, { method: 'PUT', body: json({ apiKey }) });
 export const removeHetrixToolsKey = (workspaceId: string) =>
   requestNoContent(`/workspaces/${workspaceId}/deliverability/hetrixtools`, { method: 'DELETE' });
+// S10: Google Postmaster Tools.
+export const getPostmaster = (workspaceId: string, query: { domain?: string; days?: number } = {}) => {
+  const params = new URLSearchParams();
+  if (query.domain) params.set('domain', query.domain);
+  if (query.days) params.set('days', String(query.days));
+  const qs = params.toString();
+  return request(`/workspaces/${workspaceId}/deliverability/postmaster${qs ? `?${qs}` : ''}`, postmasterOverview);
+};
+export const connectPostmaster = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/deliverability/postmaster/connect`, postmasterConnectResponse, {
+    method: 'POST',
+  });
+export const refreshPostmaster = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/deliverability/postmaster/refresh`, postmasterRefreshResponse, {
+    method: 'POST',
+  });
+export const disconnectPostmaster = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/deliverability/postmaster/disconnect`, postmasterDisconnectResponse, {
+    method: 'POST',
+  });
 export const releaseHold = (workspaceId: string, holdId: string, note: string) =>
   request(`/workspaces/${workspaceId}/holds/${holdId}/release`, holdView, { method: 'POST', body: json({ note }) });
 export const getProtection = (workspaceId: string) =>

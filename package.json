@@ -21,6 +21,7 @@
     "mailbox:rotate-keys": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/rotate-mailbox-keys.ts",
     "mail:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/mail-simulator.ts",
     "payments:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/payment-simulator.ts",
+    "postmaster:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/postmaster-simulator.ts",
     "ops": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/ops.ts",
     "ops:doctor": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/ops.ts doctor",
     "ops:status": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/ops.ts status",

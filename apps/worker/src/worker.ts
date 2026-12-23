@@ -9,6 +9,7 @@ import {
   DOMAIN_CHECK_QUEUE,
   LEAD_IMPORT_QUEUE,
   MAILBOX_SYNC_QUEUE,
+  POSTMASTER_QUEUE,
   createBoss,
   createDatabase,
   createPool,
@@ -20,7 +21,7 @@ import {
   withDbContext,
   type PgBoss,
 } from '@coldoutbox/db';
-import { aiSettings, blocklistSettings, mailboxSettings, type Logger } from '@coldoutbox/runtime';
+import { aiSettings, blocklistSettings, mailboxSettings, postmasterSettings, type Logger } from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
@@ -41,6 +42,7 @@ import { createMailboxSyncHandler, startMailboxScheduler } from './jobs/mailbox-
 import { afterMailboxSync, startDispatcher } from './jobs/dispatch.ts';
 import { createAiTaskHandler } from './jobs/ai-task.ts';
 import { createResearchHandler } from './jobs/company-research.ts';
+import { createPostmasterSyncHandler } from './jobs/postmaster-sync.ts';
 
 export interface RunningWorker {
   instanceId: string;
@@ -182,6 +184,19 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         ),
       );
     }
+    // S10: Google Postmaster Tools, read-only. Without its client or keys it stays idle and says so.
+    const postmaster = postmasterSettings(config);
+    if (config.APP_ENV === 'production' && postmaster.mode === 'simulated')
+      throw new Error('Simulated Postmaster Tools cannot be used in production.');
+    if (postmaster.mode !== 'off' && !postmaster.configured)
+      log.warn('POSTMASTER_TOOLS is on but its client or encryption keys are missing; run ops doctor');
+    if (postmaster.configured) {
+      await boss.work(
+        POSTMASTER_QUEUE,
+        { localConcurrency: 1, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+        createPostmasterSyncHandler({ db, settings: postmaster, logger: log.child({ component: 'postmaster' }) }),
+      );
+    }
     const settings = mailboxSettings(config);
     const providers = createMailProviders(settings);
     // S07: optional AI and company research, each off unless the operator turned it on.
@@ -274,6 +289,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         ai: ai.mode,
         hostedAi: ai.hosted.mode,
         research: ai.research,
+        postmaster: postmaster.configured ? postmaster.mode : 'off',
       },
       'worker started',
     );

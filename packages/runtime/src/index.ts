@@ -9,3 +9,4 @@ export * from './blocklist-config.ts';
 export * from './ai-config.ts';
 export * from './hosted-config.ts';
 export * from './payments-config.ts';
+export * from './postmaster-config.ts';

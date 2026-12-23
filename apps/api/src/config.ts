@@ -18,6 +18,8 @@ import {
   port,
   positiveInt,
   postgresUrl,
+  postmasterConfigProblems,
+  postmasterEnvShape,
   productionSafetyProblems,
 } from '@coldoutbox/runtime';
 
@@ -82,6 +84,8 @@ export const apiEnvShape = {
   ...aiEnvShape,
   /** One-time purchases of drafting units (S08): off, simulated or razorpay (needs approval). API only. */
   ...paymentsEnvShape,
+  /** Google Postmaster Tools (S10): off, simulated or live, read-only. Same as the worker's. */
+  ...postmasterEnvShape,
 
   /**
    * S09 abuse controls: limits per workspace for each kind of sensitive
@@ -164,6 +168,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
       problems.push(...mailboxConfigProblems(c, c.APP_ENV));
       problems.push(...blocklistConfigProblems(c, c.APP_ENV));
       problems.push(...aiConfigProblems(c, c.APP_ENV));
+      problems.push(...postmasterConfigProblems(c, c.APP_ENV));
       problems.push(...paymentsConfigProblems(c, c.APP_ENV, parseCreditPacks(c.CREDIT_PACKS).problems));
       if (c.WEB_DIST_DIR !== undefined && !existsSync(c.WEB_DIST_DIR))
         problems.push('WEB_DIST_DIR: directory does not exist');

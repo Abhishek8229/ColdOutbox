@@ -46,6 +46,8 @@ export const GUARDED_ROUTES: Readonly<Record<string, GuardedRoute>> = {
   [`POST ${ws}/leads/export`]: { category: 'growth', limit: 'exports' },
   [`POST ${ws}/leads`]: { category: 'growth', limit: 'leads' },
   [`POST ${ws}/mailboxes/connect`]: { category: 'growth', limit: 'mailbox_consent' },
+  // S10: Postmaster Tools consent counts with mailbox consent; refresh and disconnect are never paused.
+  [`POST ${ws}/deliverability/postmaster/connect`]: { category: 'growth', limit: 'mailbox_consent' },
   [`POST ${ws}/invitations`]: { category: 'growth', limit: 'invitations' },
 };
 

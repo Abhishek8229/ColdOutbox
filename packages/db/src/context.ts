@@ -25,6 +25,8 @@ export interface DbContext {
   optOutTokenHash?: string | null;
   /** S08: the one order a verified payment notice names, so its workspace can be found without a session. */
   paymentOrderId?: string | null;
+  /** S10: SHA-256 of the OAuth state Google sent back after Postmaster Tools consent. */
+  postmasterStateHash?: string | null;
 }
 
 const SETTINGS: Record<keyof DbContext, string> = {
@@ -39,6 +41,7 @@ const SETTINGS: Record<keyof DbContext, string> = {
   scheduler: 'coldoutbox.scheduler',
   optOutTokenHash: 'coldoutbox.opt_out_token_hash',
   paymentOrderId: 'coldoutbox.payment_order_id',
+  postmasterStateHash: 'coldoutbox.postmaster_state_hash',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

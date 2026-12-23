@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isPlausibleGoogleClientId } from '@coldoutbox/providers';
 import { createPool, getMigrationStatus, SCHEMA_COMPAT_FLOOR } from '@coldoutbox/db';
-import type { Logger } from '@coldoutbox/runtime';
+import { postmasterGaps, type Logger } from '@coldoutbox/runtime';
 import { newestBackupAgeHours } from './backup.ts';
 import { containsAgeIdentity, majorVersion, parseRecipients } from './manifest.ts';
 import { finished, toolVersion, userOf, type OpsSettings } from './settings.ts';
@@ -140,6 +140,43 @@ function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
       area: 'mail',
       message: `Register these redirect URIs exactly: ${env.PUBLIC_ORIGIN}/api/v1/mailbox-oauth/google/callback and ${env.PUBLIC_ORIGIN}/api/v1/mailbox-oauth/microsoft/callback`,
     });
+  // S10: Google Postmaster Tools, read-only and optional; missing settings leave it idle, never stop the server.
+  const postmaster = mode('POSTMASTER_TOOLS');
+  if (postmaster === 'live' || postmaster === 'simulated') {
+    const gaps = postmasterGaps({
+      POSTMASTER_TOOLS: postmaster,
+      POSTMASTER_GOOGLE_CLIENT_ID: env.POSTMASTER_GOOGLE_CLIENT_ID,
+      POSTMASTER_GOOGLE_CLIENT_SECRET: env.POSTMASTER_GOOGLE_CLIENT_SECRET,
+      MAILBOX_TOKEN_KEYS: env.MAILBOX_TOKEN_KEYS,
+      MAILBOX_TOKEN_KEY_ID: env.MAILBOX_TOKEN_KEY_ID,
+    });
+    out.push(
+      ...gaps.map((message) => ({
+        level: 'warn' as const,
+        area: 'postmaster',
+        message: `Postmaster Tools is idle: ${message}`,
+      })),
+    );
+    if (gaps.length === 0 && postmaster === 'live' && env.PUBLIC_ORIGIN)
+      out.push({
+        level: 'info',
+        area: 'postmaster',
+        message: `Postmaster Tools (read-only statistics) is on. Register this redirect URI exactly: ${env.PUBLIC_ORIGIN}/api/v1/postmaster-oauth/callback`,
+      });
+    if (
+      postmaster === 'live' &&
+      env.POSTMASTER_GOOGLE_CLIENT_ID &&
+      env.POSTMASTER_GOOGLE_CLIENT_ID === env.GOOGLE_MAILBOX_CLIENT_ID
+    )
+      out.push({
+        level: 'warn',
+        area: 'postmaster',
+        message:
+          'POSTMASTER_GOOGLE_CLIENT_ID is the mailbox client. Use a client of its own: with a shared client ColdOutbox cannot revoke a Postmaster authorization without also ending mailbox permissions.',
+      });
+  } else {
+    out.push({ level: 'info', area: 'postmaster', message: 'Postmaster Tools: off.' });
+  }
   const identityIn = Object.entries(env)
     .filter(([, v]) => typeof v === 'string' && containsAgeIdentity(v))
     .map(([k]) => k);

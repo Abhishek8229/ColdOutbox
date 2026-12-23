@@ -410,6 +410,28 @@
   stroke: var(--color-raised);
   stroke-width: 2;
 }
+/* S10: a value between two gaps, and dashed reference lines (published guideline values). */
+.trend__point {
+  stroke: none;
+}
+.trend__mark {
+  stroke: var(--color-muted);
+  stroke-width: 1;
+  stroke-dasharray: 4 4;
+  opacity: 0.7;
+  shape-rendering: crispEdges;
+}
+.trend__marks span {
+  position: absolute;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--color-raised);
+  color: var(--color-muted);
+  font: 500 var(--text-2xs) / 1.2 var(--font-outlier);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  transform: translateY(-110%);
+}
 .trend__axis-y span,
 .trend__axis-x span {
   position: absolute;

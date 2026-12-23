@@ -128,6 +128,7 @@ const SIMULATED_SETTINGS = [
   'COMPANY_RESEARCH',
   'HOSTED_AI',
   'PAYMENTS',
+  'POSTMASTER_TOOLS',
 ] as const;
 
 /**

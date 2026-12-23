@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Development through S09 (awaiting merge).** You can sign in with Google, manage a private workspace and team, import and track leads, read mailboxes, check domains and protection, build manual campaigns with exact drafts, approvals and a simulation, send through the worker with every check repeated, see results, use optional AI with your own key or a hosted trial, and buy one-time drafting units. S09 adds a portable self-hosting setup (one image, Docker Compose, operator commands), encrypted backups with restore, upgrade and rollback, per-workspace abuse controls and quarantine, and the release rehearsal. Everything was checked with synthetic data and simulated providers: live mailboxes, live AI and real payments remain unverified and off by default, and nothing has been deployed.
+**Development through S10 (awaiting merge), the last planned stage.** You can sign in with Google, manage a private workspace and team, import and track leads, read mailboxes, check domains and protection, build manual campaigns with exact drafts, approvals and a simulation, send through the worker with every check repeated, see results, use optional AI with your own key or a hosted trial, and buy one-time drafting units. S09 adds a portable self-hosting setup (one image, Docker Compose, operator commands), encrypted backups with restore, upgrade and rollback, per-workspace abuse controls and quarantine, and the release rehearsal. S10 adds optional, read-only Google Postmaster Tools statistics for verified sending domains on the Deliverability page. Everything was checked with synthetic data and simulated providers: live mailboxes, live Postmaster Tools, live AI and real payments remain unverified and off by default, and nothing has been deployed. Finishing the planned stages does not make ColdOutbox production-ready; the open items are in [PROGRESS.md](PROGRESS.md#s10-implementation-and-local-checks).
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -207,6 +207,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 - AI drafts, reply label suggestions and company research (S07) have been checked with the local simulated writer and simulated pages only. No live Wiro request or live page read has been made; `AI_DRAFTS` and `COMPANY_RESEARCH` stay `off` by default.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
 - The self-hosting image, Compose setup, backups, restore, upgrade and rollback (S09) were rehearsed locally and in CI with synthetic data only. No image is published and nothing is deployed; the shared AWS host has not been measured. Retention and deletion rules beyond those already built await the owner's decision ([docs/operations.md](docs/operations.md#data-lifetime)).
+- Google Postmaster Tools (S10) has been checked against the local Google double only. `POSTMASTER_TOOLS` stays `off` by default; see [docs/deliverability.md](docs/deliverability.md#gmail-postmaster-tools-206-s10).
 - No license has been published.
 
 ## License
