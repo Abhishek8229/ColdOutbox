@@ -120,6 +120,9 @@ export const ACTIVITY_ACTIONS = [
   'workspace.quarantined',
   'workspace.quarantine_released',
   'installation.restored',
+  'postmaster.connected',
+  'postmaster.disconnected',
+  'postmaster.access_lost',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -149,6 +152,9 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'workspace.quarantined': 'Workspace paused for a server review',
   'workspace.quarantine_released': 'Server review finished',
   'installation.restored': 'Restored from a backup',
+  'postmaster.connected': 'Postmaster Tools connected',
+  'postmaster.disconnected': 'Postmaster Tools disconnected',
+  'postmaster.access_lost': 'Postmaster Tools needs reconnecting',
   'workspace.created': 'Workspace created',
   'workspace.renamed': 'Workspace renamed',
   'invitation.created': 'Invitation created',
@@ -424,6 +430,13 @@ export const activityReason = {
     'The server review ended. Sending stays stopped until an owner or operator resumes it.',
   installationRestored: () =>
     'The server was restored from a backup. Sending stopped and messages whose outcome may have changed since the backup are marked uncertain.',
+  postmasterConnected: (reconnected: boolean) =>
+    reconnected
+      ? 'An owner connected Google Postmaster Tools again, with read-only access to Gmail statistics. The authorization is stored encrypted.'
+      : 'An owner connected Google Postmaster Tools, with read-only access to Gmail statistics. The authorization is stored encrypted.',
+  postmasterDisconnected: (revoked: boolean) =>
+    `Postmaster Tools disconnected. The stored authorization and cached statistics were removed${revoked ? ' and Google was asked to revoke the access' : ''}.`,
+  postmasterAccessLost: (reason: string) => `Postmaster Tools stopped reading statistics: ${reason}`,
   aiTaskResolved: () =>
     'An owner closed an uncertain AI request. Its unit was returned and the request was never sent again.',
 };

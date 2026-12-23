@@ -1,4 +1,4 @@
-# Domain health, protection and recipient history (S04)
+# Domain health, protection, recipient history and Postmaster Tools (S04, S10)
 
 This guide covers the S04 screens and settings: **Deliverability**, **Protection**, **Companies** and **Recycle bin**, plus the holds and recipient history shown in each lead's panel. Requirement IDs are from [PRD.md](../PRD.md): 1.03, 1.08, 1.09, 1.14, 1.17, 1.31, 1.37, 1.54, 2.05 and 2.07.
 
@@ -91,6 +91,66 @@ ColdOutbox reads the results of blacklist monitors that a workspace creates in i
 
 States are kept apart: **Listed**, **Not listed**, **Not monitored**, **Out of date** (older than two days), **Not set up**, **Could not read** and **Not read yet**. Only a fresh check with no listing is "not listed". A listing puts the domain on hold for an owner. An error keeps the previous result with its date. Results are read when the page is opened and the last read is more than a day old, or on **Read blocklist results**. A public blocklist says nothing about a mailbox provider's private rating.
 
+## Gmail Postmaster Tools (2.06, S10)
+
+The Deliverability page shows the statistics Google publishes in [Postmaster Tools](https://support.google.com/mail/answer/14668346) for a workspace's sending domains. ColdOutbox reads them with the [Postmaster Tools API v2 `domains.domainStats.query`](https://developers.google.com/workspace/gmail/postmaster/reference/rest/v2/domains.domainStats/query) after a separate, read-only Google consent. It never registers, verifies or deletes domains, never changes DNS and never changes sending because of these numbers.
+
+### Permissions
+
+Google's v2 API ([discovery document](https://gmailpostmastertools.googleapis.com/$discovery/rest?version=v2), checked 2026-12-21) has four scopes. ColdOutbox asks for the narrowest one that reads statistics.
+
+| Scope                         | Allows                                        | Used                                                          |
+| ----------------------------- | --------------------------------------------- | ------------------------------------------------------------- |
+| `postmaster.traffic.readonly` | Read traffic statistics (`domainStats.query`) | Yes, the only Postmaster scope                                |
+| `postmaster.domain`           | List, get, add, verify and delete domains     | No. Reading domain metadata would also grant changing domains |
+| `postmaster.user`             | Manage the users of a domain                  | No                                                            |
+| `postmaster`                  | All of the above                              | No                                                            |
+
+It also asks for `openid email`, so the page shows which Google account is connected and a reconnection can tell the same account from another. There is no Gmail scope, and sign-in is unchanged. Without `postmaster.domain` ColdOutbox cannot list a person's verified domains, so it reads the workspace's own sending domains (the domains of its connected mailboxes). Google answers `PERMISSION_DENIED` for a domain that the account has not verified or been given access to. The page shows that as **Not verified or no access**, because the answer does not tell the two apart.
+
+The consent uses the authorization code flow with state, PKCE (S256), a ten-minute single-use attempt bound to the browser (an HttpOnly cookie scoped to the callback) and the starting owner and workspace. It uses offline access, `prompt=consent` and no incremental grants. The callback checks that the person is still an owner, both before and inside the transaction that stores the result. Only the refresh token is kept, sealed with AES-256-GCM under `MAILBOX_TOKEN_KEYS` and bound to the workspace. Access tokens are fetched for each read and never stored.
+
+### Google Cloud setup (live)
+
+1. In a Google Cloud project, enable the **Gmail Postmaster Tools API**.
+2. On the OAuth consent screen, add the scopes `openid`, `.../auth/userinfo.email` and `.../auth/postmaster.traffic.readonly`. Confirm the classification Google shows for the Postmaster scope and whether the app needs verification before the public can use it. That is not verified here.
+3. Create an OAuth client of type **Web application** for Postmaster Tools only. Do not reuse the mailbox client: revoking a Postmaster authorization at Google ends every permission that client holds for that account. With a shared client, ColdOutbox does not revoke and `ops doctor` warns.
+4. Add the authorized redirect URI exactly `https://<your PUBLIC_ORIGIN>/api/v1/postmaster-oauth/callback` (locally `http://127.0.0.1:4310/api/v1/postmaster-oauth/callback`).
+5. Set `POSTMASTER_TOOLS=live`, `POSTMASTER_GOOGLE_CLIENT_ID` and `POSTMASTER_GOOGLE_CLIENT_SECRET` for the API and the worker. `MAILBOX_TOKEN_KEYS` and `MAILBOX_TOKEN_KEY_ID` must be set. When the client or the keys are missing, the integration says **not fully configured** and the rest of ColdOutbox starts normally; `ops doctor` names the missing setting. Production refuses `POSTMASTER_TOOLS=simulated`.
+
+Before connecting, the domain owner adds and verifies the sending domain at [postmaster.google.com](https://postmaster.google.com) with a DNS TXT record, or adds the connecting Google account as a user of the domain.
+
+### Connecting, reading and disconnecting
+
+- **Connect** (owners): under Deliverability, **Connect Postmaster Tools** opens Google's consent screen. Connecting counts with the mailbox consent limit, and a quarantined workspace cannot connect. One Google account is connected per workspace. Connecting another account replaces the first and deletes the statistics read through it.
+- **Read**: the worker reads up to 25 sending domains one after the other. The first read covers 120 days (the longest period Postmaster Tools offers). Later reads cover the last 14 days again, because Google fills in and revises recent days. A read starts after connecting, when the page is opened and the last read is more than six hours old, and on **Refresh** (owners and operators, at most every ten minutes per workspace, and never before a wait Google asked for). Reads are not paused by maintenance or recovery holds: they are read-only and change nothing outside ColdOutbox.
+- **Before each read** the worker checks that the connection is in use, that the person who connected it is still an owner (otherwise it stops with **connector removed**) and that the authorization opens.
+- **Disconnect** (owners) deletes the stored authorization and every statistic read through it, then asks Google to revoke the access. If revocation fails or is skipped, the page says to remove ColdOutbox under Google Account, Third-party apps. A restored older backup does not bring a disconnected authorization back: `ops decisions:export` records it, and the restore removes it again (see [backup and recovery](backup-and-recovery.md#newer-decisions)).
+
+### What the numbers mean
+
+- **User-reported spam rate**: of the DKIM-authenticated messages Gmail delivered to inboxes, the share that recipients marked as spam. Mail that Gmail itself put in spam cannot be reported, so a low rate does not prove inbox placement. Dashed lines mark Google's guideline values, below 0.1% and never 0.3%.
+- **Delivery errors**: of the authenticated (SPF or DKIM) messages, the share Gmail rejected or temporarily refused, in total, by type and by the reasons Google names, plus the count of errors. Google publishes no daily message totals, so ColdOutbox never adds or averages daily rates. The reason table shows each reason's latest and highest single-day value and the days it was reported.
+- The figures are aggregate for the whole domain, including mail not sent through ColdOutbox, in UTC calendar days. They name no recipient, campaign or mailbox. ColdOutbox shows no inbox placement percentage, mailbox score or reputation figure from them.
+
+### Missing, delayed, partial and failed data
+
+- Google returns statistics only for days it has data for, and leaves out low-volume days for privacy. A day without a value is a **gap** in the charts and "No data" in tables, never zero. A value Google sent as `0` stays 0.
+- A day with one main rate and not the other is **partly reported**. If Google refuses only the breakdown by reason, the main numbers are replaced and the breakdown keeps its earlier values (**Partly read**).
+- An answer with no statistics at all is **No data from Google**, which is not a zero spam rate. Newest data more than three days old is shown as **delayed**.
+- Entries ColdOutbox cannot use (no numeric value, a rate above 100%, a negative or fractional count, an unknown metric, a date outside the period, conflicting duplicates) are left out and counted on the page. A page that is not the documented shape saves nothing (**Unexpected answer**).
+- A rate limit (**Google asked to wait**) stops the read and sets when the next may start (Google's `Retry-After`, otherwise 15 minutes). An outage (**Could not reach Google**) keeps earlier values with their dates.
+- A revoked or expired grant, a missing permission or a disabled API stops the connection (**Connect again**). The sealed token is erased and earlier statistics stay, with their dates.
+
+### Trying it locally
+
+1. In `.env`, add `POSTMASTER_TOOLS=simulated` and `POSTMASTER_SIMULATOR_URL=http://127.0.0.1:4398` next to the mailbox simulator settings (`MAILBOX_TOKEN_KEYS` must be set).
+2. Start `pnpm mail:simulator`, `pnpm postmaster:simulator` and `pnpm dev`, sign in and connect `ana@alpha.test` and `ben@beta.test` under Mailboxes.
+3. Under Deliverability, choose **Connect Postmaster Tools** and continue as `postmaster@alpha.test`. alpha.test has 120 days of synthetic history with gaps, beta.test only a few low-volume days, and gamma.test is refused as unverified.
+4. Use the simulator's control endpoints, which its start-up message prints, to force a rate limit, an outage or a revoked grant, then choose **Refresh**.
+
+On Windows the commands are the same in PowerShell. No real Google account, network call or DNS change is involved.
+
 ## Mailbox readiness (2.07)
 
 Each mailbox lists its evidence item by item: connection, reply monitoring (sync), send permission, domain records, blocklists, holds and delivery reports from the last 30 days. The overall label is **Blocked**, **Needs attention**, **Incomplete evidence** or **No known problems**. There is no score. "No known problems" is never a promise of delivery. In S04 every mailbox has read access only, so send permission shows as unknown and the best label is "Incomplete evidence".
@@ -112,3 +172,4 @@ The simulator script prints the exact mailbox names. Remove the added lines from
 - Real DNS lookups of real sending domains, and SPF records that rely on nested includes (only top-level lookups are counted).
 - The live HetrixTools API, its rate limits and its response for a disabled monitor.
 - Return dates in languages other than English month names.
+- Google Postmaster Tools (S10) against a real Google account and a verified domain. Checked only against the local double: Google's acceptance of the consent and scopes, whether postmaster.traffic.readonly needs app verification for public use, the exact filter syntax for error types and reasons, rate values as fractions from 0 to 1 (as in API v1), how Google encodes an explicit zero, its quotas and Retry-After behaviour, and the answer for an unverified domain.

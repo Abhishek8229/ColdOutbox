@@ -246,6 +246,15 @@ Relevant points (M15):
 2. Microsoft discourages bulk sending from Exchange Online and blocks at undisclosed thresholds (M13, M14). Consumer Outlook.com limits are undocumented here.
 3. The email API terms default to sync and backup (M15). Sending needs explicit, recorded customer permission.
 
+## Google Postmaster Tools (S10)
+
+Rechecked 2026-12-21 against the [v2 reference](https://developers.google.com/workspace/gmail/postmaster/reference/rest), its [discovery document](https://gmailpostmastertools.googleapis.com/$discovery/rest?version=v2) (revision 20261221) and the [dashboards help page](https://support.google.com/mail/answer/14668346). Content was rephrased for compliance with licensing restrictions.
+
+- **Scopes are split by purpose.** `domains.domainStats.query` accepts `postmaster.traffic.readonly` (read traffic metrics) or the full `postmaster` scope. `domains.list` and `domains.get` (domain metadata and verification state) accept only `postmaster.domain` or `postmaster`, and `postmaster.domain` also allows adding, verifying and deleting domains. ColdOutbox asks for `postmaster.traffic.readonly` plus `openid email`, and reads its own sending domains instead of listing the account's domains.
+- **Data.** Daily or whole-period values per domain for standard metrics: spam rate, delivery error rate and count (filterable by `error_type` reject or temp_fail and a named `error_reason`), authentication success, TLS rates and feedback-loop metrics. Values come only for dates with data. Google's guide says statistics appear only for domains sending to at least 50 users a day, and the help page says low-volume days may be left out for privacy, data is usually updated within 24 hours and dates are UTC. The reference does not state whether rates are fractions or percentages; ColdOutbox treats them as fractions from 0 to 1 (as v1 did) and refuses values above 1 until live verification.
+- **Access.** Google returns `PERMISSION_DENIED` for a domain the user cannot read. Domain verification is a DNS record the domain owner adds in Postmaster Tools; ColdOutbox never does it.
+- **Not checked.** The scope's sensitivity class and verification needs for a public app, API quotas and charges, and the exact error bodies. Record them with the first authorized live test.
+
 ## Comparison table
 
 | Item                   | Google sign-in                                                 | Gmail access                                                                          | Microsoft mail access                                                                 |
@@ -270,6 +279,7 @@ Relevant points (M15):
 9. **AI data path (S07, S08).** Decide whether mailbox text may be sent to an outside model at all. If yes, meet Limited Use, no-training and prompt-injection rules (G9, G20). Read the Workspace AI Tools Addendum and decide whether the MCP requirement from 2027-02-01 applies (G22).
 10. **Gmail quota tier after 2027-04-01 (S09).** Confirm the public service stays within Standard Tier quotas. If not, the Scaled Tier needs a billing account and has per-request charges (G22, G23).
 11. **Outlook.com consumer accounts (S03).** Sending limits for personal Microsoft accounts are not documented in these sources. Decide whether to support them before S03 tests.
+12. **Postmaster Tools for the public service (S10).** Confirm with Google whether `postmaster.traffic.readonly` needs app verification, use a Cloud project and OAuth client of its own, and run one authorized live test (consent, a verified domain, an unverified one, revocation) before setting `POSTMASTER_TOOLS=live`.
 
 ## Sources
 

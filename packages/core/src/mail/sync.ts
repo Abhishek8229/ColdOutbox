@@ -93,4 +93,8 @@ export const sealingContext = {
   integration: (workspaceId: string, provider: string) => `coldoutbox:integration:${workspaceId}:${provider}`,
   /** S07: a workspace's own AI provider key. */
   aiCredential: (workspaceId: string, provider: string) => `coldoutbox:ai-credential:${workspaceId}:${provider}`,
+  /** S10: a workspace's Google Postmaster Tools authorization. */
+  postmaster: (workspaceId: string) => `coldoutbox:postmaster-credential:${workspaceId}`,
+  /** S10: the PKCE verifier of one Postmaster Tools consent attempt. */
+  postmasterVerifier: (attemptId: string) => `coldoutbox:postmaster-verifier:${attemptId}`,
 };

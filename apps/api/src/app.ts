@@ -69,6 +69,7 @@ import { registerResultsRoutes } from './results-routes.ts';
 import { registerCampaignRoutes } from './campaign-routes.ts';
 import { registerSendingRoutes } from './sending-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
+import { postmasterFromConfig, registerPostmasterRoutes, type PostmasterRuntime } from './postmaster-routes.ts';
 import { registerProtectionRoutes } from './protection-routes.ts';
 import {
   diagnosticsEnabled,
@@ -102,6 +103,8 @@ export interface AppDependencies {
   mail?: MailboxRuntime;
   /** S08 payment provider. Omit to build it from configuration; null turns purchases off. */
   payments?: PaymentRuntime | null;
+  /** S10 Google Postmaster Tools. Omit to build it from configuration. */
+  postmaster?: PostmasterRuntime;
 }
 
 export interface PaymentRuntime {
@@ -502,6 +505,11 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   if (production && blocklist.mode === 'simulated')
     throw new Error('Simulated blocklist results cannot be used in production.');
   registerDeliverabilityRoutes(app, { tools, config, boss, blocklist });
+  // S10: Google Postmaster Tools, read-only and off unless configured. Its problems never stop the rest.
+  const postmaster = deps.postmaster ?? postmasterFromConfig(config);
+  if (production && postmaster.settings.mode === 'simulated')
+    throw new Error('Simulated Postmaster Tools cannot be used in production.');
+  registerPostmasterRoutes(app, { config, db, boss, tools, postmaster });
   registerProtectionRoutes(app, { tools });
   registerCampaignRoutes(app, { tools, outbound: mail.settings.outbound });
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });

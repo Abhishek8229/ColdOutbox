@@ -179,7 +179,7 @@ export interface KeyCheck {
 
 /**
  * Key recovery check: can the configured MAILBOX_TOKEN_KEYS open the sealed
- * mailbox and AI credentials of this (restored) database? Opens each value in
+ * mailbox, AI and (S10) Postmaster Tools credentials of this (restored) database? Opens each value in
  * memory and discards it; nothing is printed but counts and key IDs.
  */
 async function keyCheck(s: OpsSettings, pool: ReturnType<typeof createPool>): Promise<KeyCheck> {
@@ -188,6 +188,17 @@ async function keyCheck(s: OpsSettings, pool: ReturnType<typeof createPool>): Pr
      union all
      select 'ai' as kind, workspace_id, provider as ref, key_id, sealed from coldoutbox.ai_credentials`,
   );
+  // S10: a schema restored from before S10 has no Postmaster table.
+  const postmaster = await pool.query<{ present: boolean }>(
+    `select to_regclass('coldoutbox.postmaster_connections') is not null as present`,
+  );
+  if (postmaster.rows[0]?.present) {
+    const extra = await pool.query<{ kind: string; workspace_id: string; ref: string; key_id: string; sealed: Buffer }>(
+      `select 'postmaster' as kind, workspace_id, 'google' as ref, key_id, sealed from coldoutbox.postmaster_connections
+        where sealed is not null`,
+    );
+    rows.rows.push(...extra.rows);
+  }
   const keyIds = [...new Set(rows.rows.map((r) => r.key_id))].sort();
   if (!s.MAILBOX_TOKEN_KEYS || !s.MAILBOX_TOKEN_KEY_ID)
     return { sealed: rows.rows.length, opened: 0, keyIds, configured: false };
@@ -199,7 +210,9 @@ async function keyCheck(s: OpsSettings, pool: ReturnType<typeof createPool>): Pr
         r.sealed,
         r.kind === 'mailbox'
           ? sealingContext.credential(r.workspace_id, r.ref)
-          : sealingContext.aiCredential(r.workspace_id, r.ref),
+          : r.kind === 'postmaster'
+            ? sealingContext.postmaster(r.workspace_id)
+            : sealingContext.aiCredential(r.workspace_id, r.ref),
       );
       opened += 1;
     } catch {

@@ -120,6 +120,8 @@ export const decisionsFile = z.object({
   memberships: z.array(
     z.object({ workspaceId: uuid, userId: uuid, role: z.enum(['owner', 'operator', 'reviewer', 'viewer']) }),
   ),
+  /** S10. Absent in decisions exported before S10. */
+  postmasterConnections: z.array(z.object({ workspaceId: uuid, connected: z.boolean() })).optional(),
 });
 
 /**

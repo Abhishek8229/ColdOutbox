@@ -98,10 +98,14 @@ export async function preparePage(page: Page, baseURL: string, problems: string[
   const simulator = process.env.COLDOUTBOX_E2E_MAIL_SIMULATOR
     ? new URL(process.env.COLDOUTBOX_E2E_MAIL_SIMULATOR).origin
     : null;
+  // S10: the Google Postmaster Tools double serves its own simulated consent screen.
+  const postmaster = process.env.COLDOUTBOX_E2E_POSTMASTER_SIMULATOR
+    ? new URL(process.env.COLDOUTBOX_E2E_POSTMASTER_SIMULATOR).origin
+    : null;
   const isExpected = (url: string) => expected.some((pattern) => pattern.test(url));
   await page.route('**/*', (route) => {
     const url = new URL(route.request().url());
-    if (url.origin !== origin && url.origin !== simulator && url.protocol !== 'data:') {
+    if (url.origin !== origin && url.origin !== simulator && url.origin !== postmaster && url.protocol !== 'data:') {
       problems.push(`blocked external request: ${url.href}`);
       return route.abort('blockedbyclient');
     }

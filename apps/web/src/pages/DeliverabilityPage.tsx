@@ -39,6 +39,7 @@ import {
   TargetIcon,
 } from '../components/icons.ts';
 import { Badge, n, plural, type Tone } from '../components/leads.tsx';
+import { PostmasterSection } from '../components/postmaster.tsx';
 import { CheckBadge, EmptyArt, EventList, HoldList, StatTiles } from '../components/protection.tsx';
 import { ago, providerLabel } from '../mail-text.ts';
 
@@ -76,9 +77,9 @@ function CheckIcon({ status }: { status: CheckStatus | 'not_checked' }) {
 }
 
 /**
- * Deliverability (1.03, 1.17, 2.05, 2.07): each sending domain's published
- * records and blocklist results, holds on mailboxes and domains, and each
- * mailbox's readiness from the evidence ColdOutbox has. No score, and no
+ * Deliverability (1.03, 1.17, 2.05, 2.06, 2.07): each sending domain's published
+ * records and blocklist results, Google Postmaster Tools statistics, holds on
+ * mailboxes and domains, and each mailbox's readiness from the evidence ColdOutbox has. No score, and no
  * promise that mail is delivered.
  */
 export function DeliverabilityPage() {
@@ -210,6 +211,8 @@ export function DeliverabilityPage() {
               ))}
             </div>
           </section>
+
+          <PostmasterSection workspaceId={workspace.id} />
 
           <section aria-labelledby="readiness-title" className="section">
             <div className="section__head">

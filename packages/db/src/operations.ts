@@ -337,7 +337,8 @@ export async function applyRecoveryHold(
 /**
  * Privacy and access decisions that a restored backup must not undo: the
  * do-not-contact list, removed or disconnected mailboxes, removed AI keys,
- * removed writing samples and membership. Exported regularly from the live
+ * removed writing samples, membership and (S10) disconnected Postmaster Tools
+ * authorizations. Exported regularly from the live
  * database (`ops decisions:export`) and applied after a restore of an older
  * snapshot. Hashes and internal IDs only.
  */
@@ -351,6 +352,8 @@ export interface Decisions {
   aiCredentials: string[];
   removedSamples: string[];
   memberships: { workspaceId: string; userId: string; role: string }[];
+  /** S10: each workspace's Postmaster Tools authorization and whether it still works. Absent before S10. */
+  postmasterConnections?: { workspaceId: string; connected: boolean }[];
 }
 
 export async function exportDecisions(db: Queryable): Promise<Decisions> {
@@ -372,6 +375,11 @@ export async function exportDecisions(db: Queryable): Promise<Decisions> {
   const members = await db.query<{ workspace_id: string; user_id: string; role: string }>(
     `select workspace_id, user_id, role from coldoutbox.memberships order by workspace_id, user_id`,
   );
+  const postmaster = (await hasTable(db, 'postmaster_connections'))
+    ? await db.query<{ workspace_id: string; connected: boolean }>(
+        `select workspace_id, status = 'connected' as connected from coldoutbox.postmaster_connections order by 1`,
+      )
+    : { rows: [] };
   return {
     kind: 'coldoutbox-decisions',
     version: 1,
@@ -387,6 +395,7 @@ export async function exportDecisions(db: Queryable): Promise<Decisions> {
     aiCredentials: ai.rows.map((r) => r.workspace_id),
     removedSamples: samples.rows.map((r) => r.id),
     memberships: members.rows.map((r) => ({ workspaceId: r.workspace_id, userId: r.user_id, role: r.role })),
+    postmasterConnections: postmaster.rows.map((r) => ({ workspaceId: r.workspace_id, connected: r.connected })),
   };
 }
 
@@ -397,6 +406,8 @@ export interface DecisionReport {
   samplesRemoved: number;
   membershipsRemoved: number;
   rolesLowered: number;
+  /** S10: Postmaster Tools authorizations removed (disconnected after the backup) or stopped (access lost since). */
+  postmasterDisconnected: number;
   /** Ownership differences a person must resolve (never changed automatically). */
   ownershipToReview: number;
 }
@@ -418,6 +429,7 @@ export async function applyDecisions(db: Queryable, d: Decisions): Promise<Decis
     samplesRemoved: 0,
     membershipsRemoved: 0,
     rolesLowered: 0,
+    postmasterDisconnected: 0,
     ownershipToReview: 0,
   };
   for (const s of d.suppressions) {
@@ -490,7 +502,43 @@ export async function applyDecisions(db: Queryable, d: Decisions): Promise<Decis
       report.rolesLowered += 1;
     }
   }
+  // S10: a Postmaster Tools authorization disconnected (or lost) after the backup is not restored.
+  // A decisions file from before S10 says nothing about it, so nothing is changed then.
+  if (d.postmasterConnections && (await hasTable(db, 'postmaster_connections'))) {
+    const now = new Map(d.postmasterConnections.map((c) => [c.workspaceId, c.connected]));
+    const restored = await db.query<{ workspace_id: string; status: string }>(
+      `select workspace_id, status from coldoutbox.postmaster_connections`,
+    );
+    for (const c of restored.rows) {
+      if (!known.has(c.workspace_id)) continue;
+      const connected = now.get(c.workspace_id);
+      if (connected === undefined) {
+        // Disconnected after the backup: the authorization and its statistics go again.
+        const res = await db.query(`delete from coldoutbox.postmaster_connections where workspace_id = $1`, [
+          c.workspace_id,
+        ]);
+        report.postmasterDisconnected += res.rowCount ?? 0;
+      } else if (!connected && c.status === 'connected') {
+        // Access was lost after the backup: the older authorization is not used again.
+        await db.query(
+          `update coldoutbox.postmaster_connections
+              set status = 'needs_reconnect', status_reason = 'revoked', key_id = null, sealed = null,
+                  status_changed_at = now()
+            where workspace_id = $1`,
+          [c.workspace_id],
+        );
+        report.postmasterDisconnected += 1;
+      }
+    }
+  }
   return report;
+}
+
+async function hasTable(db: Queryable, table: string): Promise<boolean> {
+  const res = await db.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [
+    `coldoutbox.${table}`,
+  ]);
+  return res.rows[0]?.present === true;
 }
 
 /** Row counts of every table in the application schema, for backup manifests and restore checks. */

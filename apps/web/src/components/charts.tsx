@@ -12,19 +12,31 @@ import { n } from './leads.tsx';
  * change of values within the same period moves the existing lines instead of
  * redrawing them, and a refetch that returns the same numbers changes nothing.
  * Reduced motion shows them at once. The legend keys show or hide a series.
+ *
+ * S10: a value may be null, a day with no data. The line breaks there (a lone
+ * point between gaps is drawn as a dot), the read-out says so, and nothing is
+ * drawn as zero. `format` shows fractions (rates) instead of whole counts, and
+ * marks draws dashed reference lines such as published guideline values.
  */
 export interface Series {
   key: string;
   label: string;
   /** CSS colour token name, for example --tone-accepted. */
   color: string;
-  values: number[];
+  values: (number | null)[];
 }
 
-function niceMax(v: number): number {
-  if (v <= 4) return 4;
+export interface ChartMark {
+  value: number;
+  label: string;
+}
+
+function niceMax(v: number, fractional: boolean): number {
+  if (!fractional && v <= 4) return 4;
+  if (fractional && v <= 0) return 1;
   const pow = 10 ** Math.floor(Math.log10(v));
-  const step = [1, 2, 2.5, 5, 10].find((s) => s * pow * 4 >= v) ?? 10;
+  const steps = fractional ? [0.25, 0.5, 1, 2, 2.5, 5, 10] : [1, 2, 2.5, 5, 10];
+  const step = steps.find((s) => s * pow * 4 >= v) ?? 10;
   return step * pow * 4;
 }
 
@@ -35,6 +47,11 @@ export function TrendChart({
   emptyText = 'Nothing recorded in this period.',
   busy = false,
   height = 260,
+  format,
+  marks = [],
+  minMax = 0,
+  zeroIsData = false,
+  gapLabel = 'No data',
 }: {
   labels: string[];
   series: Series[];
@@ -44,6 +61,16 @@ export function TrendChart({
   /** True while a new period loads; the previous drawing stays, dimmed. */
   busy?: boolean;
   height?: number;
+  /** How a value reads on the axis, the read-out and the table. Default: a whole count. */
+  format?: (v: number) => string;
+  /** Dashed reference lines. */
+  marks?: readonly ChartMark[];
+  /** The top of the axis is at least this. */
+  minMax?: number;
+  /** A reported zero is data, not an empty period (only gaps are empty). */
+  zeroIsData?: boolean;
+  /** What a gap reads as. */
+  gapLabel?: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
@@ -71,12 +98,15 @@ export function TrendChart({
   const H = height;
   const pad = { l: 44, r: 12, t: 12, b: 28 };
   const shown = series.filter((s) => !hidden.has(s.key));
-  const max = niceMax(Math.max(0, ...shown.flatMap((s) => s.values)));
-  const empty = shown.every((s) => s.values.every((v) => v === 0));
+  const fmt = format ?? n;
+  const cell = (v: number | null) => (v === null ? gapLabel : fmt(v));
+  const numbers = shown.flatMap((s) => s.values.filter((v): v is number => v !== null));
+  const max = niceMax(Math.max(0, minMax, ...numbers), format !== undefined);
+  const empty = numbers.length === 0 || (!zeroIsData && numbers.every((v) => v === 0));
   const count = labels.length;
   const x = (i: number) => pad.l + (count <= 1 ? 0 : (i / (count - 1)) * (W - pad.l - pad.r));
   const y = (v: number) => pad.t + (1 - v / max) * (H - pad.t - pad.b);
-  const ticks = [...new Set([0, 0.25, 0.5, 0.75, 1].map((f) => Math.round(max * f)))];
+  const ticks = [...new Set([0, 0.25, 0.5, 0.75, 1].map((f) => (format ? max * f : Math.round(max * f))))];
   const every = Math.max(1, Math.ceil(count / Math.max(2, Math.floor(W / 110))));
   // A new period draws the lines in again; anything else morphs them.
   const period = labels.join('|');
@@ -157,6 +187,18 @@ export function TrendChart({
               className={t === 0 ? 'trend__grid trend__grid--base' : 'trend__grid'}
             />
           ))}
+          {marks
+            .filter((m) => m.value <= max)
+            .map((m) => (
+              <line
+                key={`mark-${String(m.value)}`}
+                x1={pad.l}
+                x2={W - pad.r}
+                y1={y(m.value)}
+                y2={y(m.value)}
+                className="trend__mark"
+              />
+            ))}
           {active !== null ? (
             <line x1={x(active)} x2={x(active)} y1={pad.t} y2={H - pad.b} className="trend__cross" />
           ) : null}
@@ -164,44 +206,83 @@ export function TrendChart({
             ? null
             : shown.map((s, si) => {
                 const d = s.values
-                  .map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`)
+                  .map((v, i) =>
+                    v === null
+                      ? ''
+                      : `${i === 0 || s.values[i - 1] === null ? 'M' : 'L'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`,
+                  )
+                  .filter(Boolean)
                   .join(' ');
+                // A value between two gaps has no line to draw, so it is shown as a dot.
+                const lone = s.values.flatMap((v, i) =>
+                  v !== null && (s.values[i - 1] ?? null) === null && (s.values[i + 1] ?? null) === null ? [i] : [],
+                );
                 return (
-                  <path
-                    key={`${period}-${s.key}`}
-                    d={d}
-                    pathLength={1}
-                    className="trend__line"
-                    style={
-                      {
-                        stroke: `var(${s.color})`,
-                        d: `path("${d}")`,
-                        '--i': String(si),
-                      } as CSSProperties
-                    }
-                  />
+                  <g key={`${period}-${s.key}`}>
+                    {lone.map((i) => (
+                      <circle
+                        key={i}
+                        cx={x(i)}
+                        cy={y(s.values[i] ?? 0)}
+                        r={2.5}
+                        className="trend__point"
+                        style={{ fill: `var(${s.color})` }}
+                      />
+                    ))}
+                    {d ? (
+                      <path
+                        d={d}
+                        pathLength={1}
+                        className="trend__line"
+                        style={
+                          {
+                            stroke: `var(${s.color})`,
+                            d: `path("${d}")`,
+                            '--i': String(si),
+                          } as CSSProperties
+                        }
+                      />
+                    ) : null}
+                  </g>
                 );
               })}
           {active !== null && !empty
-            ? shown.map((s) => (
-                <circle
-                  key={s.key}
-                  cx={x(active)}
-                  cy={y(s.values[active] ?? 0)}
-                  r={4}
-                  className="trend__dot"
-                  style={{ fill: `var(${s.color})` }}
-                />
-              ))
+            ? shown.map((s) => {
+                const v = s.values[active] ?? null;
+                return v === null ? null : (
+                  <circle
+                    key={s.key}
+                    cx={x(active)}
+                    cy={y(v)}
+                    r={4}
+                    className="trend__dot"
+                    style={{ fill: `var(${s.color})` }}
+                  />
+                );
+              })
             : null}
         </svg>
         <div className="trend__axis-y" aria-hidden="true">
           {ticks.map((t) => (
             <span key={t} style={{ top: `${String(y(t))}px` }}>
-              {n(t)}
+              {fmt(t)}
             </span>
           ))}
         </div>
+        {marks.length > 0 ? (
+          <div className="trend__marks" aria-hidden="true">
+            {marks
+              .filter((m) => m.value <= max)
+              .map((m) => (
+                <span
+                  key={`mark-${String(m.value)}`}
+                  style={{ top: `${String(y(m.value))}px`, right: `${String(pad.r)}px` }}
+                >
+                  {m.label}
+                </span>
+              ))}
+          </div>
+        ) : null}
         <div className="trend__axis-x" aria-hidden="true">
           {labels.map((l, i) =>
             i % every === 0 || i === count - 1 ? (
@@ -233,7 +314,7 @@ export function TrendChart({
                 <p key={s.key} className="trend__tip-row">
                   <span className="trend__swatch" style={{ background: `var(${s.color})` }} />
                   <span>{s.label}</span>
-                  <strong className="num">{n(s.values[active] ?? 0)}</strong>
+                  <strong className="num">{cell(s.values[active] ?? null)}</strong>
                 </p>
               ),
             )}
@@ -260,7 +341,7 @@ export function TrendChart({
             <tr key={`${l}-${String(i)}`}>
               <th scope="row">{l}</th>
               {series.map((s) => (
-                <td key={s.key}>{n(s.values[i] ?? 0)}</td>
+                <td key={s.key}>{cell(s.values[i] ?? null)}</td>
               ))}
             </tr>
           ))}

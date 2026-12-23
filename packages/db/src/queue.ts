@@ -66,6 +66,9 @@ export interface ResearchJobData {
   researchId: string;
 }
 
+/** S10: reads one workspace's Google Postmaster Tools statistics. Workspace ID only; the authorization is opened inside. */
+export const POSTMASTER_QUEUE = 'postmaster-sync';
+
 /** Every queue the application uses. Created and updated by db:migrate. */
 export const QUEUE_DEFINITIONS: readonly Queue[] = [
   {
@@ -109,6 +112,17 @@ export const QUEUE_DEFINITIONS: readonly Queue[] = [
     retryDelay: 120,
     retryBackoff: true,
     expireInSeconds: 300,
+    heartbeatSeconds: 30,
+  },
+  {
+    name: POSTMASTER_QUEUE,
+    // One waiting and one running read per workspace (singletonKey = workspace ID). Provider errors are
+    // recorded inside the job and never retried there; a retry here only covers a crash.
+    policy: 'stately',
+    retryLimit: 1,
+    retryDelay: 120,
+    retryBackoff: true,
+    expireInSeconds: 600,
     heartbeatSeconds: 30,
   },
   {

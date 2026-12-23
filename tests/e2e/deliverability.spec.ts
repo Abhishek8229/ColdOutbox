@@ -3,8 +3,9 @@
  * build: the page renders its header, navigation and empty state with no
  * mailbox connected and sending off, then with a connected simulated mailbox,
  * and the manual placement test page explains that sending is off. If the
- * app's script never starts, the page says so instead of staying blank.
- * Synthetic accounts only.
+ * app's script never starts, the page says so instead of staying blank. S10:
+ * Gmail Postmaster Tools connects through the local Google double, shows
+ * dated statistics and disconnects. Synthetic accounts only.
  */
 import { expectAccessible } from './a11y.ts';
 import { expect, signInAs, test, openSection } from './fixtures.ts';
@@ -12,6 +13,12 @@ import { connectThroughUi, openMailboxes, unique } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 const BOOT_FAILURE = 'ColdOutbox did not finish loading.';
+const POSTMASTER_SIM = process.env.COLDOUTBOX_E2E_POSTMASTER_SIMULATOR ?? '';
+
+async function postmasterControl(path: string, body: Record<string, unknown>): Promise<void> {
+  const res = await fetch(`${POSTMASTER_SIM}/__control/${path}`, { method: 'POST', body: JSON.stringify(body) });
+  if (!res.ok) throw new Error(`postmaster simulator control ${path} failed: ${String(res.status)}`);
+}
 
 test.describe('deliverability', () => {
   test('renders with and without mailboxes, and placement tests explain that sending is off', async ({
@@ -42,6 +49,45 @@ test.describe('deliverability', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Manual placement tests' })).toBeVisible();
     await expect(page.getByText('Sending is turned off on this server, so no test can be sent.')).toBeVisible();
     await expectAccessible(page);
+  });
+});
+
+test.describe('Gmail Postmaster Tools', () => {
+  test('connects read-only, shows dated statistics with gaps, and disconnects', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('postmaster'));
+    await openMailboxes(page);
+    const box = unique('pm', 'theta.test');
+    await connectThroughUi(page, 'google', box);
+    const account = unique('verifier', 'theta.test');
+    await postmasterControl('account', { email: account, domains: ['theta.test'] });
+    await postmasterControl('demo', { domain: 'theta.test', days: 120 });
+
+    await openSection(page, 'Deliverability');
+    const section = page.locator('#postmaster');
+    await expect(section.getByRole('heading', { level: 2, name: 'Gmail Postmaster Tools' })).toBeVisible();
+    await expect(section.getByText('ColdOutbox asks only to read Postmaster Tools statistics.')).toBeVisible();
+    await expectAccessible(page);
+
+    await section.getByRole('button', { name: 'Connect Postmaster Tools' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Simulated Google consent' })).toBeVisible();
+    await page.getByRole('button', { name: `Continue as ${account}` }).click();
+    await expect(page.getByText('Postmaster Tools is connected.')).toBeVisible();
+    await expect(page).not.toHaveURL(/postmaster=/);
+    await expect(section.getByText(account)).toBeVisible();
+    // The worker reads Google (the double) and the charts appear with their dates.
+    await expect(section.getByRole('heading', { level: 3, name: 'User-reported spam rate' })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(section.getByText(/days with data/)).toBeVisible();
+    await expect(section.getByRole('table', { name: /Delivery error rates by reason/ })).toBeAttached();
+    await section.getByLabel('Period').selectOption('7');
+    await expect(section.getByText(/of 7/)).toBeVisible();
+    await expectAccessible(page);
+
+    await section.getByRole('button', { name: 'Disconnect' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Disconnect Postmaster Tools?' });
+    await dialog.getByRole('button', { name: 'Disconnect' }).click();
+    await expect(section.getByRole('button', { name: 'Connect Postmaster Tools' })).toBeVisible();
   });
 });
 

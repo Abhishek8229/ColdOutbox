@@ -232,6 +232,20 @@
       "when": 1798025580818,
       "tag": "0032_s09_operations_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798034993575,
+      "tag": "0033_s10_postmaster",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798035003524,
+      "tag": "0034_s10_postmaster_row_security",
+      "breakpoints": true
     }
   ]
 }

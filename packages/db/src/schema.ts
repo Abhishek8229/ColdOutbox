@@ -5,6 +5,7 @@ import {
   check,
   customType,
   date,
+  doublePrecision,
   foreignKey,
   index,
   integer,
@@ -3136,6 +3137,177 @@ export const workspaceQuarantines = appSchema.table(
     check(
       'workspace_quarantines_release_check',
       sql`(${table.releasedAt} is null) = (${table.releasedBy} is null) and (${table.releasedAt} is null) = (${table.releaseNote} is null)`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// S10: Google Postmaster Tools (2.06). Row security in
+// 0034_s10_postmaster_row_security.sql. One read-only Google authorization per
+// workspace, separate from sign-in and from mailbox consent; the domains read
+// are the workspace's own sending domains; statistics are Google's aggregate
+// daily values, stored only for days and metrics Google returned (a missing
+// row is a gap, never zero). Disconnecting deletes the connection, which
+// removes its domains and statistics with it.
+// ---------------------------------------------------------------------------
+
+export const POSTMASTER_STATUS_VALUES = ['connected', 'needs_reconnect'] as const;
+export const POSTMASTER_REASON_VALUES = [
+  'revoked',
+  'permission_missing',
+  'key_unreadable',
+  'connector_removed',
+  'api_disabled',
+] as const;
+export const POSTMASTER_DOMAIN_STATE_VALUES = [
+  'not_synced',
+  'ok',
+  'partial',
+  'no_data',
+  'access_denied',
+  'rate_limited',
+  'unavailable',
+  'unexpected',
+] as const;
+
+/** A consent attempt: state, browser binding and PKCE verifier, used once within ten minutes. */
+export const postmasterConnectAttempts = appSchema.table(
+  'postmaster_connect_attempts',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    userId: uuid('user_id').notNull(),
+    stateHash: text('state_hash').notNull().unique('postmaster_connect_attempts_state_unique'),
+    bindingHash: text('binding_hash').notNull(),
+    verifierSealed: bytea('verifier_sealed').notNull(),
+    redirectUri: text('redirect_uri').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    consumedAt: timestamp('consumed_at', { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: 'postmaster_connect_attempts_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    foreignKey({ name: 'postmaster_connect_attempts_user_fk', columns: [table.userId], foreignColumns: [users.id] }),
+    index('postmaster_connect_attempts_expiry_idx').on(table.workspaceId, table.expiresAt),
+    check('postmaster_connect_attempts_state_check', sha256Hex('state_hash')),
+    check('postmaster_connect_attempts_binding_check', sha256Hex('binding_hash')),
+    check('postmaster_connect_attempts_redirect_check', sql`char_length(${table.redirectUri}) <= 500`),
+  ],
+);
+
+/** The workspace's Postmaster Tools authorization. The refresh token is sealed and never returned. */
+export const postmasterConnections = appSchema.table(
+  'postmaster_connections',
+  {
+    workspaceId: uuid('workspace_id').primaryKey(),
+    accountEmail: text('account_email').notNull(),
+    /** SHA-256 of the Google account's stable subject, to tell a reconnection from another account. */
+    accountSubjectHash: text('account_subject_hash').notNull(),
+    grantedScopes: text('granted_scopes')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    keyId: text('key_id'),
+    sealed: bytea('sealed'),
+    status: text('status').$type<(typeof POSTMASTER_STATUS_VALUES)[number]>().notNull().default('connected'),
+    statusReason: text('status_reason').$type<(typeof POSTMASTER_REASON_VALUES)[number]>(),
+    simulated: boolean('simulated').notNull().default(false),
+    connectedBy: uuid('connected_by').notNull(),
+    connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow(),
+    statusChangedAt: timestamp('status_changed_at', { withTimezone: true }).notNull().defaultNow(),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    lastError: text('last_error'),
+    lastErrorAt: timestamp('last_error_at', { withTimezone: true }),
+    /** When a person last asked for a refresh, for the cooldown. */
+    refreshRequestedAt: timestamp('refresh_requested_at', { withTimezone: true }),
+    /** Google asked to wait until then (rate limit); no read starts before it. */
+    retryAfter: timestamp('retry_after', { withTimezone: true }),
+  },
+  (table) => [
+    foreignKey({
+      name: 'postmaster_connections_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    foreignKey({ name: 'postmaster_connections_user_fk', columns: [table.connectedBy], foreignColumns: [users.id] }),
+    check('postmaster_connections_status_check', inList('status', POSTMASTER_STATUS_VALUES)),
+    check(
+      'postmaster_connections_reason_check',
+      sql`(${table.status} = 'connected') = (${table.statusReason} is null) and (${table.statusReason} is null or ${inList('status_reason', POSTMASTER_REASON_VALUES)})`,
+    ),
+    check(
+      'postmaster_connections_secret_check',
+      sql`(${table.sealed} is null) = (${table.keyId} is null) and (${table.status} <> 'connected' or ${table.sealed} is not null) and coalesce(octet_length(${table.sealed}), 0) <= 4096`,
+    ),
+    check('postmaster_connections_subject_check', sha256Hex('account_subject_hash')),
+    check(
+      'postmaster_connections_text_check',
+      sql`char_length(${table.accountEmail}) between 3 and 320 and cardinality(${table.grantedScopes}) <= 10 and coalesce(char_length(${table.lastError}), 0) <= 40`,
+    ),
+  ],
+);
+
+/** What the last read of one sending domain found, and the newest day Google had data for. */
+export const postmasterDomains = appSchema.table(
+  'postmaster_domains',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    domain: text('domain').notNull(),
+    state: text('state').$type<(typeof POSTMASTER_DOMAIN_STATE_VALUES)[number]>().notNull().default('not_synced'),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+    lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
+    latestReportOn: date('latest_report_on', { mode: 'string' }),
+    /** Entries in Google's last answer that could not be used (malformed or out of range). */
+    rejectedValues: integer('rejected_values').notNull().default(0),
+    simulated: boolean('simulated').notNull().default(false),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'postmaster_domains_pkey', columns: [table.workspaceId, table.domain] }),
+    foreignKey({
+      name: 'postmaster_domains_connection_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [postmasterConnections.workspaceId],
+    }).onDelete('cascade'),
+    check(
+      'postmaster_domains_domain_check',
+      sql`char_length(${table.domain}) between 3 and 253 and ${table.domain} = lower(${table.domain})`,
+    ),
+    check('postmaster_domains_state_check', inList('state', POSTMASTER_DOMAIN_STATE_VALUES)),
+    check('postmaster_domains_rejected_check', sql`${table.rejectedValues} >= 0`),
+  ],
+);
+
+/** One daily value Google reported for one metric of one domain. Rates are fractions from 0 to 1. */
+export const postmasterDailyStats = appSchema.table(
+  'postmaster_daily_stats',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    domain: text('domain').notNull(),
+    reportOn: date('report_on', { mode: 'string' }).notNull(),
+    metric: text('metric').notNull(),
+    value: doublePrecision('value').notNull(),
+    fetchedAt: timestamp('fetched_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'postmaster_daily_stats_pkey',
+      columns: [table.workspaceId, table.domain, table.reportOn, table.metric],
+    }),
+    foreignKey({
+      name: 'postmaster_daily_stats_domain_fk',
+      columns: [table.workspaceId, table.domain],
+      foreignColumns: [postmasterDomains.workspaceId, postmasterDomains.domain],
+    }).onDelete('cascade'),
+    check('postmaster_daily_stats_metric_check', sql`${table.metric} ~ '^[a-z][a-z_]{2,60}$'`),
+    check(
+      'postmaster_daily_stats_value_check',
+      sql`${table.value} >= 0 and (${table.metric} like '%count%' or ${table.value} <= 1)`,
     ),
   ],
 );

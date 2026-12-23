@@ -414,6 +414,13 @@ export const router = createBrowserRouter([
         ),
       },
       {
+        path: '/postmaster-connection',
+        ...page(
+          () => import('./components/postmaster.tsx'),
+          (m) => <m.PostmasterConnectionResultPage />,
+        ),
+      },
+      {
         path: '/dev/status',
         ...page(
           () => import('./pages/DevStatusPage.tsx'),
