@@ -488,7 +488,11 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerTeamRoutes(app, { config, db, tools, workspaceCreated });
   registerImportRoutes(app, { config, boss, tools });
   registerLeadRoutes(app, { tools, config, boss });
-  registerTrackerRoutes(app, { tools, exportStallSeconds: config.EXPORT_STALL_SECONDS });
+  registerTrackerRoutes(app, {
+    tools,
+    exportStallSeconds: config.EXPORT_STALL_SECONDS,
+    maxLeads: config.WORKSPACE_MAX_LEADS,
+  });
   const mail = deps.mail ?? mailFromConfig(config);
   if (production && mail.settings.mode === 'simulated')
     throw new Error('Simulated mailbox providers cannot be used in production.');

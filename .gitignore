@@ -22,6 +22,12 @@ Cold-Email-Platform-Features.docx
 .env
 .env.*
 !.env.example
+ops/selfhost/app.env
+ops/selfhost/keys/
+ops/selfhost/backups/
+/backups/
+*.age
+identity.txt
 *.pem
 *.key
 *.p12

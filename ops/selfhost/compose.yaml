@@ -1,0 +1,210 @@
+# ColdOutbox self-hosting (S09). One PostgreSQL, one migration run, the API
+# (which serves the web app) and the worker, all from one image, plus the
+# `ops` commands on demand. See docs/self-hosting.md.
+#
+#   cd ops/selfhost
+#   cp .env.example .env          # Compose settings and database passwords
+#   cp app.env.example app.env    # application settings (no database passwords)
+#   docker compose build
+#   docker compose up -d --wait
+#   docker compose run --rm ops doctor
+#
+# Everything is private to this Compose project: its own network, database
+# volume and backup volume. The database has no published port; the API
+# listens on 127.0.0.1 only, for your existing TLS reverse proxy.
+name: ${COLDOUTBOX_PROJECT:-coldoutbox}
+
+x-app: &app
+  image: ${COLDOUTBOX_IMAGE:-coldoutbox:local}
+  build:
+    context: ../..
+    dockerfile: Dockerfile
+    args:
+      COLDOUTBOX_VERSION: ${COLDOUTBOX_VERSION:-0.0.0-local}
+  env_file:
+    - path: ${COLDOUTBOX_APP_ENV_FILE:-app.env}
+      required: true
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  init: true
+  networks:
+    - coldoutbox
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: '5'
+
+x-database-urls:
+  runtime: &runtime-url postgres://${COLDOUTBOX_DB_RUNTIME_USER:-coldoutbox_app}:${COLDOUTBOX_DB_RUNTIME_PASSWORD:?Set COLDOUTBOX_DB_RUNTIME_PASSWORD in .env}@postgres:5432/${COLDOUTBOX_DB_NAME:-coldoutbox}
+  owner: &owner-url postgres://${COLDOUTBOX_DB_OWNER_USER:-coldoutbox_owner}:${COLDOUTBOX_DB_OWNER_PASSWORD:?Set COLDOUTBOX_DB_OWNER_PASSWORD in .env}@postgres:5432/${COLDOUTBOX_DB_NAME:-coldoutbox}
+
+services:
+  postgres:
+    # PostgreSQL 18.7, pinned by digest (the same image as local development and CI).
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_ADMIN_PASSWORD:?Set POSTGRES_ADMIN_PASSWORD in .env}
+      POSTGRES_DB: postgres
+      # Read once, by the first-start script in ./initdb, to create the roles and the database.
+      COLDOUTBOX_DB_NAME: ${COLDOUTBOX_DB_NAME:-coldoutbox}
+      COLDOUTBOX_DB_OWNER_USER: ${COLDOUTBOX_DB_OWNER_USER:-coldoutbox_owner}
+      COLDOUTBOX_DB_OWNER_PASSWORD: ${COLDOUTBOX_DB_OWNER_PASSWORD}
+      COLDOUTBOX_DB_RUNTIME_USER: ${COLDOUTBOX_DB_RUNTIME_USER:-coldoutbox_app}
+      COLDOUTBOX_DB_RUNTIME_PASSWORD: ${COLDOUTBOX_DB_RUNTIME_PASSWORD}
+      COLDOUTBOX_DB_BACKUP_USER: ${COLDOUTBOX_DB_BACKUP_USER:-coldoutbox_backup}
+      COLDOUTBOX_DB_BACKUP_PASSWORD: ${COLDOUTBOX_DB_BACKUP_PASSWORD:?Set COLDOUTBOX_DB_BACKUP_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - max_connections=40
+      - -c
+      - shared_buffers=128MB
+      - -c
+      - work_mem=8MB
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - idle_in_transaction_session_timeout=600000
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    networks:
+      - coldoutbox
+    shm_size: 128mb
+    stop_grace_period: 60s
+    restart: unless-stopped
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d postgres -h 127.0.0.1']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 768M
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '5'
+
+  # Applies migrations once per start, as the owner role; the API and worker wait for it.
+  migrate:
+    <<: *app
+    command: ['node', 'packages/db/dist/cli/migrate.js']
+    environment:
+      DATABASE_MIGRATION_URL: *owner-url
+      DATABASE_URL: *runtime-url
+    restart: 'no'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 256M
+
+  api:
+    <<: *app
+    command: ['node', '--max-old-space-size=256', 'apps/api/dist/main.js']
+    environment:
+      DATABASE_URL: *runtime-url
+      API_HOST: 0.0.0.0
+      API_PORT: '4310'
+    ports:
+      # Loopback only: put your TLS reverse proxy in front. Never publish it on all interfaces.
+      - '127.0.0.1:${COLDOUTBOX_HTTP_PORT:-4310}:4310'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    stop_grace_period: 30s
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:4310/api/v1/health/ready').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.75'
+          memory: 448M
+
+  worker:
+    <<: *app
+    command: ['node', '--max-old-space-size=256', 'apps/worker/dist/main.js']
+    environment:
+      DATABASE_URL: *runtime-url
+      WORKER_HEARTBEAT_FILE: /tmp/worker-heartbeat
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # Active jobs get up to the shutdown budget to finish; an interrupted send becomes uncertain, never resent.
+    stop_grace_period: 40s
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "const s = require('node:fs').statSync('/tmp/worker-heartbeat', { throwIfNoEntry: false }); process.exit(s && Date.now() - s.mtimeMs < 90000 ? 0 : 1)",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          cpus: '0.75'
+          memory: 448M
+
+  # Operator commands: docker compose run --rm ops <command>. Never runs on its own.
+  ops:
+    <<: *app
+    profiles: ['ops']
+    entrypoint: ['node', 'apps/worker/dist/cli/ops.js']
+    command: ['help']
+    environment:
+      DATABASE_URL: *runtime-url
+      DATABASE_MIGRATION_URL: *owner-url
+      DATABASE_BACKUP_URL: postgres://${COLDOUTBOX_DB_BACKUP_USER:-coldoutbox_backup}:${COLDOUTBOX_DB_BACKUP_PASSWORD}@postgres:5432/${COLDOUTBOX_DB_NAME:-coldoutbox}
+      DATABASE_ADMIN_URL: postgres://postgres:${POSTGRES_ADMIN_PASSWORD}@postgres:5432/postgres
+      BACKUP_DIR: /backups
+    volumes:
+      - backups:/backups
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: 'no'
+
+networks:
+  coldoutbox: {}
+
+volumes:
+  pgdata: {}
+  backups:
+    # Shared by name only when you set COLDOUTBOX_BACKUP_VOLUME, for example to restore into a second, isolated project.
+    name: ${COLDOUTBOX_BACKUP_VOLUME:-${COLDOUTBOX_PROJECT:-coldoutbox}_backups}

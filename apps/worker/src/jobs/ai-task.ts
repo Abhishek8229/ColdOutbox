@@ -3,6 +3,7 @@ import {
   activityReason,
   buildDraftPrompt,
   buildLabelPrompt,
+  externalEffectsPaused,
   parseDraftOutput,
   parseLabelOutput,
   poolForPayer,
@@ -23,6 +24,7 @@ import {
   getAiCredential,
   getAiSettings,
   getAiTask,
+  getOperationState,
   getCampaign,
   insertEdit,
   insertReplyLabel,
@@ -196,6 +198,14 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
       if (task.status === 'unknown' && !task.providerTaskId) return { action: 'none' };
       const poll = task.status === 'submitted' || task.status === 'unknown';
       const hosted = task.units > 0;
+      // S09: an installation hold or a quarantine refuses new requests before any provider call
+      // (the unit goes back); during a recovery hold not even a result is read.
+      const operations = await getOperationState(tx, workspaceId);
+      if (!poll && externalEffectsPaused(operations)) {
+        await fail(tx, task, 'ai_stopped');
+        return { action: 'none' };
+      }
+      if (poll && operations.hold === 'recovery') return { action: 'none' };
       // The emergency switch stops new requests; results already requested are still read.
       if (!poll && ai.hosted.emergencyStop) {
         await fail(tx, task, 'ai_stopped');

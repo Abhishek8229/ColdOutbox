@@ -141,6 +141,18 @@ export async function insertWorkspaceWithOwner(
 }
 
 /**
+ * S09: whether an account exists for this verified identity, without creating
+ * one. Used to refuse only new accounts when a network creates too many.
+ */
+export async function userExists(db: Database, identity: { issuer: string; subject: string }): Promise<boolean> {
+  return withDbContext(db, { loginIssuer: identity.issuer, loginSubject: identity.subject }, async (tx) => {
+    const rows = await tx.execute<{ found: boolean }>(sql`
+      select exists (select 1 from coldoutbox.users where issuer = ${identity.issuer} and subject = ${identity.subject}) as found`);
+    return rows.rows[0]?.found ?? false;
+  });
+}
+
+/**
  * Find or create the account for a verified identity, create its private
  * workspace on first sign-in, and open a new session. Concurrent sign-ins for
  * one identity serialise on the users row, so only one account and one

@@ -119,3 +119,27 @@ export function databaseUrlRules(appEnv: AppEnv, urls: Record<string, string | u
   if (appEnv !== 'production') return [];
   return Object.entries(urls).flatMap(([name, value]) => (value ? productionDatabaseUrlProblems(name, value) : []));
 }
+
+const SIMULATED_SETTINGS = [
+  'MAILBOX_PROVIDERS',
+  'OUTBOUND_SENDING',
+  'BLOCKLIST_MONITOR',
+  'AI_DRAFTS',
+  'COMPANY_RESEARCH',
+  'HOSTED_AI',
+  'PAYMENTS',
+] as const;
+
+/**
+ * S09: production refuses every simulated provider and fixed test answer up
+ * front, with the setting named, instead of failing later at start-up.
+ */
+export function productionSafetyProblems(appEnv: AppEnv, config: Record<string, unknown>): string[] {
+  if (appEnv !== 'production') return [];
+  const problems = SIMULATED_SETTINGS.filter((key) => config[key] === 'simulated').map(
+    (key) => `${key}: simulated providers are for development and tests; production refuses them`,
+  );
+  if (config.DOMAIN_CHECKS === 'fixture')
+    problems.push('DOMAIN_CHECKS: fixed test answers are for development and tests; production refuses them');
+  return problems;
+}

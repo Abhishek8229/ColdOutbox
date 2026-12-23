@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 import {
   AI_TASK_QUEUE,
   RESEARCH_QUEUE,
@@ -106,7 +107,15 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
     await boss.start({ attempts: 3 });
 
     const identity = { instanceId, service: 'worker' as const, version: config.COLDOUTBOX_VERSION };
+    // S09: the container health check reads this file's time; it is written only after the database answered.
+    const touch = () =>
+      config.WORKER_HEARTBEAT_FILE
+        ? writeFile(config.WORKER_HEARTBEAT_FILE, `${new Date().toISOString()}\n`).catch((err: unknown) => {
+            log.warn({ err }, 'could not write the heartbeat file');
+          })
+        : Promise.resolve();
     await recordHeartbeat(db, identity);
+    await touch();
     const pruned = await pruneHeartbeats(db, 7);
     if (pruned > 0) log.info({ pruned }, 'removed old heartbeat rows');
 
@@ -118,9 +127,11 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
       if (!beating) return;
       inFlight = inFlight.then(() =>
         beating
-          ? recordHeartbeat(db, identity).catch((err: unknown) => {
-              log.error({ err }, 'heartbeat write failed');
-            })
+          ? recordHeartbeat(db, identity)
+              .then(touch)
+              .catch((err: unknown) => {
+                log.error({ err }, 'heartbeat write failed');
+              })
           : undefined,
       );
     }, config.WORKER_HEARTBEAT_SECONDS * 1000);

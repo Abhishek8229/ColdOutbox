@@ -18,6 +18,7 @@ import {
   port,
   positiveInt,
   postgresUrl,
+  productionSafetyProblems,
 } from '@coldoutbox/runtime';
 
 /** Built web assets, relative to this file in both src/ and dist/. */
@@ -81,6 +82,30 @@ export const apiEnvShape = {
   ...aiEnvShape,
   /** One-time purchases of drafting units (S08): off, simulated or razorpay (needs approval). API only. */
   ...paymentsEnvShape,
+
+  /**
+   * S09 abuse controls: limits per workspace for each kind of sensitive
+   * operation, independent of the per-address request limits above.
+   */
+  LIMIT_IMPORTS_PER_HOUR: positiveInt(30, 10_000),
+  LIMIT_EXPORTS_PER_HOUR: positiveInt(30, 10_000),
+  LIMIT_AI_REQUESTS_PER_HOUR: positiveInt(300, 100_000),
+  LIMIT_MAILBOX_CONSENT_PER_HOUR: positiveInt(20, 10_000),
+  LIMIT_INVITATIONS_PER_DAY: positiveInt(100, 10_000),
+  LIMIT_MANUAL_SENDS_PER_HOUR: positiveInt(120, 10_000),
+  LIMIT_PURCHASES_PER_HOUR: positiveInt(20, 10_000),
+  LIMIT_NEW_LEADS_PER_HOUR: positiveInt(300, 100_000),
+  /**
+   * New accounts one client network may create per hour. Existing accounts always sign in.
+   * Default 20, except 10,000 when APP_ENV is test, where every synthetic account signs in from loopback.
+   */
+  SIGNUP_LIMIT_PER_HOUR: z.coerce.number().int().min(1).max(10_000).optional(),
+  /** Most leads one workspace may hold (archived included). */
+  WORKSPACE_MAX_LEADS: positiveInt(100_000, 5_000_000),
+  /** Most imports one workspace may have queued or running at once, so one workspace cannot fill the import queue. */
+  WORKSPACE_MAX_ACTIVE_IMPORTS: positiveInt(2, 20),
+  /** How people reach the operator about a paused workspace, for example an email address. Shown in that message. */
+  OPERATOR_CONTACT: z.string().trim().max(200).optional(),
 };
 
 export type ApiConfig = ReturnType<typeof loadApiConfig>;
@@ -132,9 +157,10 @@ function isOrigin(value: string): boolean {
 }
 
 export function loadApiConfig(env: Record<string, string | undefined>) {
-  return parseEnv(apiEnvShape, env, {
+  const config = parseEnv(apiEnvShape, env, {
     refine: (c) => {
       const problems = databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL });
+      problems.push(...productionSafetyProblems(c.APP_ENV, c));
       problems.push(...mailboxConfigProblems(c, c.APP_ENV));
       problems.push(...blocklistConfigProblems(c, c.APP_ENV));
       problems.push(...aiConfigProblems(c, c.APP_ENV));
@@ -163,6 +189,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
       return problems;
     },
   });
+  return { ...config, SIGNUP_LIMIT_PER_HOUR: config.SIGNUP_LIMIT_PER_HOUR ?? (config.APP_ENV === 'test' ? 10_000 : 20) };
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

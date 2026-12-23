@@ -8,6 +8,7 @@ import {
   parseEnv,
   port,
   postgresUrl,
+  productionSafetyProblems,
 } from './config.ts';
 
 const shape = {
@@ -102,5 +103,25 @@ describe('databaseUrlRules', () => {
 
   it('accepts a strong production password', () => {
     expect(databaseUrlRules('production', { DATABASE_URL: strongUrl })).toEqual([]);
+  });
+});
+
+describe('S09 production safety', () => {
+  it('refuses every simulated provider and fixed test answer in production only', () => {
+    const simulated = {
+      MAILBOX_PROVIDERS: 'simulated',
+      OUTBOUND_SENDING: 'simulated',
+      AI_DRAFTS: 'simulated',
+      HOSTED_AI: 'simulated',
+      PAYMENTS: 'simulated',
+      COMPANY_RESEARCH: 'simulated',
+      BLOCKLIST_MONITOR: 'simulated',
+      DOMAIN_CHECKS: 'fixture',
+    };
+    const problems = productionSafetyProblems('production', simulated);
+    expect(problems).toHaveLength(8);
+    for (const key of Object.keys(simulated)) expect(problems.join('\n')).toContain(`${key}:`);
+    expect(productionSafetyProblems('development', simulated)).toEqual([]);
+    expect(productionSafetyProblems('production', { MAILBOX_PROVIDERS: 'off', OUTBOUND_SENDING: 'live' })).toEqual([]);
   });
 });

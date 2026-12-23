@@ -6,7 +6,7 @@ ColdOutbox is a planned open-source, self-hostable cold email management platfor
 
 ## Status
 
-**Early development through S05 (awaiting merge).** You can sign in with Google, manage a private workspace and team, import leads and track their history. The read-only inbox and mailbox sync have been tested with simulated Google Workspace and Microsoft 365 accounts. S04 added domain health, delivery reports, automatic replies, holds, the workspace do-not-contact list, company profiles, the recycle bin, HetrixTools blocklist results and mailbox readiness. S05 adds manual campaigns with exact drafts, individual, batch or campaign approval, rule-based quality warnings, pre-launch checks, permission evidence and a workload simulation. Everything was checked with synthetic data and simulated providers. Live mailbox connections remain unverified. Signing in grants no mailbox access. The app cannot send or schedule email yet.
+**Development through S09 (awaiting merge).** You can sign in with Google, manage a private workspace and team, import and track leads, read mailboxes, check domains and protection, build manual campaigns with exact drafts, approvals and a simulation, send through the worker with every check repeated, see results, use optional AI with your own key or a hosted trial, and buy one-time drafting units. S09 adds a portable self-hosting setup (one image, Docker Compose, operator commands), encrypted backups with restore, upgrade and rollback, per-workspace abuse controls and quarantine, and the release rehearsal. Everything was checked with synthetic data and simulated providers: live mailboxes, live AI and real payments remain unverified and off by default, and nothing has been deployed.
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
@@ -132,6 +132,10 @@ Sending is off unless the operator sets `OUTBOUND_SENDING` (`off` by default, `s
 
 Hosted AI drafts are paid with drafting units: a free trial of ten drafts (once per Google account and per network) or one-time packs bought from an owner. Both are off unless the operator sets `HOSTED_AI`, `TRIAL_GRANTS` and `PAYMENTS` with explicit spending limits (`simulated` and the local payment simulator for development; no money moves). **Writing and AI → Credits and purchases** shows the trial, balances, usage history, requests in progress, packs and receipts. Every draft shows who pays and what leaves ColdOutbox before it is written. See [docs/credits-and-payments.md](docs/credits-and-payments.md).
 
+### Self-hosting, backups and operations
+
+To run your own installation with Docker Compose, without Node.js on the host, follow [docs/self-hosting.md](docs/self-hosting.md). Backups, restore, upgrade and rollback are in [docs/backup-and-recovery.md](docs/backup-and-recovery.md); monitoring, abuse controls, quarantine, secret rotation and the failure playbook in [docs/operations.md](docs/operations.md). From a checkout, `pnpm ops:doctor` checks the local setup, `pnpm ops:status` shows installation-wide counts and `pnpm ops <command>` runs any operator command (`pnpm ops help`). `node scripts/selfhost-rehearsal.ts --image <tag>` runs the whole install, backup and restore drill with disposable containers.
+
 ### Development status page
 
 Open <http://127.0.0.1:5310/dev/status> for the development status page. It shows the web app, API, database and worker state as measured, and lets you run a synthetic job through the queue. The API listens on <http://127.0.0.1:4310/>. Health checks are at `/api/v1/health/live` and `/api/v1/health/ready`.
@@ -186,6 +190,7 @@ packages/
   providers/  Google ID token verification and adapters for Google Workspace and Microsoft 365 mailboxes.
   runtime/    Configuration validation, logging with redaction and graceful shutdown.
 ops/local/    Docker Compose file for the local database.
+ops/selfhost/ Docker Compose, first-start script and settings examples for self-hosting (Dockerfile at the root).
 scripts/      Setup, verification, documentation and CI gate scripts.
 tests/        Integration, smoke and browser tests, and the test database harness.
 ```
@@ -201,7 +206,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 - Campaign checks, approvals, the forecast (S05) and dispatch (S06) have been checked with synthetic leads and simulated mailboxes only.
 - AI drafts, reply label suggestions and company research (S07) have been checked with the local simulated writer and simulated pages only. No live Wiro request or live page read has been made; `AI_DRAFTS` and `COMPANY_RESEARCH` stay `off` by default.
 - The status page data and synthetic jobs exist only in development and test environments. Production mode serves the built page and health checks; the page then explains that diagnostics are turned off.
-- No production container image, deployment guide, backup or restore procedure exists yet. Those arrive in S09.
+- The self-hosting image, Compose setup, backups, restore, upgrade and rollback (S09) were rehearsed locally and in CI with synthetic data only. No image is published and nothing is deployed; the shared AWS host has not been measured. Retention and deletion rules beyond those already built await the owner's decision ([docs/operations.md](docs/operations.md#data-lifetime)).
 - No license has been published.
 
 ## License

@@ -14,7 +14,7 @@ import {
   type AuthConfig,
   type Session,
 } from '@coldoutbox/contracts';
-import { defaultWorkspaceName, displayNameFrom } from '@coldoutbox/core';
+import { defaultWorkspaceName, displayNameFrom, normalizeNetworkAddress } from '@coldoutbox/core';
 import {
   consumeLoginAttempt,
   createLoginAttempt,
@@ -24,6 +24,7 @@ import {
   revokeSession,
   setActiveWorkspace,
   signIn,
+  userExists,
   type Database,
   type WorkspaceCreatedHook,
 } from '@coldoutbox/db';
@@ -44,6 +45,7 @@ import {
   sha256Hex,
 } from './security.ts';
 import { signedOut, workspaceNotFound, type AuthState, type SessionTools } from './session.ts';
+import { WindowCounter } from './limits.ts';
 
 const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
 const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
@@ -94,6 +96,9 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
     absoluteSeconds: config.SESSION_ABSOLUTE_HOURS * 3600,
   };
   const authLimit = { rateLimit: { max: config.AUTH_RATE_LIMIT_PER_MINUTE, timeWindow: 60_000 } };
+  // S09: new accounts per network and hour. Existing accounts are never refused by it.
+  const signups = new WindowCounter();
+  const signupRule = { max: config.SIGNUP_LIMIT_PER_HOUR, windowMs: 3_600_000 };
 
   function setSessionCookie(reply: FastifyReply, token: string): void {
     reply.setCookie(names.session, token, cookieOptions(config, timing.absoluteSeconds));
@@ -174,6 +179,18 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
       if (spent) clearCookie(reply, config, spent.name);
 
       const { identity: who } = verified;
+      const network = normalizeNetworkAddress(request.ip) ?? request.ip;
+      if (
+        !signups.wouldAllow(network, signupRule) &&
+        !(await userExists(db, { issuer: who.issuer, subject: who.subject }))
+      ) {
+        request.log.info('new account refused: too many from this network');
+        throw new AppError(
+          'signup_limited',
+          'Too many new accounts were created from this network in the last hour. Try again later. Existing accounts can still sign in.',
+          429,
+        );
+      }
       const displayName = displayNameFrom({ name: who.name, givenName: who.givenName });
       const previous = readSecretCookie(request, names.session);
       const token = newSecret();
@@ -190,6 +207,7 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
         },
         deps.onWorkspaceCreated?.(request, displayName, 'sign-in'),
       );
+      if (result.isNewUser) signups.take(network, signupRule);
       request.log.info(
         { userId: result.userId, newUser: result.isNewUser, workspaceCreated: result.createdWorkspaceId !== null },
         'signed in',

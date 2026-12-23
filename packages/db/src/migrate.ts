@@ -98,24 +98,71 @@ export function compareHistory(files: readonly MigrationFile[], applied: readonl
   return problems;
 }
 
+/**
+ * S09: the number of migrations an application release must know to run
+ * against a schema migrated by this release. `db:migrate` records it in
+ * coldoutbox.installation_state. Additive (expand) migrations keep it, so the
+ * previous compatible release can still run after an upgrade and a rollback
+ * needs no restore; a migration that older code cannot live with (contract)
+ * raises it to the new migration count in the same release. 33 = migrations
+ * 0000 to 0032: releases before S09 check the schema strictly and cannot run
+ * on it, so rolling back across S09 itself means restoring the pre-upgrade
+ * backup (docs/backup-and-recovery.md).
+ */
+export const SCHEMA_COMPAT_FLOOR = 33;
+
 export interface MigrationStatus {
   expected: number;
   applied: number;
   pending: number;
+  /** Applied migrations this release does not know, accepted because the schema declares itself compatible. */
+  ahead: number;
   latestApplied: string | null;
   consistent: boolean;
   problems: string[];
 }
 
+/** The compatibility floor a migrated schema declares, or null when it declares none (before S09). */
+export async function readSchemaCompatFloor(db: Queryable): Promise<number | null> {
+  const exists = await db.query<{ present: boolean }>(`select to_regclass($1) is not null as present`, [
+    `${APP_SCHEMA}.installation_state`,
+  ]);
+  if (!exists.rows[0]?.present) return null;
+  const rows = await db.query<{ floor: number }>(
+    `select schema_compat_floor as floor from ${quoteIdent(APP_SCHEMA)}.installation_state where id = 1`,
+  );
+  const floor = rows.rows[0]?.floor;
+  return typeof floor === 'number' && floor > 0 ? floor : null;
+}
+
+/**
+ * Like compareHistory, but a database ahead of this release is accepted when
+ * every migration this release knows matches and the schema's declared floor
+ * is at most the number of migrations this release ships.
+ */
+export function compareHistoryForRuntime(
+  files: readonly MigrationFile[],
+  applied: readonly AppliedMigration[],
+  floor: number | null,
+): { problems: string[]; ahead: number } {
+  if (applied.length <= files.length) return { problems: compareHistory(files, applied), ahead: 0 };
+  const known = compareHistory(files, applied.slice(0, files.length));
+  if (known.length > 0) return { problems: known, ahead: 0 };
+  if (floor !== null && files.length >= floor) return { problems: [], ahead: applied.length - files.length };
+  return { problems: compareHistory(files, applied), ahead: 0 };
+}
+
 export async function getMigrationStatus(db: Queryable, folder = MIGRATIONS_FOLDER): Promise<MigrationStatus> {
   const files = readMigrationJournal(folder);
   const applied = (await readAppliedMigrations(db)) ?? [];
-  const problems = compareHistory(files, applied);
+  const floor = applied.length > files.length ? await readSchemaCompatFloor(db) : null;
+  const { problems, ahead } = compareHistoryForRuntime(files, applied, floor);
   return {
     expected: files.length,
     applied: applied.length,
     pending: Math.max(0, files.length - applied.length),
-    latestApplied: applied.length > 0 ? (files[applied.length - 1]?.tag ?? null) : null,
+    ahead,
+    latestApplied: applied.length > 0 ? (files[Math.min(applied.length, files.length) - 1]?.tag ?? null) : null,
     consistent: problems.length === 0,
     problems,
   };
@@ -229,6 +276,12 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
       (f) =>
         `do $$ begin if to_regprocedure('${APP_SCHEMA}.${f}') is not null then grant execute on function ${app}.${f} to ${role}; end if; end $$`,
     ),
+    // S09: installation holds and quarantines are set and released by operator commands only;
+    // the API and worker read them before every outbound handoff, AI request and purchase.
+    ...['installation_state', 'workspace_quarantines'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke insert, update, delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
     // No table in the application schema may be emptied wholesale by the runtime role.
     `revoke truncate on all tables in schema ${app} from ${role}`,
   ];
@@ -328,6 +381,12 @@ export async function runMigrations(options: MigrateOptions & { lockWaitMs?: num
 
     for (const statement of runtimeGrantStatements(options.runtimeRole)) await client.query(statement);
     options.logger.info({ runtimeRole: options.runtimeRole }, 'runtime role grants applied');
+    // S09: declare which releases may run on this schema (see SCHEMA_COMPAT_FLOOR).
+    if (after.length >= SCHEMA_COMPAT_FLOOR)
+      await client.query(
+        `update ${quoteIdent(APP_SCHEMA)}.installation_state set schema_compat_floor = $1, updated_at = now() where id = 1`,
+        [SCHEMA_COMPAT_FLOOR],
+      );
 
     return {
       appliedBefore: before.length,

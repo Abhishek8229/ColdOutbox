@@ -34,6 +34,8 @@ import {
   type RowOutcome,
 } from '@coldoutbox/core';
 import {
+  countActiveImports,
+  countWorkspaceLeads,
   cancelImport,
   confirmImport,
   createImport,
@@ -59,6 +61,7 @@ import { buildPreview, planFromStaged } from './imports/preview.ts';
 import { readSpreadsheet, safeFileName } from './imports/read-file.ts';
 import { workspaceNotFound, type SessionTools } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
+import { leadQuotaReached } from './limits.ts';
 
 const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
 const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
@@ -462,8 +465,18 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
           }
           if (row.status === 'uploaded') {
             // The same cap the preview shows, checked again here so a stale preview cannot get past it.
-            const tooMany = tooManyNewNames((await planFromStaged(tx, row, policy)).plan);
+            const { plan } = await planFromStaged(tx, row, policy);
+            const tooMany = tooManyNewNames(plan);
             if (tooMany) throw new AppError('too_many_new_names', tooMany, 422);
+            // S09: the workspace's lead quota, and one workspace cannot fill the import queue.
+            if ((await countWorkspaceLeads(tx, access.workspaceId)) + plan.counts.created > config.WORKSPACE_MAX_LEADS)
+              throw leadQuotaReached(config.WORKSPACE_MAX_LEADS, plan.counts.created);
+            if ((await countActiveImports(tx, access.workspaceId)) >= config.WORKSPACE_MAX_ACTIVE_IMPORTS)
+              throw new AppError(
+                'imports_busy',
+                `This workspace already has ${String(config.WORKSPACE_MAX_ACTIVE_IMPORTS)} imports waiting or running. Import this file when one of them finishes.`,
+                429,
+              );
           }
           const confirmed = await confirmImport(tx, boss, {
             workspaceId: access.workspaceId,

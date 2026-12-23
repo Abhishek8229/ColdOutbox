@@ -154,7 +154,7 @@ jobs:
   build-smoke:
     name: build-smoke
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -171,6 +171,12 @@ jobs:
       - run: pnpm test:smoke
         env:
           JUNIT_OUTPUT: reports/smoke/junit.xml
+      # S09: the self-hosting image and a disposable install, backup, restore and recovery-hold rehearsal
+      # with synthetic data. Every Compose project, volume and network it creates is removed afterwards.
+      - name: Build the self-hosting image
+        run: docker build -t coldoutbox:ci --build-arg COLDOUTBOX_VERSION=ci-${{ github.sha }} .
+      - name: Self-hosting rehearsal
+        run: node scripts/selfhost-rehearsal.ts --image coldoutbox:ci
       - name: Stop database
         if: ${{ always() }}
         run: docker compose -f ops/local/compose.yaml --env-file .env down --volumes

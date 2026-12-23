@@ -117,6 +117,9 @@ export const ACTIVITY_ACTIONS = [
   'order.refunded',
   'order.disputed',
   'ai.task_resolved',
+  'workspace.quarantined',
+  'workspace.quarantine_released',
+  'installation.restored',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -143,6 +146,9 @@ export const ACTIVITY_SUBJECTS = [
 export type ActivitySubject = (typeof ACTIVITY_SUBJECTS)[number];
 
 export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
+  'workspace.quarantined': 'Workspace paused for a server review',
+  'workspace.quarantine_released': 'Server review finished',
+  'installation.restored': 'Restored from a backup',
   'workspace.created': 'Workspace created',
   'workspace.renamed': 'Workspace renamed',
   'invitation.created': 'Invitation created',
@@ -412,6 +418,12 @@ export const activityReason = {
   orderRefunded: (units: number, unrecovered: number) =>
     `A refund was confirmed by the provider: ${counted(units, 'unit')} taken back${unrecovered > 0 ? `, ${counted(unrecovered, 'unit')} already used` : ''}.`,
   orderDisputed: (state: string) => `A payment dispute changed state: ${state}. Disputed units are held until it ends.`,
+  workspaceQuarantined: () =>
+    'The people who run this server paused the workspace for a review. Sending stopped; imports, exports, mailbox connections, invitations, AI requests and purchases wait until the review ends.',
+  workspaceQuarantineReleased: () =>
+    'The server review ended. Sending stays stopped until an owner or operator resumes it.',
+  installationRestored: () =>
+    'The server was restored from a backup. Sending stopped and messages whose outcome may have changed since the backup are marked uncertain.',
   aiTaskResolved: () =>
     'An owner closed an uncertain AI request. Its unit was returned and the request was never sent again.',
 };
