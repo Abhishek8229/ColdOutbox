@@ -26,3 +26,7 @@ The maintainer will acknowledge a report as soon as practical, confirm whether i
 - Real credentials never belong in the repository. `.env` files are ignored. Only `.env.example` with placeholder values is committed.
 - Automated tests use generated passwords, synthetic records and local provider doubles. They never need real email, AI or payment credentials.
 - If you find a committed secret, report it privately as described above so it can be revoked and rotated.
+
+## Running your own installation
+
+Self-hosting operators are responsible for their installation. The [self-hosting guide](docs/self-hosting.md) and [operations guide](docs/operations.md) cover the protections ColdOutbox expects: production refuses simulated providers, test sign-in and placeholder passwords; the API and worker use a database role bound by forced row security; backups are encrypted to an age public key whose identity stays off the host; secrets are rotated as described in [docs/operations.md](docs/operations.md#secrets-and-rotation); and abuse reports are handled with `ops quarantine`. Report a weakness in these protections privately as above.

@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { classifyWorker, type HeartbeatSnapshot } from './heartbeats.ts';
 import { assertIdentifier, buildUrl, connectionParts, withDatabase } from './identifiers.ts';
-import { compareHistory, readMigrationJournal, runtimeGrantStatements, type MigrationFile } from './migrate.ts';
+import {
+  SCHEMA_COMPAT_FLOOR,
+  compareHistory,
+  compareHistoryForRuntime,
+  readMigrationJournal,
+  runtimeGrantStatements,
+  type MigrationFile,
+} from './migrate.ts';
 
 const snapshot = (overrides: Partial<HeartbeatSnapshot> = {}): HeartbeatSnapshot => ({
   instanceId: '00000000-0000-4000-8000-000000000000',
@@ -91,5 +98,35 @@ describe('runtimeGrantStatements', () => {
 
   it('refuses unsafe role names', () => {
     expect(() => runtimeGrantStatements('app; drop table x')).toThrow();
+  });
+});
+
+describe('S09 schema compatibility', () => {
+  const files: MigrationFile[] = [
+    { tag: 'a', hash: 'h1', createdAt: 1 },
+    { tag: 'b', hash: 'h2', createdAt: 2 },
+  ];
+  const applied = [
+    { hash: 'h1', createdAt: 1 },
+    { hash: 'h2', createdAt: 2 },
+    { hash: 'h3', createdAt: 3 },
+  ];
+
+  it('lets a release run on a newer schema only when the schema says it is compatible', () => {
+    expect(compareHistoryForRuntime(files, applied, 2)).toEqual({ problems: [], ahead: 1 });
+    expect(compareHistoryForRuntime(files, applied, 3).problems[0]).toMatch(/newer than the code/);
+    expect(compareHistoryForRuntime(files, applied, null).problems[0]).toMatch(/newer than the code/);
+    // An edited known migration is never accepted, compatible or not.
+    expect(compareHistoryForRuntime(files, [{ hash: 'x', createdAt: 1 }, ...applied.slice(1)], 1).problems[0]).toMatch(
+      /must never be edited/,
+    );
+    expect(compareHistoryForRuntime(files, applied.slice(0, 1), 2)).toEqual({ problems: [], ahead: 0 });
+  });
+
+  it('declares a floor this release itself satisfies, and withholds hold and quarantine changes from the runtime role', () => {
+    expect(SCHEMA_COMPAT_FLOOR).toBeLessThanOrEqual(readMigrationJournal().length);
+    const grants = runtimeGrantStatements('coldoutbox_app').join('\n');
+    expect(grants).toMatch(/revoke insert, update, delete, truncate on "coldoutbox"\."installation_state"/);
+    expect(grants).toMatch(/revoke insert, update, delete, truncate on "coldoutbox"\."workspace_quarantines"/);
   });
 });

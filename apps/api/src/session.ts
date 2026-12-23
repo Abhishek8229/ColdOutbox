@@ -1,7 +1,8 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { can, type Permission, type Role } from '@coldoutbox/core';
+import { can, operationRefusal, type Permission, type Role } from '@coldoutbox/core';
 import {
   findMembership,
+  getOperationState,
   loadSession,
   lockWorkspace,
   setDbContext,
@@ -12,6 +13,7 @@ import {
 } from '@coldoutbox/db';
 import { AppError } from '@coldoutbox/runtime';
 import type { ApiConfig } from './config.ts';
+import { LIMIT_MESSAGES, WindowCounter, guardedRoute, limitRules } from './limits.ts';
 import {
   clearCookie,
   cookieNames,
@@ -64,6 +66,11 @@ export function sessionTools(deps: { config: ApiConfig; db: Database }): Session
   const { config, db } = deps;
   const names = cookieNames(config);
   const idleSeconds = config.SESSION_IDLE_MINUTES * 60;
+  // S09: per-workspace limits for sensitive operations, and the installation hold and quarantine.
+  const counters = new WindowCounter();
+  // A route may open more than one workspace transaction; each request counts once.
+  const counted = new WeakSet<FastifyRequest>();
+  const rules = limitRules(config);
 
   return {
     async requireSession(request, reply) {
@@ -112,6 +119,27 @@ export function sessionTools(deps: { config: ApiConfig; db: Database }): Session
             role = after.role;
           }
           if (!can(role, permission)) throw permissionDenied();
+          const guard = isUnsafeMethod(request.method) ? guardedRoute(request.method, request.routeOptions.url) : null;
+          if (guard) {
+            const refusal = operationRefusal(
+              guard.category,
+              await getOperationState(tx, workspaceId),
+              config.OPERATOR_CONTACT ?? null,
+            );
+            if (refusal) throw new AppError(refusal.code, refusal.message, refusal.status);
+            const taken = counted.has(request)
+              ? { allowed: true, retryAfterSeconds: 0 }
+              : counters.take(`${guard.limit}:${workspaceId}`, rules[guard.limit]);
+            counted.add(request);
+            if (!taken.allowed) {
+              const minutes = Math.max(1, Math.ceil(taken.retryAfterSeconds / 60));
+              throw new AppError(
+                'operation_limited',
+                `${LIMIT_MESSAGES[guard.limit]} Try again in about ${String(minutes)} minute${minutes === 1 ? '' : 's'}.`,
+                429,
+              );
+            }
+          }
           return fn(tx, { userId, workspaceId, role });
         },
         { snapshot: options.snapshot ?? false },

@@ -5,7 +5,7 @@ import { REDACT_PATHS, REDACTED, scrubDeep } from './redact.ts';
 export type { Logger } from 'pino';
 
 export interface LoggerOptions {
-  service: 'api' | 'worker' | 'migrate' | 'setup' | 'test';
+  service: 'api' | 'worker' | 'migrate' | 'setup' | 'ops' | 'test';
   level: LogLevel;
   version: string;
   /** Optional destination, used by tests to capture output. */

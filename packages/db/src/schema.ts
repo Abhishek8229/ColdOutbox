@@ -3053,3 +3053,89 @@ export const aiBudgetReservations = appSchema.table(
     ),
   ],
 );
+
+// ---------------------------------------------------------------------------
+// S09: installation holds and workspace quarantine. Row security in
+// 0032_s09_operations_row_security.sql. Both are written only by operator
+// commands (`ops`) with the owner or administrator connection; the runtime
+// role can read them and nothing else.
+// ---------------------------------------------------------------------------
+
+export const INSTALLATION_HOLD_VALUES = ['maintenance', 'recovery'] as const;
+export type InstallationHoldKind = (typeof INSTALLATION_HOLD_VALUES)[number];
+
+/**
+ * One row for the whole installation (operational, no customer data). A hold
+ * pauses every outbound handoff, AI request and purchase while an upgrade
+ * runs (`maintenance`) or after a restore until the operator has reconciled
+ * the restored data (`recovery`). `schema_compat_floor` is the number of
+ * migrations an application release must know to run against this schema, so
+ * the previous compatible release can run after an additive upgrade.
+ */
+export const installationState = appSchema.table(
+  'installation_state',
+  {
+    id: smallint('id').primaryKey().default(1),
+    holdKind: text('hold_kind').$type<InstallationHoldKind>(),
+    holdNote: text('hold_note'),
+    holdSince: timestamp('hold_since', { withTimezone: true }),
+    restoredBackupId: text('restored_backup_id'),
+    restoredSnapshotAt: timestamp('restored_snapshot_at', { withTimezone: true }),
+    schemaCompatFloor: integer('schema_compat_floor').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('installation_state_single_check', sql`${table.id} = 1`),
+    check(
+      'installation_state_hold_check',
+      sql`(${table.holdKind} is null) = (${table.holdSince} is null) and (${table.holdKind} is null or ${inList('hold_kind', INSTALLATION_HOLD_VALUES)})`,
+    ),
+    check(
+      'installation_state_text_check',
+      sql`coalesce(char_length(${table.holdNote}), 0) <= 300 and coalesce(char_length(${table.restoredBackupId}), 0) <= 80`,
+    ),
+    check('installation_state_floor_check', sql`${table.schemaCompatFloor} >= 0`),
+  ],
+);
+
+/**
+ * An operator's quarantine of one workspace after an abuse report or a
+ * resource problem: sending is stopped and new imports, exports, mailbox
+ * connections, invitations, AI requests and purchases are refused, while
+ * reading, editing, opt-outs and the emergency stop keep working. Released
+ * once, never deleted.
+ */
+export const workspaceQuarantines = appSchema.table(
+  'workspace_quarantines',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    reason: text('reason').notNull(),
+    reference: text('reference'),
+    placedBy: text('placed_by').notNull(),
+    placedAt: timestamp('placed_at', { withTimezone: true }).notNull().defaultNow(),
+    releasedAt: timestamp('released_at', { withTimezone: true }),
+    releasedBy: text('released_by'),
+    releaseNote: text('release_note'),
+  },
+  (table) => [
+    foreignKey({
+      name: 'workspace_quarantines_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    uniqueIndex('workspace_quarantines_active_unique')
+      .on(table.workspaceId)
+      .where(sql`released_at is null`),
+    check(
+      'workspace_quarantines_text_check',
+      sql`char_length(${table.reason}) between 3 and 300 and coalesce(char_length(${table.reference}), 0) <= 120
+      and char_length(${table.placedBy}) between 1 and 120 and coalesce(char_length(${table.releasedBy}), 0) <= 120
+      and coalesce(char_length(${table.releaseNote}), 0) <= 300`,
+    ),
+    check(
+      'workspace_quarantines_release_check',
+      sql`(${table.releasedAt} is null) = (${table.releasedBy} is null) and (${table.releasedAt} is null) = (${table.releaseNote} is null)`,
+    ),
+  ],
+);

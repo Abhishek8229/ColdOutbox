@@ -9,6 +9,11 @@ try {
   console.error(err instanceof ConfigError ? err.message : 'Could not read configuration.');
   process.exit(2);
 }
+// S09: `--check-config` validates the settings and exits (used by ops doctor). Never prints a value.
+if (process.argv.includes('--check-config')) {
+  console.log('Configuration is valid.');
+  process.exit(0);
+}
 
 const logger = createLogger({ service: 'api', level: config.LOG_LEVEL, version: config.COLDOUTBOX_VERSION });
 const shutdown = createShutdown({ logger, timeoutMs: config.SHUTDOWN_TIMEOUT_MS });

@@ -45,6 +45,7 @@ import {
 import {
   Conflict,
   applyBulk,
+  countWorkspaceLeads,
   countSelection,
   createList,
   createManualLead,
@@ -79,6 +80,7 @@ import type { ApiApp } from './app.ts';
 import { detailView, isoText, leadNotFound, leadParams } from './lead-routes.ts';
 import type { SessionTools, WorkspaceAccess } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
+import { leadQuotaReached } from './limits.ts';
 
 const json = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'output' });
 const jsonInput = (schema: z.ZodType) => z.toJSONSchema(schema, { target: 'draft-07', io: 'input' });
@@ -254,6 +256,8 @@ export interface TrackerRouteDeps {
   tools: SessionTools;
   /** How long an export may wait for a reader that stopped reading (EXPORT_STALL_SECONDS). */
   exportStallSeconds?: number;
+  /** S09: most leads one workspace may hold (WORKSPACE_MAX_LEADS). */
+  maxLeads: number;
 }
 
 export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void {
@@ -718,6 +722,8 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
       const fields = cleanFields(input.fields ?? {});
       const tags = [...new Set((input.tags ?? []).flatMap((t) => splitTags(t).tags))].slice(0, 50);
       const detail = await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', async (tx, access) => {
+        // S09: the workspace quota, counted before the lead is added.
+        if ((await countWorkspaceLeads(tx, access.workspaceId)) >= deps.maxLeads) throw leadQuotaReached(deps.maxLeads);
         const result = await createManualLead(tx, {
           workspaceId: access.workspaceId,
           email,

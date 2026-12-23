@@ -8,6 +8,7 @@ import {
   activityReason,
   can,
   classifySendFailure,
+  externalEffectsPaused,
   followUpDueAt,
   gradualDailyLimit,
   insideWindow,
@@ -31,6 +32,8 @@ import {
   claimDueIntent,
   completeIfDone,
   dueIntents,
+  getInstallationHold,
+  getOperationState,
   enqueueMailboxSync,
   evaluate,
   freezeGradual,
@@ -281,8 +284,9 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
       await parkIntent(tx, workspaceId, intent.id);
       return { kind: 'done', outcome: 'skipped' };
     }
-    // The workspace stop parks everything; resuming re-arms it.
-    if (state.stoppedAt || outbound === 'off') {
+    // The workspace stop parks everything; resuming re-arms it. S09: so do an installation hold
+    // (maintenance or recovery) and a quarantine, which also refuse a resume until they end.
+    if (state.stoppedAt || outbound === 'off' || externalEffectsPaused(await getOperationState(tx, workspaceId))) {
       await parkIntent(tx, workspaceId, intent.id);
       return { kind: 'done', outcome: 'parked' };
     }
@@ -927,6 +931,9 @@ export function startDispatcher(deps: DispatchDeps, intervalSeconds: number) {
   let inFlight: Promise<void> = Promise.resolve();
   const tick = async () => {
     try {
+      // S09: during an upgrade or after a restore nothing is handed over; due messages wait on the schedule.
+      const hold = await withDbContext(deps.db, {}, (tx) => getInstallationHold(tx));
+      if (hold.kind !== null) return;
       const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, 25));
       for (const d of due) {
         if (!running) return;

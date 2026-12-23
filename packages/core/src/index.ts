@@ -9,3 +9,4 @@ export * from './protection/index.ts';
 export * from './campaigns/index.ts';
 export * from './ai/index.ts';
 export * from './billing/index.ts';
+export * from './operations.ts';

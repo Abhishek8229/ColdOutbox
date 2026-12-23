@@ -82,6 +82,7 @@ export const DISPATCH_HOLD_REASONS = [
   'test_address_not_allowed',
   'do_not_contact',
   'schedule_ended',
+  'restored_from_backup',
 ] as const;
 export type DispatchHoldReason = (typeof DISPATCH_HOLD_REASONS)[number];
 
@@ -123,6 +124,8 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   test_address_not_allowed: 'The address is not on the workspace’s list of authorized test addresses.',
   do_not_contact: 'The address is on the do-not-contact list.',
   schedule_ended: 'The campaign’s end date passed before this message could go out.',
+  restored_from_backup:
+    'The server was restored from a backup taken before this message was due. It may have gone out since; check the Sent folder and record what happened. It is never resent automatically.',
   replied: 'The person replied. Remaining automatic steps were cancelled.',
   manual_reply: 'A team member replied by hand. Remaining automatic steps were cancelled.',
   interested: 'Marked as interested and handed off. Remaining automatic steps were cancelled.',

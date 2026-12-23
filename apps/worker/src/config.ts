@@ -11,6 +11,7 @@ import {
   parseEnv,
   positiveInt,
   postgresUrl,
+  productionSafetyProblems,
 } from '@coldoutbox/runtime';
 
 export const workerEnvShape = {
@@ -21,6 +22,12 @@ export const workerEnvShape = {
   WORKER_HEARTBEAT_SECONDS: positiveInt(10, 60),
   WORKER_POLL_INTERVAL_SECONDS: z.coerce.number().min(0.5).max(30).default(2),
   WORKER_MONITOR_INTERVAL_SECONDS: positiveInt(30, 600),
+  /**
+   * S09: a file the worker touches after every successful heartbeat, so a
+   * container health check can see that it still reaches the database without
+   * opening a connection itself. Unset: no file.
+   */
+  WORKER_HEARTBEAT_FILE: z.string().trim().min(1).max(500).optional(),
   /**
    * Domain checks for lead addresses (existence and mail routing, never one
    * mailbox): `dns` uses this machine's DNS servers, `off` skips them and
@@ -53,6 +60,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>) {
   const config = parseEnv(workerEnvShape, env, {
     refine: (c) => [
       ...databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
+      ...productionSafetyProblems(c.APP_ENV, c),
       ...mailboxConfigProblems(c, c.APP_ENV),
       ...blocklistConfigProblems(c, c.APP_ENV),
       ...aiConfigProblems(c, c.APP_ENV),
