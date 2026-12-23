@@ -143,17 +143,24 @@ export async function createBackup(s: OpsSettings, log: Logger): Promise<BackupR
       ['--format=custom', `--snapshot=${m.snapshot}`, '--no-password', '--quote-all-identifiers'],
       { stdio: ['ignore', 'pipe', 'pipe'], env: toolEnvironment(pgEnvironment(url)) },
     );
-    const [file, dumped] = await Promise.all([
-      encryptTo(s, dump.stdout, partial, args).catch((err: unknown) =>
-        err instanceof Error ? err : new OpsError('Encryption failed.'),
+    // Both sides always finish: the encryption outcome is kept as a value, so a pg_dump failure is
+    // reported first (it usually causes the encryption error) and nothing is left unhandled.
+    const [encrypted, dumped] = await Promise.all([
+      encryptTo(s, dump.stdout, partial, args).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
       ),
       finished(dump, 'pg_dump'),
     ]);
-    if (dumped.code !== 0 || file instanceof Error) {
+    if (dumped.code !== 0) {
       await rm(partial, { force: true });
-      if (dumped.code !== 0) throw new OpsError(`pg_dump failed (exit ${String(dumped.code)}): ${dumped.stderr}`);
-      if (file instanceof Error) throw file;
+      throw new OpsError(`pg_dump failed (exit ${String(dumped.code)}): ${dumped.stderr}`);
     }
+    if (!encrypted.ok) {
+      await rm(partial, { force: true });
+      throw encrypted.error instanceof Error ? encrypted.error : new OpsError('Encryption failed.');
+    }
+    const file = encrypted.value;
     await rename(partial, join(dir, names.data));
     const manifest: BackupManifest = backupManifest.parse({
       kind: 'coldoutbox-backup',
