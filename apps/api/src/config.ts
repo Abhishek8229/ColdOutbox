@@ -189,7 +189,10 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
       return problems;
     },
   });
-  return { ...config, SIGNUP_LIMIT_PER_HOUR: config.SIGNUP_LIMIT_PER_HOUR ?? (config.APP_ENV === 'test' ? 10_000 : 20) };
+  return {
+    ...config,
+    SIGNUP_LIMIT_PER_HOUR: config.SIGNUP_LIMIT_PER_HOUR ?? (config.APP_ENV === 'test' ? 10_000 : 20),
+  };
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
