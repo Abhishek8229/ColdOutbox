@@ -72,3 +72,14 @@ export function initials(name: string): string {
   const letters = (parts[0]?.[0] ?? '') + (parts.length > 1 ? (parts.at(-1)?.[0] ?? '') : '');
   return letters.toUpperCase() || '?';
 }
+
+/** A person's initials on a tint picked from their name, so a long table is easier to scan. */
+export function LeadAvatar({ name, size = 'md' }: { name: string; size?: 'sm' | 'md' | 'lg' }) {
+  let hash = 0;
+  for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return (
+    <span className="lead-avatar" data-tint={hash % 5} data-size={size} aria-hidden="true">
+      {initials(name.includes('@') ? (name.split('@')[0] ?? name).replace(/[._-]+/g, ' ') : name)}
+    </span>
+  );
+}

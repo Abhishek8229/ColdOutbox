@@ -61,7 +61,7 @@ Sign-in uses Google Identity Services with your own OAuth **web** client ID. No 
 2. Add these Authorized JavaScript origins: `http://localhost`, `http://localhost:5310` and `http://127.0.0.1:5310`. No redirect URI is needed.
 3. Put the client ID in `.env` as `GOOGLE_CLIENT_ID=...`. `pnpm setup:local` never overwrites it. Restart `pnpm dev` after changing it.
 
-Open <http://localhost:5310/> and choose **Continue with Google**. Keep one sign-in on one host: cookies for `localhost` and `127.0.0.1` are separate. Without a client ID, or with one that does not look like a Google web client ID, the sign-in screen says that sign-in is not set up and nothing else breaks.
+Open <http://localhost:5310/>. Signed out, it shows the product page; choose **Sign in** (or open <http://localhost:5310/sign-in>) and then **Continue with Google**. Keep one sign-in on one host: cookies for `localhost` and `127.0.0.1` are separate. Without a client ID, or with one that does not look like a Google web client ID, the sign-in screen says that sign-in is not set up and nothing else breaks.
 
 Chrome may log "Cross-Origin-Opener-Policy policy would block the window.postMessage call" while the Google popup is open. It comes from a report-only policy on Google's pages, blocks nothing and needs no change. See [the provider record](docs/provider-feasibility.md#console-warning-in-popup-mode-checked-2026-12-19).
 
@@ -71,11 +71,11 @@ Production additionally needs `PUBLIC_ORIGIN` (an `https://` origin). Cookies th
 
 Automated tests never use a real Google account. To check the live flow, use two of your own Google accounts in two separate browser profiles (or one normal and one private window), both on `http://localhost:5310`.
 
-1. **Separate workspaces.** Sign in with account A in profile 1 and account B in profile 2. Each lands in its own private workspace with only itself on the Team page. As an owner, choose **Rename workspace** on the home page to tell the two apart. Copy A's workspace address from the address bar and open it in profile 2: B sees "You no longer have access to this workspace" and nothing of A's.
-2. **Invitation.** In profile 1, open Team, enter B's address, choose a role and select **Create invitation link**. Copy the link. In profile 2, open it, check the workspace, inviter and role, and select **Join**. B now has both workspaces in the Workspace switcher. Opening the same link again says it has already been used.
-3. **Role change.** In profile 1, change B's role on the Team page. In profile 2, reload: the home page shows the new role, and as Viewer or Reviewer the Activity tab disappears.
+1. **Separate workspaces.** Sign in with account A in profile 1 and account B in profile 2. Each lands in its own private workspace with only itself on the Team page. As an owner, open the profile menu (your initials, top right), choose **Workspace settings** and **Rename workspace** to tell the two apart. Copy A's workspace address from the address bar and open it in profile 2: B sees "You no longer have access to this workspace" and nothing of A's.
+2. **Invitation.** In profile 1, open Team, enter B's address, choose a role and select **Create invitation link**. Copy the link. In profile 2, open it, check the workspace, inviter and role, and select **Join**. B now has both workspaces in the workspace switcher at the top of the sidebar. Opening the same link again says it has already been used.
+3. **Role change.** In profile 1, change B's role on the Team page. In profile 2, reload: the home page shows the new role, and as Viewer or Reviewer the Activity icon in the top bar disappears.
 4. **Removal.** In profile 1, select **Remove** next to B and confirm. In profile 2, reload: B no longer has access, and the switcher no longer lists A's workspace.
-5. **History.** In profile 1, open Activity. Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
+5. **History.** In profile 1, open Activity (the history icon in the top bar). Each step above appears with who did it, when, the reason and a request ID, and with no email addresses or links.
 
 ### Importing leads
 
@@ -96,15 +96,15 @@ Any owner or operator can mark an address **Do not contact** from the lead panel
 
 ### Working with leads
 
-- **Find.** Search, the sidebar counts, **More filters** (stage, list, priority, supplier result, outreach before import) and sorting share one filter. The address keeps it, so a filtered table can be bookmarked. **Save view** stores the filters for everyone in the workspace. **Columns** chooses what this browser shows.
+- **Find.** Search, **Filters** (lists, needs attention, sources, tags, stages, domain results, recent imports, priority, supplier result, outreach before import, with counts) and sorting share one filter; active filters show as chips you can remove one by one. The address keeps it, so a filtered table can be bookmarked. **Save view** stores the filters for everyone in the workspace. **Columns** chooses what this browser shows.
 - **Edit.** Open a lead to change its details, stage, priority, tags and custom fields. If someone else saved the lead in the meantime, your change is refused and you can load their version. The email address is the lead's identity and cannot be edited.
 - **Add.** **Add a lead** creates one lead by hand, recorded as its own source.
 - **Bulk changes.** Tick leads, or tick the page and choose **Select all matching**, then choose an action and **Review change**. The server counts what would change before anything happens, and the change is applied only if that count still matches. Each lead the change reached shows it in its own history, as well as the workspace history.
 - **Export.** **Export** downloads the current filter, or the bulk bar downloads the selection, as a CSV that opens safely in a spreadsheet (formula-looking values are prefixed with an apostrophe) and re-imports with no changes. The file carries each lead's stage and every list it is on; importing it matches them to stages and lists by name (any case), creates the ones a workspace does not have (the preview names them), treats a different stage as a conflict you decide, and only ever adds list memberships. List names cannot contain `;` or `|`, which separate them in the file. The file is written while it downloads, so large exports need little server memory; up to 100,000 leads per file, two exports at a time, and a download that stops being read for `EXPORT_STALL_SECONDS` (default 60) is given up. One import can add at most 20 new stages and 100 new lists.
-- **Lists.** Make a list from the sidebar, from a lead's panel (tick a list to add the lead, untick to take it off) or from the bulk bar (**Add to a list**, then **New list…**). A lead can be on several lists.
+- **Lists.** Make a list on the **Lists** page, from a lead's panel (tick a list to add the lead, untick to take it off) or from the bulk bar (**Add to a list**, then **New list…**). A lead can be on several lists.
 - **Telling them apart.** A **stage** is where a lead is in your process (one per lead). **Lists** are groups you make (many per lead). **Tags** (shown with #) are free labels from files or added by you. A **source** is where the lead came from, set on import. A **saved view** is a set of filters under a name.
 - **Stages and lists page.** Rename, reorder and remove stages, manage lists, and rename tags and sources. Stages, lists and tags never decide whether a lead may be contacted.
-- **Screen space.** On a desktop the table uses the full width of the window; **Hide filters** gives it the sidebar's space too, and **Columns** chooses what is shown.
+- **Screen space.** On a desktop the table uses the full width of the window, the filters open over it only when you need them, and **Columns** chooses what is shown.
 
 ### Mailboxes
 

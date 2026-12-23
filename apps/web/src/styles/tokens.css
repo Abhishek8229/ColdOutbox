@@ -1,70 +1,266 @@
+/* ColdOutbox design tokens: Hallmark Cobalt, adapted for an operational app.
+ * Light is Cobalt as specified (cool near-white paper, blue-grey ink and hairlines, one electric cobalt
+ * signal, graphite for the dark material). Dark is re-derived per token, never inverted: the anchor hue
+ * (250 to 262) never moves, elevation is lightness, shadows give way to hairline rings. */
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+
+  /* Paper, ink and rules */
+  /* The canvas is a cool grey; working surfaces (tables, panels, the sidebar and bar) are white on it. */
+  --color-paper: oklch(97.4% 0.006 252);
+  --color-paper-2: oklch(96.4% 0.008 252);
+  --color-paper-3: oklch(93.6% 0.011 252);
+  --color-raised: oklch(100% 0 0);
+  --color-chrome: oklch(100% 0 0);
+  --color-hover: oklch(96.2% 0.01 254);
+  --color-ink: oklch(20% 0.03 262);
+  --color-ink-2: oklch(34% 0.024 260);
+  --color-muted: oklch(47% 0.02 258);
+  --color-rule: oklch(91.5% 0.008 252);
+  --color-rule-2: oklch(84% 0.012 252);
+
+  /* Graphite, the dark material */
+  --color-graphite: oklch(21% 0.024 262);
+  --color-graphite-2: oklch(26.5% 0.026 262);
+  --color-graphite-rule: oklch(31% 0.026 262);
+  --color-graphite-ink: oklch(93% 0.01 250);
+  --color-graphite-muted: oklch(69% 0.022 256);
+
+  /* The one signal */
+  --color-accent: oklch(52% 0.19 258);
+  --color-accent-text: oklch(52% 0.19 258);
+  --color-accent-2: oklch(76% 0.13 254);
+  --color-accent-wash: oklch(95% 0.028 256);
+  --color-accent-wash-2: oklch(91% 0.045 256);
+  --color-accent-ink: oklch(98.6% 0.005 250);
+  --color-accent-deep: oklch(43% 0.2 262);
+  --color-accent-edge: oklch(39% 0.16 260);
+  --color-focus: oklch(52% 0.19 258);
+
+  /* ASCII field ramp */
+  --color-glyph-1: oklch(89% 0.025 254);
+  --color-glyph-2: oklch(81% 0.045 255);
+  --color-glyph-3: oklch(70% 0.085 256);
+  --color-glyph-4: oklch(60% 0.13 257);
+  --color-graphite-glyph-1: oklch(33% 0.03 262);
+  --color-graphite-glyph-2: oklch(41% 0.05 260);
+  --color-graphite-glyph-3: oklch(53% 0.1 258);
+
+  /* States: always paired with words */
+  --color-error: oklch(52% 0.19 27);
+  --color-error-wash: oklch(96% 0.025 27);
+  --color-error-edge: oklch(42% 0.16 27);
+  /* A filled red surface (stop key, urgent count) and the near-white text on it. */
+  --color-error-face: var(--color-error);
+  --color-error-ink: oklch(99% 0.004 250);
+  --color-success: oklch(50% 0.12 155);
+  --color-success-wash: oklch(96% 0.03 155);
+  --color-warn: oklch(54% 0.12 70);
+  --color-warn-wash: oklch(96.5% 0.035 85);
+
+  /* Metric tones: the same colour for a figure wherever it appears (cards, chart lines, legends, avatars).
+   * Each is at least 4.5:1 on its own wash, white and the canvas, so it can colour small text. */
+  --tone-accepted: oklch(52% 0.19 258);
+  --tone-accepted-wash: oklch(96.4% 0.024 256);
+  --tone-replied: oklch(50% 0.1 200);
+  --tone-replied-wash: oklch(96.4% 0.024 200);
+  --tone-positive: oklch(52% 0.13 152);
+  --tone-positive-wash: oklch(96.4% 0.03 152);
+  --tone-bounced: oklch(54% 0.18 27);
+  --tone-bounced-wash: oklch(96.6% 0.022 27);
+  --tone-optout: oklch(52% 0.12 70);
+  --tone-optout-wash: oklch(96.8% 0.03 80);
+  --tone-violet: oklch(50% 0.16 290);
+  --tone-violet-wash: oklch(96.4% 0.024 290);
+
+  /* Keys */
+  --color-key-face: oklch(99.4% 0.003 250);
+  --color-key-edge: oklch(80% 0.016 254);
+  --shadow-key:
+    0 2px 0 0 var(--color-key-edge), 0 4px 6px -4px oklch(21% 0.028 262 / 0.22), inset 0 1px 0 oklch(100% 0 0 / 0.9);
+  --shadow-key-accent:
+    0 2px 0 0 var(--color-accent-edge), 0 4px 6px -4px oklch(30% 0.12 260 / 0.4), inset 0 1px 0 oklch(100% 0 0 / 0.22);
+  --shadow-key-danger:
+    0 2px 0 0 var(--color-error-edge), 0 4px 6px -4px oklch(30% 0.12 27 / 0.4), inset 0 1px 0 oklch(100% 0 0 / 0.22);
+  --shadow-key-press: inset 0 1px 2px oklch(21% 0.028 262 / 0.16);
+  --shadow-card: 0 1px 2px oklch(21% 0.028 262 / 0.05), 0 0 0 1px oklch(21% 0.028 262 / 0.01);
+  --shadow-raise: 0 1px 2px oklch(21% 0.028 262 / 0.05), 0 6px 16px -8px oklch(21% 0.028 262 / 0.16);
+  --shadow-pop: 0 1px 2px oklch(21% 0.028 262 / 0.06), 0 12px 32px -12px oklch(21% 0.028 262 / 0.28);
+  --shadow-drawer: -24px 0 48px -24px oklch(21% 0.028 262 / 0.3);
+  --scrim: oklch(21% 0.028 262 / 0.36);
+
+  /* Type */
+  --font-display: 'Familjen Grotesk Variable', 'Familjen Grotesk', system-ui, sans-serif;
+  --font-body: 'IBM Plex Sans Variable', 'IBM Plex Sans', system-ui, sans-serif;
+  --font-outlier: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  --tracking-display: -0.028em;
+  --display-weight: 600;
+  /* App scale, 1.125 ratio from a 15px body. */
+  --text-2xs: 0.6875rem;
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-base: 0.875rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.0625rem;
+  --text-xl: 1.1875rem;
+  --text-2xl: 1.375rem;
+  --text-3xl: 1.625rem;
+  --text-4xl: 2.125rem;
+  /* Marketing scale (landing only). */
+  --text-hero: clamp(2.5rem, 1.2rem + 4.2vw, 4.6rem);
+  --text-section: clamp(1.875rem, 1.2rem + 2vw, 3.25rem);
+  --text-figure: clamp(3rem, 1.5rem + 5vw, 5.5rem);
+
+  /* Space */
   --space-3xs: 2px;
   --space-2xs: 4px;
   --space-xs: 8px;
   --space-sm: 12px;
   --space-md: 16px;
   --space-lg: 24px;
-  --space-xl: 40px;
-  --space-2xl: 64px;
-  --space-3xl: 96px;
-  --space-4xl: 144px;
-  --text-xs: 0.75rem;
-  --text-sm: 0.875rem;
-  --text-md: 1rem;
-  --text-lg: 1.2rem;
-  --text-xl: 1.44rem;
-  --text-2xl: 1.728rem;
-  --text-3xl: 2.074rem;
-  --text-display-s: 1.44rem;
-  --text-display: 1.728rem;
-  --text-section: 1.2rem;
-  --text-title: 1rem;
-  --text-lead: 1rem;
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
-  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --space-xl: 32px;
+  --space-2xl: 48px;
+  --space-3xl: 72px;
+  --space-4xl: 120px;
+
+  /* Shape: panels and keys are cut on two opposite corners where the browser supports it. */
+  --radius-card: 8px;
+  --radius-input: 6px;
+  --radius-small: 4px;
+  --radius-pill: 999px;
+  --cut: 6px;
+  --cut-l: 14px;
+  --cell-w: 8px;
+  --cell-h: 16px;
+  --rule-hair: 1px;
+
+  /* Controls */
+  --control-h: 36px;
+  --control-h-sm: 30px;
+  --control-h-lg: 44px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in: cubic-bezier(0.55, 0, 1, 0.45);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  /* A light spring (about 8% overshoot, settles in one swing) for things that move into place. */
+  --ease-spring: linear(
+    0,
+    0.009,
+    0.035 2.1%,
+    0.141 4.4%,
+    0.723 12.9%,
+    0.938 16.7%,
+    1.017 19.4%,
+    1.067,
+    1.089 25.2%,
+    1.088 27.5%,
+    1.064 31.2%,
+    1.006 38.3%,
+    0.988 42.5%,
+    0.987 46.9%,
+    0.998 58.1%,
+    1.001 65%,
+    1
+  );
+  /* A softer spring with almost no overshoot, for large surfaces (the sidebar, drawers). */
+  --ease-glide: linear(
+    0,
+    0.006,
+    0.025 2.8%,
+    0.101 6.1%,
+    0.539 18.9%,
+    0.721 25.3%,
+    0.849 31.5%,
+    0.937 38.1%,
+    0.968 41.8%,
+    0.991 45.7%,
+    1.006 50.1%,
+    1.015 55%,
+    1.017 63.9%,
+    1.001 85.8%,
+    1
+  );
   --dur-micro: 120ms;
-  --dur-short: 220ms;
-  --dur-long: 420ms;
-  --color-error: oklch(72% 0.15 27);
-  --color-success: oklch(76% 0.13 150);
+  --dur-short: 200ms;
+  --dur-long: 320ms;
+  --dur-sidebar: 340ms;
+
+  /* Layout */
   --container: 1440px;
   --gutter: 64px;
-  --gap-columns: 32px;
-  --section-gap-s: 120px;
-  --section-gap: 144px;
-  --section-gap-l: 176px;
-  --z-base: 1;
+  --sidebar-w: 248px;
+  --sidebar-rail: 64px;
+  --topbar-h: 56px;
   --z-raised: 10;
-  --z-dropdown: 100;
   --z-sticky: 200;
-  --z-sticky-nav: 300;
-  --z-modal: 400;
-  --z-toast: 500;
-  --z-tooltip: 600;
-  --color-paper: oklch(12.5% 0.027 290);
-  --color-paper-2: oklch(16% 0.03 290);
-  --color-paper-3: oklch(20% 0.032 290);
-  --color-ink: oklch(96% 0.01 300);
-  --color-ink-2: oklch(85% 0.017 298);
-  --color-muted: oklch(69% 0.026 295);
-  --color-rule: oklch(27% 0.034 290);
-  --color-rule-2: oklch(36% 0.04 292);
-  --rule-blueprint: oklch(96% 0.01 300 / 0.05);
-  --color-accent: oklch(80% 0.15 62);
-  --color-accent-2: oklch(72% 0.15 12);
-  --color-accent-ink: oklch(14% 0.028 290);
-  --color-live: oklch(80% 0.13 155);
-  --color-focus: oklch(80% 0.15 62);
-  --font-display: 'Instrument Serif', ui-serif, Georgia, serif;
-  --font-body: 'Geist Variable', 'Geist', ui-sans-serif, system-ui, sans-serif;
-  --font-outlier: 'Geist Mono Variable', 'Geist Mono', ui-monospace, monospace;
-  --radius-card: 10px;
-  --radius-pill: 999px;
-  --rule-hair: 1px;
-  --shadow-card: 0 28px 64px -30px oklch(4% 0.02 290 / 0.8);
-  --tracking-display: -0.015em;
-  --display-weight: 400;
+  --z-sidebar: 300;
+  --z-dropdown: 400;
+  --z-modal: 500;
+  --z-toast: 600;
+  --z-tooltip: 700;
+}
+
+/* Dark: the same system rendered for a dark room. */
+:root[data-mode='dark'] {
+  color-scheme: dark;
+  /* Canvas, then chrome (sidebar and bar) a step up, then working surfaces a step further. */
+  --color-paper: oklch(16% 0.018 262);
+  --color-paper-2: oklch(20.5% 0.02 262);
+  --color-paper-3: oklch(25% 0.024 262);
+  --color-raised: oklch(20.5% 0.021 262);
+  --color-chrome: oklch(18.5% 0.02 262);
+  --color-hover: oklch(24.5% 0.026 262);
+  --color-ink: oklch(95% 0.008 250);
+  --color-ink-2: oklch(84% 0.014 256);
+  --color-muted: oklch(72% 0.02 258);
+  --color-rule: oklch(28.5% 0.022 262);
+  --color-rule-2: oklch(36% 0.024 262);
+  --color-graphite: oklch(13.5% 0.02 262);
+  --color-graphite-2: oklch(19% 0.024 262);
+  --color-graphite-rule: oklch(27% 0.024 262);
+  --color-accent: oklch(53% 0.18 260);
+  --color-accent-text: oklch(72% 0.14 258);
+  --color-accent-2: oklch(78% 0.11 254);
+  --color-accent-wash: oklch(26% 0.05 260);
+  --color-accent-wash-2: oklch(31% 0.08 260);
+  --color-accent-deep: oklch(70% 0.15 258);
+  --color-accent-edge: oklch(38% 0.15 262);
+  --color-focus: oklch(72% 0.14 258);
+  --color-glyph-1: oklch(27% 0.03 262);
+  --color-glyph-2: oklch(34% 0.05 260);
+  --color-glyph-3: oklch(45% 0.09 258);
+  --color-glyph-4: oklch(56% 0.13 258);
+  --color-error: oklch(71% 0.16 25);
+  --color-error-wash: oklch(25% 0.05 25);
+  --color-error-edge: oklch(36% 0.13 27);
+  --color-error-face: oklch(55% 0.18 27);
+  --color-success: oklch(75% 0.13 155);
+  --color-success-wash: oklch(24% 0.04 155);
+  --color-warn: oklch(80% 0.13 80);
+  --color-warn-wash: oklch(25% 0.04 80);
+  --tone-accepted: oklch(72% 0.14 258);
+  --tone-accepted-wash: oklch(23.5% 0.04 260);
+  --tone-replied: oklch(76% 0.1 200);
+  --tone-replied-wash: oklch(22.5% 0.03 205);
+  --tone-positive: oklch(76% 0.13 152);
+  --tone-positive-wash: oklch(22.5% 0.035 155);
+  --tone-bounced: oklch(72% 0.15 25);
+  --tone-bounced-wash: oklch(23% 0.04 25);
+  --tone-optout: oklch(80% 0.12 78);
+  --tone-optout-wash: oklch(23.5% 0.035 80);
+  --tone-violet: oklch(74% 0.13 290);
+  --tone-violet-wash: oklch(23.5% 0.04 290);
+  --color-key-face: oklch(25% 0.022 262);
+  --color-key-edge: oklch(12% 0.02 262);
+  --shadow-key: 0 2px 0 0 var(--color-key-edge), inset 0 1px 0 oklch(100% 0 0 / 0.06);
+  --shadow-key-accent: 0 2px 0 0 var(--color-accent-edge), inset 0 1px 0 oklch(100% 0 0 / 0.16);
+  --shadow-key-danger: 0 2px 0 0 oklch(30% 0.1 27), inset 0 1px 0 oklch(100% 0 0 / 0.14);
+  --shadow-key-press: inset 0 1px 2px oklch(0% 0 0 / 0.4);
+  --shadow-card: inset 0 0 0 1px transparent;
+  --shadow-raise: 0 0 0 1px var(--color-rule-2), 0 8px 20px -12px oklch(5% 0.02 262 / 0.7);
+  --shadow-pop: 0 0 0 1px var(--color-rule-2), 0 16px 32px -16px oklch(5% 0.02 262 / 0.7);
+  --shadow-drawer: 0 0 0 1px var(--color-rule-2);
+  --scrim: oklch(8% 0.02 262 / 0.62);
 }

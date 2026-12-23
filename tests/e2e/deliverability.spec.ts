@@ -7,7 +7,7 @@
  * Synthetic accounts only.
  */
 import { expectAccessible } from './a11y.ts';
-import { expect, signInAs, test } from './fixtures.ts';
+import { expect, signInAs, test, openSection } from './fixtures.ts';
 import { connectThroughUi, openMailboxes, unique } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
@@ -19,9 +19,9 @@ test.describe('deliverability', () => {
     google,
   }) => {
     await signInAs(page, google, syntheticIdentity('deliver'));
-    await page.getByRole('link', { name: 'Deliverability', exact: true }).click();
+    await openSection(page, 'Deliverability');
     await expect(page.getByRole('heading', { level: 1, name: 'Deliverability' })).toBeVisible();
-    await expect(page.getByRole('navigation', { name: 'Workspace sections' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Account and sign out' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'No sending domains yet.' })).toBeVisible();
     await expect(page.getByText(BOOT_FAILURE)).toBeHidden();
     await expectAccessible(page);
@@ -29,11 +29,11 @@ test.describe('deliverability', () => {
     // A full load of the deep link renders the same page.
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Deliverability' })).toBeVisible();
-    await expect(page.getByRole('navigation', { name: 'Workspace sections' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Account and sign out' })).toBeVisible();
 
     await openMailboxes(page);
     await connectThroughUi(page, 'google', unique('deliver', 'eta.test'));
-    await page.getByRole('link', { name: 'Deliverability', exact: true }).click();
+    await openSection(page, 'Deliverability');
     await expect(page.getByRole('heading', { level: 1, name: 'Deliverability' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 3, name: 'eta.test' }).first()).toBeVisible({ timeout: 20_000 });
     await expectAccessible(page);

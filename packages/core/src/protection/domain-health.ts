@@ -416,7 +416,7 @@ export function evaluateDomainHealth(evidence: DomainDnsEvidence, providers: rea
 
 /** Shown beside every DNS result: a published record is not a passing message (1.03). */
 export const AUTHENTICATION_EVIDENCE_TEXT =
-  'These are the records the domain publishes. They do not prove that a real message passed SPF, DKIM or DMARC. That is shown only by the authentication results of a test message received by a mailbox you control. No test result is recorded yet; manual placement tests arrive in a later stage.';
+  'These are the records the domain publishes. They do not prove that a real message passed SPF, DKIM or DMARC. That is shown only by the authentication results of a test message received by a mailbox you control. No test result is recorded yet; record one with a manual placement test.';
 
 /** How long a domain health result is considered current. */
 export const DOMAIN_HEALTH_TTL_HOURS = 24;

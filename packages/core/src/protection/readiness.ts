@@ -142,7 +142,7 @@ export function mailboxReadiness(input: ReadinessInput): Readiness {
           key: 'send_permission',
           label: 'Send permission',
           status: 'unknown',
-          text: 'ColdOutbox has read access only. Send permission is requested with campaign sending in a later stage.',
+          text: 'ColdOutbox can read this mailbox but not send from it yet. An owner can allow sending under Mailboxes.',
           action: null,
         },
   );

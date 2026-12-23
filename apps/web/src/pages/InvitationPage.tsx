@@ -7,6 +7,8 @@ import { ErrorNotice, Splash, formatDateTime, useDocumentTitle } from '../compon
 import { SignOutButton } from '../components/SignOutButton.tsx';
 import { SESSION_KEY, useSession, useSignedInSession } from '../session.tsx';
 import { SignInPage } from './SignInPage.tsx';
+import { SoloFrame } from './SoloFrame.tsx';
+import { UserPlusIcon } from '../components/icons.ts';
 
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 /** Keyed by the secret so a second link pasted into the same tab never shows the first link's details. Memory only. */
@@ -28,7 +30,7 @@ export function InvitationPage() {
   if (!secret) {
     return (
       <Frame>
-        <h1>This invitation link is incomplete.</h1>
+        <h1 className="solo__title">This invitation link is incomplete.</h1>
         <p>Ask the person who invited you to send the whole link again. It ends with a long code after a # sign.</p>
         <Link className="btn btn--secondary" to="/">
           Go to the start page
@@ -48,23 +50,9 @@ export function InvitationPage() {
   return <InvitationDecision secret={secret} />;
 }
 
-function Frame({ children }: { children: ReactNode }) {
-  return (
-    <div className="shell shell--auth">
-      <header className="topbar">
-        <div className="container topbar__inner">
-          <Link to="/" className="wordmark wordmark--link">
-            coldoutbox
-          </Link>
-        </div>
-      </header>
-      <main id="main" className="container page" tabIndex={-1}>
-        <section className="empty-state invitation">{children}</section>
-      </main>
-    </div>
-  );
+function Frame({ children, quiet = false }: { children: ReactNode; quiet?: boolean }) {
+  return <SoloFrame tone={quiet ? 'quiet' : undefined}>{children}</SoloFrame>;
 }
-
 const STATE_TEXT = {
   accepted: 'This invitation has already been used.',
   declined: 'This invitation was declined, so it can no longer be used.',
@@ -132,13 +120,15 @@ function InvitationDecision({ secret }: { secret: string }) {
     const notFound = preview.error instanceof ApiError && preview.error.status === 404;
     return (
       <Frame>
-        <h1>{notFound ? 'This invitation link is not valid.' : 'The invitation could not be opened.'}</h1>
+        <h1 className="solo__title">
+          {notFound ? 'This invitation link is not valid.' : 'The invitation could not be opened.'}
+        </h1>
         {notFound ? (
           <p>Check that you copied the whole link, or ask the person who invited you for a new one.</p>
         ) : (
           <ErrorNotice error={preview.error} onRetry={() => void preview.refetch()} />
         )}
-        <div className="actions">{continueLink}</div>
+        <div className="actions solo__actions">{continueLink}</div>
       </Frame>
     );
   }
@@ -146,10 +136,10 @@ function InvitationDecision({ secret }: { secret: string }) {
   const invitation = preview.data;
   if (invitation.state !== 'pending') {
     return (
-      <Frame>
-        <h1>{STATE_TEXT[invitation.state]}</h1>
+      <Frame quiet>
+        <h1 className="solo__title">{STATE_TEXT[invitation.state]}</h1>
         <p>Ask the owner of {invitation.workspaceName} for a new link if you still need access.</p>
-        <div className="actions">{continueLink}</div>
+        <div className="actions solo__actions">{continueLink}</div>
         {ownWorkspace.isError ? <ErrorNotice error={ownWorkspace.error} /> : null}
       </Frame>
     );
@@ -157,21 +147,21 @@ function InvitationDecision({ secret }: { secret: string }) {
   if (invitation.alreadyMember) {
     return (
       <Frame>
-        <h1>You are already a member of {invitation.workspaceName}.</h1>
-        <div className="actions">{continueLink}</div>
+        <h1 className="solo__title">You are already a member of {invitation.workspaceName}.</h1>
+        <div className="actions solo__actions">{continueLink}</div>
       </Frame>
     );
   }
   if (!invitation.forThisAccount) {
     return (
       <Frame>
-        <h1>This invitation is for another Google account.</h1>
+        <h1 className="solo__title">This invitation is for another Google account.</h1>
         <p>
           It was sent to <strong>{invitation.intendedFor}</strong>. You are signed in as{' '}
           <strong>{session.user.email}</strong>. Sign out, then sign in with the invited account. The link keeps working
           until it is used or expires.
         </p>
-        <div className="actions">
+        <div className="actions solo__actions">
           <SignOutButton label="Sign out and switch account" className="btn btn--primary" goHome={false} />
           {session.activeWorkspaceId ? (
             <Link className="btn btn--secondary" to={`/w/${session.activeWorkspaceId}`} replace>
@@ -186,16 +176,29 @@ function InvitationDecision({ secret }: { secret: string }) {
   const busy = accept.isPending || decline.isPending;
   return (
     <Frame>
-      <p className="eyebrow">Invitation</p>
-      <h1>Join {invitation.workspaceName}?</h1>
-      <p>
+      <div className="solo__ws" aria-hidden="true">
+        <span className="solo__ws-badge">{invitation.workspaceName.trim().charAt(0).toUpperCase() || 'W'}</span>
+        <UserPlusIcon />
+      </div>
+      <h1 className="solo__title">Join {invitation.workspaceName}?</h1>
+      <p className="solo__lead">
         {invitation.invitedBy} invited you as <strong>{ROLE_LABELS[invitation.role]}</strong>.{' '}
         {ROLE_DESCRIPTIONS[invitation.role]}
       </p>
-      <p className="tile__meta">
-        For {invitation.intendedFor}. Usable once, until {formatDateTime(invitation.expiresAt)}.
+      <dl className="facts solo__facts">
+        <div>
+          <dt>For</dt>
+          <dd>{invitation.intendedFor}</dd>
+        </div>
+        <div>
+          <dt>Usable</dt>
+          <dd>Once, until {formatDateTime(invitation.expiresAt)}</dd>
+        </div>
+      </dl>
+      <p className="solo__fine">
+        Joining gives the workspace no access to your email. Mailboxes are connected separately.
       </p>
-      <div className="actions">
+      <div className="actions solo__actions">
         <button
           type="button"
           className="btn btn--primary"

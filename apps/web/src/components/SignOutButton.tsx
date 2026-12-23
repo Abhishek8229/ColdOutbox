@@ -21,7 +21,7 @@ export function SignOutButton({
   const mutation = useMutation({
     mutationFn: signOut,
     onSuccess: async () => {
-      if (goHome) await navigate('/', { replace: true });
+      if (goHome) await navigate('/sign-in', { replace: true });
     },
   });
   return (

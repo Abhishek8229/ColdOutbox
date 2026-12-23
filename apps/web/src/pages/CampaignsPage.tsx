@@ -1,13 +1,42 @@
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { useId, useState, type ReactNode } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ComponentType,
+  type ReactNode,
+  type RefObject,
+  type SVGProps,
+} from 'react';
+import { createPortal } from 'react-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { CampaignSummary } from '@coldoutbox/contracts';
 import { APPROVAL_MODE_TEXT } from '@coldoutbox/core';
-import { createCampaign, listCampaigns } from '../api.ts';
+import { createCampaign, getResults, listCampaigns } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
-import { ErrorNotice, SkeletonRows, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
-import { Badge, formatDay, n, plural } from '../components/leads.tsx';
+import {
+  ApprovalsIcon,
+  ArrowRightIcon,
+  ColumnsIcon,
+  EditIcon,
+  FilterIcon,
+  InfoIcon,
+  LeadsIcon,
+  MailXIcon,
+  MoreIcon,
+  PlusIcon,
+  ReplyIcon,
+  ResultsIcon,
+  SendIcon,
+  ThumbsUpIcon,
+} from '../components/icons.ts';
+import { formatDay, n, plural } from '../components/leads.tsx';
 
 const RUN_LABELS: Record<CampaignSummary['runState'], string> = {
   not_launched: 'Not launched',
@@ -15,6 +44,13 @@ const RUN_LABELS: Record<CampaignSummary['runState'], string> = {
   paused: 'Paused',
   cancelled: 'Cancelled',
   completed: 'Finished',
+};
+const RUN_TONE: Record<CampaignSummary['runState'], 'ok' | 'warn' | 'muted' | 'info'> = {
+  not_launched: 'info',
+  running: 'ok',
+  paused: 'warn',
+  cancelled: 'muted',
+  completed: 'muted',
 };
 
 export const campaignsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'campaigns'] as const;
@@ -31,59 +67,310 @@ export function CampaignGate({ children }: { children: ReactNode }) {
   );
 }
 
+type Tab = 'all' | 'sending' | 'paused' | 'drafts' | 'finished' | 'archived';
+const TABS: { id: Tab; label: string }[] = [
+  { id: 'all', label: 'All campaigns' },
+  { id: 'sending', label: 'Sending' },
+  { id: 'paused', label: 'Paused' },
+  { id: 'drafts', label: 'Not launched' },
+  { id: 'finished', label: 'Finished' },
+  { id: 'archived', label: 'Archived' },
+];
+function inTab(c: CampaignSummary, tab: Tab): boolean {
+  if (tab === 'sending') return c.runState === 'running';
+  if (tab === 'paused') return c.runState === 'paused';
+  if (tab === 'drafts') return c.runState === 'not_launched';
+  if (tab === 'finished') return c.runState === 'completed' || c.runState === 'cancelled';
+  return true;
+}
+
+/** Columns a person may hide. Name, status, the recorded results and the actions always show. */
+type OptionalColumn = 'people' | 'sequence' | 'supervision' | 'starts' | 'changed';
+const OPTIONAL_COLUMNS: { id: OptionalColumn; label: string }[] = [
+  { id: 'people', label: 'People' },
+  { id: 'sequence', label: 'Sequence' },
+  { id: 'supervision', label: 'Supervision' },
+  { id: 'starts', label: 'Starts' },
+  { id: 'changed', label: 'Last change' },
+];
+const COLUMNS_STORAGE = 'coldoutbox:campaign-columns';
+
+function readHidden(): Set<OptionalColumn> {
+  try {
+    const raw = localStorage.getItem(COLUMNS_STORAGE);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(OPTIONAL_COLUMNS.map((c) => c.id).filter((id) => parsed.includes(id)));
+  } catch {
+    return new Set();
+  }
+}
+
+function useHiddenColumns() {
+  const [hidden, setHidden] = useState<Set<OptionalColumn>>(readHidden);
+  const toggle = (id: OptionalColumn, show: boolean) => {
+    setHidden((cur) => {
+      const next = new Set(cur);
+      if (show) next.delete(id);
+      else next.add(id);
+      try {
+        localStorage.setItem(COLUMNS_STORAGE, JSON.stringify([...next]));
+      } catch {
+        // Storage can be unavailable (private mode); the choice then lasts for this visit only.
+      }
+      return next;
+    });
+  };
+  return { hidden, toggle };
+}
+
+/** Closes this page's open menus on a click elsewhere or Escape, returning focus to the menu's button. */
+function useMenuDismiss(root: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    const openMenus = () => [...(root.current?.querySelectorAll<HTMLDetailsElement>('details.menu[open]') ?? [])];
+    const onPointer = (e: PointerEvent) => {
+      for (const m of openMenus()) if (!m.contains(e.target as Node)) m.open = false;
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      for (const m of openMenus()) {
+        m.open = false;
+        m.querySelector('summary')?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [root]);
+}
+
 /**
- * Campaigns (1.38): drafts with their own audience, senders, messages,
- * follow-ups, schedule and supervision. Prepared, reviewed and simulated here;
- * nothing is scheduled or sent until sending arrives in a later stage.
+ * Campaigns (1.38): each with its own audience, senders, messages, follow-ups,
+ * schedule and supervision. Status tabs with counts, a search and the table,
+ * with recorded results for campaigns that have sent. No opens or clicks: ColdOutbox never tracks them.
  */
 export function CampaignsPage() {
   const { workspace } = useWorkspaceOutlet();
   useDocumentTitle(`Campaigns · ${workspace.name}`);
+  const [params, setParams] = useSearchParams();
+  const tab = (TABS.some((t) => t.id === params.get('tab')) ? params.get('tab') : 'all') as Tab;
+  const [q, setQ] = useState('');
+  const [mode, setMode] = useState('');
+  const [creating, setCreating] = useState(params.get('new') === '1');
+  const { hidden, toggle } = useHiddenColumns();
+  const rootRef = useRef<HTMLDivElement>(null);
+  useMenuDismiss(rootRef);
+  const searchId = useId();
   const list = useQuery({ queryKey: campaignsKey(workspace.id), queryFn: () => listCampaigns(workspace.id) });
+
+  const rows = useMemo(() => {
+    if (!list.data) return [];
+    const source = tab === 'archived' ? list.data.archived : list.data.campaigns;
+    const term = q.trim().toLowerCase();
+    return source
+      .filter((c) => inTab(c, tab))
+      .filter((c) => !term || c.name.toLowerCase().includes(term))
+      .filter((c) => !mode || c.approvalMode === mode);
+  }, [list.data, tab, q, mode]);
+
+  const count = (t: Tab) =>
+    list.data ? (t === 'archived' ? list.data.archived : list.data.campaigns).filter((c) => inTab(c, t)).length : 0;
+
+  const setTab = (t: Tab) => {
+    const next = new URLSearchParams(params);
+    if (t === 'all') next.delete('tab');
+    else next.set('tab', t);
+    next.delete('new');
+    setParams(next, { replace: true });
+  };
+  const startCreating = () => {
+    setCreating(true);
+  };
+
   return (
-    <div className="stack">
-      <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
-        <h1>Campaigns</h1>
-        <p className="lead">
-          Build a campaign step by step: audience, sending mailboxes, messages and follow-ups, schedule and limits, then
-          review and approve the exact drafts and simulate the workload. Launching sends only to people who are eligible
-          and approved, after you confirm, and every message is checked again just before it goes out.
-        </p>
+    <div ref={rootRef} className="stack campaigns-page">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Campaigns</h1>
+          <p className="tool-head__lead">Plan, approve and launch. Nothing sends until you confirm.</p>
+        </div>
+        {list.data?.canCreate ? (
+          <div className="actions">
+            <button type="button" className="btn btn--primary" onClick={startCreating}>
+              <PlusIcon aria-hidden />
+              Create campaign
+            </button>
+          </div>
+        ) : null}
       </header>
+
+      <div className="tabs-bar">
+        <div className="view-tabs" role="group" aria-label="Campaign status">
+          {TABS.map((t) =>
+            t.id === 'archived' && count('archived') === 0 ? null : (
+              <button
+                key={t.id}
+                type="button"
+                className="tab"
+                aria-pressed={tab === t.id}
+                onClick={() => {
+                  setTab(t.id);
+                }}
+              >
+                {t.label}
+                <span className="tab__count">{list.data ? n(count(t.id)) : ''}</span>
+              </button>
+            ),
+          )}
+        </div>
+        <div className="toolbar campaign-tools">
+          <details className="menu">
+            <summary
+              className="btn btn--secondary btn--icon campaign-tools__button"
+              aria-label={
+                mode ? `Filter: ${APPROVAL_MODE_TEXT[mode as keyof typeof APPROVAL_MODE_TEXT].label}` : 'Filter'
+              }
+              data-tip="Filter by supervision"
+              data-tip-side="bottom"
+              data-active={mode ? '' : undefined}
+            >
+              <FilterIcon aria-hidden />
+            </summary>
+            <div className="menu__panel campaign-tools__panel">
+              <label className="menu__legend" htmlFor={`${searchId}-mode`}>
+                Supervision
+              </label>
+              <select
+                id={`${searchId}-mode`}
+                className="select select--compact"
+                value={mode}
+                onChange={(e) => {
+                  setMode(e.target.value);
+                }}
+              >
+                <option value="">Any supervision</option>
+                {Object.entries(APPROVAL_MODE_TEXT).map(([key, value]) => (
+                  <option key={key} value={key}>
+                    {value.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </details>
+          <div className="toolbar__search">
+            <label htmlFor={searchId} className="visually-hidden">
+              Search campaigns
+            </label>
+            <input
+              id={searchId}
+              type="search"
+              className="input"
+              placeholder="Search campaigns"
+              value={q}
+              onChange={(e) => {
+                setQ(e.target.value);
+              }}
+            />
+          </div>
+          <details className="menu">
+            <summary
+              className="btn btn--secondary btn--icon campaign-tools__button"
+              aria-label="Columns"
+              data-tip="Show or hide columns"
+              data-tip-side="bottom"
+              data-active={hidden.size > 0 ? '' : undefined}
+            >
+              <ColumnsIcon aria-hidden />
+            </summary>
+            <fieldset className="menu__panel campaign-tools__panel">
+              <legend className="menu__legend">Show columns</legend>
+              {OPTIONAL_COLUMNS.map((col) => (
+                <label key={col.id} className="check">
+                  <input
+                    type="checkbox"
+                    checked={!hidden.has(col.id)}
+                    onChange={(e) => {
+                      toggle(col.id, e.target.checked);
+                    }}
+                  />
+                  {col.label}
+                </label>
+              ))}
+            </fieldset>
+          </details>
+        </div>
+      </div>
+
       {list.isPending ? (
-        <SkeletonRows rows={4} label="Loading campaigns" />
+        <SkeletonRows rows={5} label="Loading campaigns" />
       ) : list.isError ? (
         <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
       ) : (
-        <>
-          {list.data.canCreate ? <NewCampaign workspaceId={workspace.id} /> : null}
-          <CampaignTable
-            workspaceId={workspace.id}
-            rows={list.data.campaigns}
-            title="Drafts"
-            empty={
-              list.data.canCreate
-                ? 'No campaigns yet. Name one above to start; you can save it half-done and come back later.'
-                : 'No campaigns yet. Owners and operators create them; you can review and approve their drafts.'
-            }
-          />
-          {list.data.archived.length > 0 ? (
-            <details>
-              <summary>Archived ({n(list.data.archived.length)})</summary>
-              <CampaignTable workspaceId={workspace.id} rows={list.data.archived} title="Archived campaigns" empty="" />
-            </details>
-          ) : null}
-        </>
+        <CampaignTable
+          workspaceId={workspace.id}
+          rows={rows}
+          hidden={hidden}
+          canResults={workspace.permissions.includes('results.view')}
+          empty={
+            list.data.campaigns.length === 0 && tab === 'all' ? (
+              <section className="empty-state campaigns-empty" aria-labelledby="no-campaigns">
+                <span className="campaigns-empty__icon" aria-hidden="true">
+                  <SendIcon />
+                </span>
+                <h2 id="no-campaigns">No campaigns yet</h2>
+                <p>
+                  {list.data.canCreate
+                    ? 'Create your first campaign. You can save it half-done and come back later.'
+                    : 'Owners and operators create campaigns; you can review and approve their drafts.'}
+                </p>
+                {list.data.canCreate ? (
+                  <button type="button" className="btn btn--primary" onClick={startCreating}>
+                    <PlusIcon aria-hidden />
+                    Create campaign
+                  </button>
+                ) : null}
+              </section>
+            ) : (
+              <section className="empty-state empty-state--inline campaigns-empty" aria-label="No campaigns here">
+                <p>{q || mode ? 'No campaigns match the search.' : 'No campaigns in this group.'}</p>
+                {q || mode ? (
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--small"
+                    onClick={() => {
+                      setQ('');
+                      setMode('');
+                    }}
+                  >
+                    Clear search
+                  </button>
+                ) : null}
+              </section>
+            )
+          }
+        />
       )}
+      {list.data?.canCreate ? (
+        <NewCampaign
+          workspaceId={workspace.id}
+          open={creating}
+          onClose={() => {
+            setCreating(false);
+          }}
+        />
+      ) : null}
     </div>
   );
 }
 
-function NewCampaign({ workspaceId }: { workspaceId: string }) {
+function NewCampaign({ workspaceId, open, onClose }: { workspaceId: string; open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
   const nameId = useId();
   const errorId = useId();
+  const formId = useId();
   const [name, setName] = useState('');
   const [touched, setTouched] = useState(false);
   const missing = touched && !isFilled(name);
@@ -95,14 +382,24 @@ function NewCampaign({ workspaceId }: { workspaceId: string }) {
     },
   });
   return (
-    <section className="card" aria-labelledby={`${nameId}-title`}>
-      <div className="card__head">
-        <h2 id={`${nameId}-title`} className="card__title">
-          New campaign
-        </h2>
-      </div>
+    <ConfirmDialog
+      open={open}
+      title="New campaign"
+      confirmLabel="Create draft"
+      tone="primary"
+      busy={create.isPending}
+      confirmDisabled={!isFilled(name)}
+      formId={formId}
+      error={create.isError ? errorText(create.error) : null}
+      onConfirm={() => undefined}
+      onClose={() => {
+        onClose();
+        create.reset();
+      }}
+    >
       <form
-        className="form form--inline"
+        id={formId}
+        className="stack stack--tight"
         onSubmit={(e) => {
           e.preventDefault();
           setTouched(true);
@@ -127,97 +424,328 @@ function NewCampaign({ workspaceId }: { workspaceId: string }) {
           />
           <FieldError id={errorId} message={missing ? 'Give the campaign a name.' : null} />
         </div>
-        <button type="submit" className="btn btn--primary" disabled={!isFilled(name) || create.isPending}>
-          {create.isPending ? 'Creating…' : 'Create draft'}
-        </button>
+        <p className="field__hint">
+          A new campaign starts with individual approval, no audience and no sending mailbox. Nothing is chosen for you.
+        </p>
       </form>
-      <p className="faint">
-        A new campaign starts with individual approval, no audience and no sending mailbox. Nothing is chosen for you.
-      </p>
-      {create.isError ? <ErrorNotice error={create.error} /> : null}
-    </section>
+    </ConfirmDialog>
+  );
+}
+
+function rate(part: number, whole: number) {
+  if (whole === 0) return null;
+  return `${String(Math.round((part / whole) * 1000) / 10)}%`;
+}
+
+type Icon = ComponentType<SVGProps<SVGSVGElement>>;
+
+/** A column heading with its metric tone, the same colour the metric has on every other screen. */
+function MetricHead({
+  icon: Glyph,
+  tone,
+  label,
+  definition,
+  numeric = true,
+}: {
+  icon: Icon;
+  tone: string;
+  label: string;
+  definition: string;
+  numeric?: boolean;
+}) {
+  return (
+    <th scope="col" className={numeric ? 'num' : undefined}>
+      <span className="metric-head" data-tone={tone} data-tip={label} data-tip-sub={definition} data-tip-side="bottom">
+        <Glyph aria-hidden className="metric-head__icon" />
+        {label}
+        <InfoIcon aria-hidden className="metric-head__info" />
+      </span>
+    </th>
   );
 }
 
 function CampaignTable({
   workspaceId,
   rows,
-  title,
   empty,
+  hidden,
+  canResults,
 }: {
   workspaceId: string;
   rows: CampaignSummary[];
-  title: string;
-  empty: string;
+  empty: ReactNode;
+  hidden: Set<OptionalColumn>;
+  canResults: boolean;
 }) {
-  if (rows.length === 0) {
-    return empty ? (
-      <section className="empty-state empty-state--inline" aria-label={title}>
-        <p>{empty}</p>
-      </section>
-    ) : null;
-  }
+  // Results for campaigns that have handed messages over; drafts have none to show.
+  const launched = rows.filter((c) => c.runState !== 'not_launched');
+  const results = useQueries({
+    queries: launched.map((c) => ({
+      queryKey: ['workspace', workspaceId, 'results', 'campaign-row', c.id],
+      queryFn: () => getResults(workspaceId, { campaignId: c.id }),
+      enabled: canResults,
+      staleTime: 60_000,
+    })),
+  });
+  const byId = new Map(launched.map((c, i) => [c.id, results[i]?.data]));
+  // Rows enter one after another on the first render with data only; later filtering is instant.
+  const [entering, setEntering] = useState(true);
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      setEntering(false);
+    }, 700);
+    return () => {
+      window.clearTimeout(t);
+    };
+  }, []);
+  const show = (c: OptionalColumn) => !hidden.has(c);
+  if (rows.length === 0) return <>{empty}</>;
   return (
-    <section className="card" aria-label={title}>
-      <div className="card__head">
-        <h2 className="card__title">{title}</h2>
-        <p className="readout">{plural(rows.length, 'campaign')}</p>
-      </div>
-      <div className="table-scroll">
-        <table className="grid">
-          <thead>
-            <tr>
-              <th scope="col">Campaign</th>
-              <th scope="col">Supervision</th>
-              <th scope="col" className="num">
-                People
-              </th>
-              <th scope="col">Follow-ups</th>
-              <th scope="col" className="num">
-                Mailboxes
-              </th>
-              <th scope="col">Starts</th>
-              <th scope="col">Setup</th>
-              <th scope="col">Last change</th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((c) => (
-              <tr key={c.id}>
-                <th scope="row">
-                  <Link className="cell-link" to={`/w/${workspaceId}/campaigns/${c.id}`}>
+    <div className="table-scroll campaigns-table" role="region" aria-label="Campaigns" tabIndex={0}>
+      <table className="grid grid--campaigns" data-entering={entering ? '' : undefined}>
+        <thead>
+          <tr>
+            <th scope="col">Campaign name</th>
+            <th scope="col">Status</th>
+            {show('people') ? (
+              <MetricHead icon={LeadsIcon} tone="people" label="People" definition="People in the campaign audience" />
+            ) : null}
+            {canResults ? (
+              <>
+                <MetricHead
+                  icon={SendIcon}
+                  tone="accepted"
+                  label="Contacted"
+                  definition="People whose first email a provider accepted. Acceptance is not delivery."
+                />
+                <MetricHead
+                  icon={ReplyIcon}
+                  tone="replied"
+                  label="Replied"
+                  definition="People with a human reply, and their share of those contacted"
+                />
+                <MetricHead
+                  icon={ThumbsUpIcon}
+                  tone="positive"
+                  label="Positive"
+                  definition="Replies a person marked as positive"
+                />
+                <MetricHead
+                  icon={MailXIcon}
+                  tone="bounced"
+                  label="Bounced"
+                  definition="People whose address a provider reported as failing"
+                />
+              </>
+            ) : null}
+            {show('sequence') ? <th scope="col">Sequence</th> : null}
+            {show('supervision') ? <th scope="col">Supervision</th> : null}
+            {show('starts') ? <th scope="col">Starts</th> : null}
+            {show('changed') ? <th scope="col">Last change</th> : null}
+            <th scope="col" className="cell-actions">
+              Actions
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c, i) => {
+            const r = byId.get(c.id);
+            const contacted = r?.people.acceptedInitial ?? 0;
+            const draft = c.runState === 'not_launched';
+            const builder = `/w/${workspaceId}/campaigns/${c.id}`;
+            const sending = `${builder}/sending`;
+            return (
+              <tr key={c.id} style={{ '--row': Math.min(i, 12) } as CSSProperties}>
+                <th scope="row" className="cell-campaign">
+                  <Link className="cell-link" to={builder}>
                     {c.name}
                   </Link>
-                  <span className="cell-sub">Revision {n(c.revision)}</span>
+                  <span className="cell-sub">
+                    {c.problems === 0 ? 'Setup complete' : `${plural(c.problems, 'item')} to finish`}
+                    {', revision '}
+                    {n(c.revision)}
+                  </span>
                 </th>
-                <td>{APPROVAL_MODE_TEXT[c.approvalMode].label}</td>
-                <td className="num">{n(c.audienceCount)}</td>
-                <td>{c.followUps === 0 ? 'None' : c.followUps === 1 ? 'One' : 'Two'}</td>
-                <td className="num">{n(c.senders)}</td>
-                <td>{c.startDate ? formatDay(c.startDate) : <span className="faint">Not set</span>}</td>
-                <td>
-                  {c.runState !== 'not_launched' ? (
-                    <Link className="cell-link" to={`/w/${workspaceId}/campaigns/${c.id}/sending`}>
-                      <Badge tone={c.runState === 'running' ? 'ok' : c.runState === 'paused' ? 'warn' : 'muted'}>
+                <td data-label="Status">
+                  {!draft ? (
+                    <Link className="run-link" to={sending}>
+                      <span className="status-text" data-tone={RUN_TONE[c.runState]}>
                         {RUN_LABELS[c.runState]}
-                      </Badge>
+                      </span>
                     </Link>
-                  ) : null}{' '}
-                  {c.problems === 0 ? (
-                    <Badge tone="ok">Complete</Badge>
                   ) : (
-                    <Badge tone="warn">{plural(c.problems, 'item')} to finish</Badge>
+                    <span className="status-text" data-tone={c.problems === 0 ? 'info' : 'warn'}>
+                      {c.problems === 0 ? 'Ready to review' : 'Draft'}
+                    </span>
                   )}
                 </td>
-                <td>
-                  {formatDateTime(c.updatedAt)}
-                  {c.updatedBy ? <span className="cell-sub">{c.updatedBy}</span> : null}
+                {show('people') ? (
+                  <td className="num" data-label="People">
+                    {n(c.audienceCount)}
+                  </td>
+                ) : null}
+                {canResults ? (
+                  <>
+                    <td className="num" data-label="Contacted">
+                      {r ? n(contacted) : <span className="faint">–</span>}
+                    </td>
+                    <td className="num" data-label="Replied">
+                      {r ? (
+                        <>
+                          {n(r.people.replied)}
+                          <span className="cell-rate">{rate(r.people.replied, contacted) ?? ''}</span>
+                        </>
+                      ) : (
+                        <span className="faint">–</span>
+                      )}
+                    </td>
+                    <td className="num" data-label="Positive">
+                      {r ? n(r.people.positive) : <span className="faint">–</span>}
+                    </td>
+                    <td className="num" data-label="Bounced">
+                      {r ? n(r.people.bounced) : <span className="faint">–</span>}
+                    </td>
+                  </>
+                ) : null}
+                {show('sequence') ? (
+                  <td data-label="Sequence">
+                    {c.followUps === 0 ? 'No follow-ups' : c.followUps === 1 ? '1 follow-up' : '2 follow-ups'}
+                    <span className="cell-sub">{plural(c.senders, 'mailbox', 'mailboxes')}</span>
+                  </td>
+                ) : null}
+                {show('supervision') ? (
+                  <td data-label="Supervision">{APPROVAL_MODE_TEXT[c.approvalMode].label}</td>
+                ) : null}
+                {show('starts') ? (
+                  <td data-label="Starts">
+                    {c.startDate ? formatDay(c.startDate) : <span className="faint">Not set</span>}
+                  </td>
+                ) : null}
+                {show('changed') ? (
+                  <td data-label="Last change">
+                    {formatDateTime(c.updatedAt)}
+                    {c.updatedBy ? <span className="cell-sub">{c.updatedBy}</span> : null}
+                  </td>
+                ) : null}
+                <td className="cell-actions">
+                  <div className="row-actions">
+                    <Link
+                      className={`btn btn--small ${draft ? 'btn--secondary' : 'btn--ghost'}`}
+                      to={draft ? builder : sending}
+                      aria-label={`${draft ? 'Continue draft' : 'Open'}: ${c.name}`}
+                    >
+                      {draft ? 'Continue draft' : 'Open'}
+                      <ArrowRightIcon aria-hidden />
+                    </Link>
+                    <RowMenu label={`More for ${c.name}`}>
+                      <Link className="row-menu__item" to={builder}>
+                        <EditIcon aria-hidden />
+                        {draft ? 'Edit campaign' : 'Campaign settings'}
+                      </Link>
+                      {!draft ? (
+                        <Link className="row-menu__item" to={sending}>
+                          <SendIcon aria-hidden />
+                          Sending
+                        </Link>
+                      ) : null}
+                      <Link className="row-menu__item" to={`/w/${workspaceId}/approvals?campaign=${c.id}`}>
+                        <ApprovalsIcon aria-hidden />
+                        Approvals
+                      </Link>
+                      {canResults && !draft ? (
+                        <Link className="row-menu__item" to={`/w/${workspaceId}/results?campaign=${c.id}`}>
+                          <ResultsIcon aria-hidden />
+                          Results
+                        </Link>
+                      ) : null}
+                    </RowMenu>
+                  </div>
                 </td>
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/**
+ * A row's secondary actions. The panel is placed against the viewport so the
+ * table's horizontal scroll never clips it; it closes on scroll, Escape or a click elsewhere.
+ */
+function RowMenu({ label, children }: { label: string; children: ReactNode }) {
+  const [pos, setPos] = useState<{ top: number; right: number; up: boolean } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const panelId = useId();
+  useEffect(() => {
+    if (!pos) return;
+    const close = () => {
+      setPos(null);
+    };
+    const onPointer = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!panel.current?.contains(t) && !button.current?.contains(t)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        close();
+        button.current?.focus();
+      }
+    };
+    panel.current?.querySelector<HTMLElement>('a, button')?.focus();
+    document.addEventListener('pointerdown', onPointer);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('pointerdown', onPointer);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [pos]);
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="btn btn--ghost btn--icon btn--small"
+        aria-label={label}
+        aria-haspopup="true"
+        aria-expanded={pos !== null}
+        aria-controls={pos ? panelId : undefined}
+        onClick={() => {
+          if (pos) {
+            setPos(null);
+            return;
+          }
+          const r = button.current?.getBoundingClientRect();
+          if (!r) return;
+          const up = window.innerHeight - r.bottom < 220;
+          setPos({ top: up ? r.top - 6 : r.bottom + 6, right: window.innerWidth - r.right, up });
+        }}
+      >
+        <MoreIcon aria-hidden />
+      </button>
+      {pos
+        ? createPortal(
+            <div
+              ref={panel}
+              id={panelId}
+              className="row-menu__panel"
+              data-up={pos.up ? '' : undefined}
+              style={{ top: pos.top, right: pos.right }}
+              onClick={() => {
+                setPos(null);
+              }}
+            >
+              {children}
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
   );
 }

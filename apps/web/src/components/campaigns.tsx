@@ -18,6 +18,7 @@ import { workspaceKey } from './AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDate, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { AiDraftPanel, VersionInputs } from './campaign-writing.tsx';
+import { AlertIcon, BanIcon, CheckIcon, CircleXIcon, ClockIcon, WarnIcon } from './icons.ts';
 import { Badge, formatDay, n, plural, type Tone } from './leads.tsx';
 
 /** Shared pieces of the campaign screens (S05). Colour always comes with text. */
@@ -34,8 +35,23 @@ export const STATE_TONE: Record<DraftApprovalState, Tone> = {
   needs_acknowledgment: 'warn',
 };
 
+const STATE_ICON: Record<DraftApprovalState, typeof CheckIcon> = {
+  approved: CheckIcon,
+  awaiting: ClockIcon,
+  rejected: CircleXIcon,
+  needs_details: AlertIcon,
+  not_allowed: BanIcon,
+  needs_acknowledgment: WarnIcon,
+};
+
 export function StateBadge({ state }: { state: DraftApprovalState }) {
-  return <Badge tone={STATE_TONE[state]}>{DRAFT_APPROVAL_TEXT[state]}</Badge>;
+  const Glyph = STATE_ICON[state];
+  return (
+    <Badge tone={STATE_TONE[state]}>
+      <Glyph aria-hidden className="state-badge__icon" />
+      {DRAFT_APPROVAL_TEXT[state]}
+    </Badge>
+  );
 }
 
 export function EligibilityBadge({ status }: { status: 'eligible' | 'held' | 'blocked' }) {

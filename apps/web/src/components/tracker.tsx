@@ -8,16 +8,7 @@ import type {
   LeadSettings,
   SelectionInput,
 } from '@coldoutbox/contracts';
-import {
-  FIELD_LABELS,
-  LEAD_TEXT_FIELDS,
-  PRIORITY_LABELS,
-  PRIOR_STATE_LABELS,
-  SUPPLIER_CLASS_LABELS,
-  type LeadTextField,
-  type PriorState,
-  type SupplierClass,
-} from '@coldoutbox/core';
+import { FIELD_LABELS, LEAD_TEXT_FIELDS, PRIORITY_LABELS, type LeadTextField } from '@coldoutbox/core';
 import {
   ApiError,
   applyBulk,
@@ -35,6 +26,7 @@ import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from './fields.tsx';
 import { ErrorNotice, errorText } from './common.tsx';
 import { agree, n, plural } from './leads.tsx';
+import { CloseIcon, DownloadIcon, SaveViewIcon, UserPlusIcon } from './icons.ts';
 
 export const settingsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'lead-settings'] as const;
 
@@ -195,7 +187,7 @@ export function BulkBar(props: BulkBarProps) {
   return (
     <div className="bulkbar" role="region" aria-label="Selected leads">
       <p className="bulkbar__count">
-        <strong>{n(count)}</strong> {count === 1 ? 'lead' : 'leads'} selected
+        <strong className="bulkbar__num num">{n(count)}</strong> {count === 1 ? 'lead' : 'leads'} selected
         {allMatching ? ' (every lead matching these filters)' : ''}
       </p>
       {!allMatching && allOnPageSelected && total > selected.size ? (
@@ -211,12 +203,13 @@ export function BulkBar(props: BulkBarProps) {
       ) : null}
       <button
         type="button"
-        className="link"
+        className="btn btn--ghost btn--small bulkbar__clear"
         onClick={() => {
           props.setSelected(new Set());
           props.setAllMatching(false);
         }}
       >
+        <CloseIcon aria-hidden />
         Clear selection
       </button>
       <div className="bulkbar__action">
@@ -466,133 +459,6 @@ function BulkReview({
 }
 
 // ---------------------------------------------------------------------------
-// More filters
-// ---------------------------------------------------------------------------
-
-type Update = (change: Record<string, string | null>) => void;
-
-export function FilterPanel({
-  params,
-  update,
-  toggle,
-  settings,
-}: {
-  params: URLSearchParams;
-  update: Update;
-  toggle: (key: string, value: string) => void;
-  settings: LeadSettings | undefined;
-}) {
-  const values = (key: string) => new Set((params.get(key) ?? '').split(',').filter(Boolean));
-  const text = (key: 'title' | 'company' | 'location', label: string) => (
-    <TextFilter
-      key={`${key}-${params.get(key) ?? ''}`}
-      label={label}
-      value={params.get(key) ?? ''}
-      onCommit={(v) => {
-        update({ [key]: v || null });
-      }}
-    />
-  );
-  const checks = (key: string, options: [string, string][]) => (
-    <div className="filter-checks">
-      {options.map(([value, label]) => (
-        <label key={value} className="check">
-          <input
-            type="checkbox"
-            checked={values(key).has(value)}
-            onChange={() => {
-              toggle(key, value);
-            }}
-          />
-          {label}
-        </label>
-      ))}
-    </div>
-  );
-  return (
-    <details className="menu menu--wide">
-      <summary className="btn btn--secondary btn--small">More filters</summary>
-      <div className="menu__panel filter-panel">
-        {text('title', 'Job title contains')}
-        {text('company', 'Company or domain contains')}
-        {text('location', 'Location contains')}
-        <fieldset className="filter-group">
-          <legend>Stage</legend>
-          {checks('stage', [
-            ['none', 'No stage'],
-            ...(settings?.stages.map((s) => [s.id, s.name] as [string, string]) ?? []),
-          ])}
-        </fieldset>
-        {settings && settings.lists.length > 0 ? (
-          <fieldset className="filter-group">
-            <legend>List</legend>
-            {checks(
-              'list',
-              settings.lists.map((l) => [l.id, l.name] as [string, string]),
-            )}
-          </fieldset>
-        ) : null}
-        <fieldset className="filter-group">
-          <legend>Priority</legend>
-          {checks(
-            'priority',
-            ([3, 2, 1, 0] as const).map((p) => [String(p), PRIORITY_LABELS[p]] as [string, string]),
-          )}
-        </fieldset>
-        <fieldset className="filter-group">
-          <legend>Supplier result</legend>
-          {checks(
-            'supplier',
-            (Object.keys(SUPPLIER_CLASS_LABELS) as SupplierClass[]).map(
-              (s) => [s, SUPPLIER_CLASS_LABELS[s]] as [string, string],
-            ),
-          )}
-        </fieldset>
-        <fieldset className="filter-group">
-          <legend>Outreach before import</legend>
-          {checks(
-            'prior',
-            (Object.keys(PRIOR_STATE_LABELS) as PriorState[]).map(
-              (s) => [s, PRIOR_STATE_LABELS[s]] as [string, string],
-            ),
-          )}
-        </fieldset>
-      </div>
-    </details>
-  );
-}
-
-function TextFilter({ label, value, onCommit }: { label: string; value: string; onCommit: (v: string) => void }) {
-  const id = useId();
-  const [draft, setDraft] = useState(value);
-  return (
-    <form
-      className="field"
-      onSubmit={(e) => {
-        e.preventDefault();
-        onCommit(draft.trim());
-      }}
-    >
-      <label htmlFor={id}>{label}</label>
-      <span className="filter-text">
-        <input
-          id={id}
-          className="input input--compact"
-          value={draft}
-          onChange={(e) => {
-            setDraft(e.target.value);
-          }}
-          maxLength={200}
-        />
-        <button type="submit" className="btn btn--secondary btn--small">
-          Apply
-        </button>
-      </span>
-    </form>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Add a lead, save a view, export the current filter
 // ---------------------------------------------------------------------------
 
@@ -632,6 +498,7 @@ export function AddLeadButton({ workspaceId, onAdded }: { workspaceId: string; o
           setOpen(true);
         }}
       >
+        <UserPlusIcon aria-hidden />
         Add a lead
       </button>
       <ConfirmDialog
@@ -767,6 +634,7 @@ export function SaveViewButton({
           setOpen(true);
         }}
       >
+        <SaveViewIcon aria-hidden />
         Save view
       </button>
       <ConfirmDialog
@@ -826,11 +694,13 @@ export function ExportButton({
   filter,
   total,
   onExported,
+  className = 'btn btn--secondary',
 }: {
   workspaceId: string;
   filter: LeadQueryInput;
   total: number;
   onExported?: (message: string) => void;
+  className?: string;
 }) {
   const exporting = useMutation({
     mutationFn: () => exportLeads(workspaceId, { kind: 'filter', filter }),
@@ -840,13 +710,14 @@ export function ExportButton({
     <>
       <button
         type="button"
-        className="btn btn--secondary"
+        className={className}
         disabled={exporting.isPending || total === 0}
         title={total === 0 ? 'No leads match the filters, so there is nothing to export.' : undefined}
         onClick={() => {
           exporting.mutate();
         }}
       >
+        <DownloadIcon aria-hidden />
         {exporting.isPending ? 'Preparing…' : `Export ${plural(total, 'lead')}`}
       </button>
       {exporting.isError ? <ErrorNotice error={exporting.error} /> : null}
@@ -899,7 +770,7 @@ export function NewListForm({ workspaceId }: { workspaceId: string }) {
           {create.isPending ? 'Creating…' : 'Create'}
         </button>
       </form>
-      <p role="status" className="side__hint">
+      <p role="status" className="side__status">
         {message}
       </p>
       {create.isError ? <ErrorNotice error={create.error} /> : null}

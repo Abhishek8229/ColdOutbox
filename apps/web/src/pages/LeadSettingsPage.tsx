@@ -16,6 +16,7 @@ import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { FieldError, isFilled, requiredInputProps } from '../components/fields.tsx';
 import { ErrorNotice, SkeletonRows, errorText, useDocumentTitle } from '../components/common.tsx';
+import { ArrowDownIcon, ArrowUpIcon, TrashIcon } from '../components/icons.ts';
 import { agree, plural } from '../components/leads.tsx';
 import { settingsKey, useLeadSettings } from '../components/tracker.tsx';
 import { leadsKey } from './LeadsPage.tsx';
@@ -86,11 +87,12 @@ function NameRow({
         {onDelete ? (
           <button
             type="button"
-            className="btn btn--secondary btn--small"
+            className="btn btn--ghost btn--icon btn--small setting-row__remove"
             onClick={onDelete}
             aria-label={`Remove ${name}`}
+            title="Remove"
           >
-            Remove
+            <TrashIcon aria-hidden="true" />
           </button>
         ) : null}
       </form>
@@ -218,7 +220,7 @@ export function LeadSettingsPage() {
             Stages
           </h2>
           <p className="tile__text">Track progress such as Referred or Interview. Order them the way you work.</p>
-          <ol className="setting-list">
+          <ol className="setting-list setting-list--ordered">
             {s.stages.map((stage, i) => (
               <NameRow
                 key={stage.id}
@@ -256,26 +258,28 @@ export function LeadSettingsPage() {
                     <button
                       id={`move-up-${stage.id}`}
                       type="button"
-                      className="btn btn--secondary btn--small"
+                      className="btn btn--ghost btn--icon btn--small"
                       disabled={i === 0 || move.isPending}
                       onClick={() => {
                         swap(i, i - 1);
                       }}
                       aria-label={`Move ${stage.name} up`}
+                      title="Move up"
                     >
-                      Up
+                      <ArrowUpIcon aria-hidden="true" />
                     </button>
                     <button
                       id={`move-down-${stage.id}`}
                       type="button"
-                      className="btn btn--secondary btn--small"
+                      className="btn btn--ghost btn--icon btn--small"
                       disabled={i === s.stages.length - 1 || move.isPending}
                       onClick={() => {
                         swap(i, i + 1);
                       }}
                       aria-label={`Move ${stage.name} down`}
+                      title="Move down"
                     >
-                      Down
+                      <ArrowDownIcon aria-hidden="true" />
                     </button>
                   </>
                 }
@@ -422,16 +426,17 @@ export function LeadSettingsPage() {
             <ul className="setting-list">
               {s.views.map((v) => (
                 <li key={v.id} className="setting-row setting-row__form">
-                  <span>{v.name}</span>
+                  <span className="setting-row__name">{v.name}</span>
                   <button
                     type="button"
-                    className="btn btn--secondary btn--small"
+                    className="btn btn--ghost btn--icon btn--small setting-row__remove"
                     aria-label={`Remove ${v.name}`}
+                    title="Remove"
                     onClick={() => {
                       setRemoving({ kind: 'views', id: v.id, name: v.name, count: 0 });
                     }}
                   >
-                    Remove
+                    <TrashIcon aria-hidden="true" />
                   </button>
                 </li>
               ))}

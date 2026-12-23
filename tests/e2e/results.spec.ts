@@ -7,21 +7,20 @@
  * work with manual and pasted text only. Synthetic accounts only.
  */
 import { expectAccessible } from './a11y.ts';
-import { expect, signInAs, test } from './fixtures.ts';
+import { expect, signInAs, test, openSection } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('results, writing and AI with AI off', () => {
   test('every new screen renders and the manual path works', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('results'));
-    const nav = page.getByRole('navigation', { name: 'Workspace sections' });
 
-    await nav.getByRole('link', { name: 'Results', exact: true }).click();
+    await openSection(page, 'Results');
     await expect(page.getByRole('heading', { level: 1, name: 'Results' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'No results yet.' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'Mailbox activity' })).toBeVisible();
     await expectAccessible(page);
 
-    await nav.getByRole('link', { name: 'Writing and AI', exact: true }).click();
+    await openSection(page, 'Writing and AI');
     await expect(page.getByRole('heading', { level: 1, name: 'Writing and AI' })).toBeVisible();
     await expect(page.getByText('AI writing is turned off on this server').first()).toBeVisible();
     await page.getByLabel('Title').fill('My usual tone');
@@ -38,7 +37,7 @@ test.describe('results, writing and AI with AI off', () => {
     await expect(page.getByText('No samples yet.')).toBeVisible();
 
     // A lead's panel: outcomes and the timeline.
-    await nav.getByRole('link', { name: 'Leads', exact: true }).click();
+    await openSection(page, 'Leads');
     await page.getByRole('button', { name: 'Add a lead' }).click();
     await page.getByLabel(/Email address/).fill('timeline.person@results.example');
     await page.getByRole('button', { name: 'Add lead' }).click();
@@ -49,7 +48,8 @@ test.describe('results, writing and AI with AI off', () => {
     await page.keyboard.press('Escape');
 
     // The campaign builder's writing step, the A/B editor and the draft panel.
-    await nav.getByRole('link', { name: 'Campaigns', exact: true }).click();
+    await openSection(page, 'Campaigns');
+    await page.getByRole('button', { name: 'Create campaign' }).first().click();
     await page.getByLabel(/Campaign name/).fill('Results check');
     await page.getByRole('button', { name: 'Create draft' }).click();
     await page

@@ -4,6 +4,7 @@ import { getConversationOutbound, markInterested, newOperationKey, sendReply } f
 import { workspaceKey } from './AppShell.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { SkeletonRows, errorText, formatDateTime } from './common.tsx';
+import { LockIcon } from './icons.ts';
 import { Badge, plural } from './leads.tsx';
 
 /**
@@ -71,39 +72,53 @@ export function ConversationActions({ workspaceId, conversationId }: { workspace
       ) : null}
       {v.canReply ? (
         <form
-          className="stack stack--tight"
+          className="composer"
           onSubmit={(e) => {
             e.preventDefault();
             if (text.trim()) setConfirming(true);
           }}
         >
-          <p className="faint">
-            From <span className="cell-mono">{v.sender}</span> to <span className="cell-mono">{v.recipient}</span>,
-            subject “{v.subject}”. Plain text, sent by the worker after the same checks as every other message.
-          </p>
-          <div className="field">
-            <label htmlFor={`${id}-text`}>Your reply</label>
+          <div className="composer__head">
+            <p>
+              <span className="faint">From</span> <span className="cell-mono">{v.sender}</span>
+            </p>
+            <p>
+              <span className="faint">To</span> <span className="cell-mono">{v.recipient}</span>
+            </p>
+            <p className="composer__subject">
+              <span className="faint">Subject</span> {v.subject}
+            </p>
+          </div>
+          <div className="field composer__field">
+            <label htmlFor={`${id}-text`} className="visually-hidden">
+              Your reply
+            </label>
             <textarea
               id={`${id}-text`}
-              className="input"
+              className="composer__text"
               rows={5}
               maxLength={10_000}
+              placeholder="Write your reply"
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
               }}
             />
           </div>
-          <div className="actions">
-            <button type="submit" className="btn btn--primary" disabled={!text.trim()}>
+          <div className="composer__foot">
+            <p className="faint">Plain text. The worker sends it after the same checks as every other message.</p>
+            <button type="submit" className="btn btn--primary btn--small" disabled={!text.trim()}>
               Review reply
             </button>
           </div>
         </form>
       ) : (
-        <ul className="notice plain-list" aria-label="Why a reply cannot be sent">
+        <ul className="reply-blockers" aria-label="Why a reply cannot be sent">
           {v.blockers.map((b) => (
-            <li key={b}>{b}</li>
+            <li key={b}>
+              <LockIcon aria-hidden />
+              <span>{b}</span>
+            </li>
           ))}
         </ul>
       )}
@@ -142,32 +157,36 @@ export function ConversationActions({ workspaceId, conversationId }: { workspace
         </p>
       </ConfirmDialog>
 
-      <h3 className="subhead">Interested</h3>
-      {v.handoff ? (
-        <p className="notice notice--ok">
-          Marked interested {formatDateTime(v.handoff.markedAt)}
-          {v.handoff.markedBy ? ` by ${v.handoff.markedBy}` : ''}. {plural(v.handoff.messageCount, 'message')} in this
-          conversation.
-        </p>
-      ) : (
-        <p className="faint">
-          Mark the person as interested to stop any automatic follow-ups and move this one conversation to your own mail
-          by hand.
-        </p>
-      )}
-      {v.canHandoff ? (
-        <div className="actions">
-          <button
-            type="button"
-            className="btn btn--secondary"
-            onClick={() => {
-              setHandoff(true);
-            }}
-          >
-            {v.handoff ? 'Open handoff steps' : 'Mark interested and hand off'}
-          </button>
+      <div className="handoff">
+        <div className="handoff__text">
+          <h3 className="subhead">Interested</h3>
+          {v.handoff ? (
+            <p className="notice notice--ok">
+              Marked interested {formatDateTime(v.handoff.markedAt)}
+              {v.handoff.markedBy ? ` by ${v.handoff.markedBy}` : ''}. {plural(v.handoff.messageCount, 'message')} in
+              this conversation.
+            </p>
+          ) : (
+            <p className="faint">
+              Mark the person as interested to stop any automatic follow-ups and move this one conversation to your own
+              mail by hand.
+            </p>
+          )}
         </div>
-      ) : null}
+        {v.canHandoff ? (
+          <div className="actions handoff__action">
+            <button
+              type="button"
+              className="btn btn--secondary"
+              onClick={() => {
+                setHandoff(true);
+              }}
+            >
+              {v.handoff ? 'Open handoff steps' : 'Mark interested and hand off'}
+            </button>
+          </div>
+        ) : null}
+      </div>
       <ConfirmDialog
         open={handoff}
         title="Hand off this conversation"

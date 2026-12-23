@@ -1,38 +1,76 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router';
 import { dismissAllNotifications, dismissNotification, getNotifications } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
-import { Badge, plural } from '../components/leads.tsx';
+import { AlertIcon, ArrowRightIcon, BellIcon, CheckIcon, WarnIcon } from '../components/icons.ts';
+import { plural } from '../components/leads.tsx';
 import { notificationsKey } from '../components/sending.tsx';
 
-const SEVERITY: Record<'info' | 'warning' | 'urgent', { label: string; tone: 'info' | 'warn' | 'down' }> = {
-  info: { label: 'New', tone: 'info' },
-  warning: { label: 'Warning', tone: 'warn' },
-  urgent: { label: 'Urgent', tone: 'down' },
+const SEVERITY: Record<'info' | 'warning' | 'urgent', { label: string; icon: typeof BellIcon }> = {
+  info: { label: 'Information', icon: BellIcon },
+  warning: { label: 'Warning', icon: WarnIcon },
+  urgent: { label: 'Urgent', icon: AlertIcon },
 };
+
+/** How long a dismissed row takes to fold away before the list is refreshed (matches secondary.css). */
+const LEAVE_MS = 280;
 
 /**
  * In-app notifications (1.56): new replies, disconnected mailboxes, uncertain
  * sends and safety pauses. Fixed wording and a link to where to act; never an
  * address or message text. Reply notifications appear only to people who may
- * read that mailbox.
+ * read that mailbox. There is no read state: "open" means not dismissed.
  */
 export function NotificationsPage() {
   const { workspace } = useWorkspaceOutlet();
   useDocumentTitle(`Notifications · ${workspace.name}`);
   const client = useQueryClient();
   const [all, setAll] = useState(false);
+  const [leaving, setLeaving] = useState<Set<string>>(new Set());
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(
+    () => () => {
+      window.clearTimeout(timer.current);
+    },
+    [],
+  );
   const list = useQuery({
     queryKey: [...notificationsKey(workspace.id), all ? 'all' : 'open'],
     queryFn: () => getNotifications(workspace.id, all),
   });
   const refresh = () => client.invalidateQueries({ queryKey: notificationsKey(workspace.id) });
+  const listRef = useRef<HTMLUListElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  /** Focus must not stay inside a row that is folding away: move it to the next row that stays, or to the view switch. */
+  const moveFocusFrom = (ids: string[]) => {
+    const items = [...(listRef.current?.querySelectorAll<HTMLElement>('.sec-note') ?? [])];
+    const at = items.findIndex((el) => el.contains(document.activeElement));
+    if (at < 0) return;
+    const stays = (el: HTMLElement) => !ids.includes(el.dataset.id ?? '');
+    const next = items.slice(at + 1).find(stays) ?? items.slice(0, at).reverse().find(stays);
+    (next?.querySelector<HTMLElement>('a, button') ?? tabsRef.current?.querySelector<HTMLElement>('button'))?.focus();
+  };
   const dismiss = useMutation({
     mutationFn: (id: string | null) =>
       id ? dismissNotification(workspace.id, id) : dismissAllNotifications(workspace.id),
-    onSuccess: refresh,
+    onSuccess: (_result, id) => {
+      // "Dismiss all" disappears once nothing is open, so focus goes to the view switch.
+      if (!id) tabsRef.current?.querySelector<HTMLElement>('button')?.focus();
+      // In the open view a dismissed row folds away first, then the list refreshes. Everywhere else it refreshes at once.
+      if (all) return refresh();
+      const ids = id ? [id] : (list.data?.notifications.filter((n) => !n.dismissedAt).map((n) => n.id) ?? []);
+      moveFocusFrom(ids);
+      setLeaving((prev) => new Set([...prev, ...ids]));
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => {
+        void refresh().then(() => {
+          setLeaving(new Set());
+        });
+      }, LEAVE_MS);
+      return undefined;
+    },
   });
 
   if (!workspace.permissions.includes('notifications.view')) {
@@ -44,90 +82,149 @@ export function NotificationsPage() {
     );
   }
 
+  const open = list.data?.open ?? 0;
+  const rows = list.data?.notifications ?? [];
   return (
-    <div className="stack">
-      <header className="page-head">
-        <p className="eyebrow">{workspace.name}</p>
-        <h1>Notifications</h1>
-        <p className="lead">
-          New replies, mailboxes that need reconnecting, messages whose outcome is uncertain and safety pauses. Each one
-          links to where you can act.
-        </p>
+    <div className="stack sec-page">
+      <header className="tool-head">
+        <div>
+          <h1 className="tool-head__title">Notifications</h1>
+          <p className="tool-head__lead">
+            Replies, mailboxes to reconnect, uncertain sends and safety pauses. Each one links to where you act.
+          </p>
+        </div>
+        {open > 0 ? (
+          <div className="actions">
+            <button
+              type="button"
+              className="btn btn--secondary"
+              disabled={dismiss.isPending}
+              onClick={() => {
+                dismiss.mutate(null);
+              }}
+            >
+              <CheckIcon aria-hidden /> Dismiss all
+            </button>
+          </div>
+        ) : null}
       </header>
-      <div className="actions">
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={all}
-            onChange={(e) => {
-              setAll(e.target.checked);
-            }}
-          />{' '}
-          Show dismissed too
-        </label>
-        {list.data && list.data.open > 0 ? (
+
+      <div className="sec-bar">
+        <div ref={tabsRef} className="tabs sec-bar__tabs" role="group" aria-label="Which notifications to show">
           <button
             type="button"
-            className="btn btn--secondary btn--small"
-            disabled={dismiss.isPending}
+            className="tab"
+            aria-pressed={!all}
             onClick={() => {
-              dismiss.mutate(null);
+              setAll(false);
             }}
           >
-            Dismiss all
+            Open
+            {list.data ? <span className="tab__count">{open}</span> : null}
           </button>
-        ) : null}
+          <button
+            type="button"
+            className="tab"
+            aria-pressed={all}
+            onClick={() => {
+              setAll(true);
+            }}
+          >
+            Including dismissed
+          </button>
+        </div>
+        <p className="readout sec-bar__readout" role="status">
+          {list.data ? plural(open, 'open notification') : ''}
+        </p>
       </div>
+
       {dismiss.isError ? <p className="notice notice--error">{errorText(dismiss.error)}</p> : null}
       {list.isPending ? (
         <SkeletonRows rows={4} label="Loading notifications" />
       ) : list.isError ? (
         <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
-      ) : list.data.notifications.length === 0 ? (
-        <section className="empty-state empty-state--inline" aria-label="No notifications">
-          <p>Nothing needs your attention.</p>
+      ) : rows.length === 0 ? (
+        <section className="empty-state" aria-label="No notifications">
+          <h2>Nothing needs your attention.</h2>
+          <p>
+            {all
+              ? 'There are no notifications in this workspace yet.'
+              : 'New replies, mailbox problems and held sends appear here.'}
+          </p>
         </section>
       ) : (
-        <section className="card" aria-label="Notifications">
-          <div className="card__head">
-            <h2 className="card__title">{all ? 'All notifications' : 'Open'}</h2>
-            <p className="readout">{plural(list.data.open, 'open notification')}</p>
-          </div>
-          <ul className="notification-list">
-            {list.data.notifications.map((item) => (
-              <li key={item.id} className="notification" data-severity={item.severity}>
-                <div>
-                  <p className="badges">
-                    <Badge tone={SEVERITY[item.severity].tone}>{SEVERITY[item.severity].label}</Badge>
-                    {item.dismissedAt ? <Badge tone="muted">Dismissed</Badge> : null}
-                  </p>
-                  <p className="notification__title">{item.title}</p>
-                  <p className="faint">{item.body}</p>
-                  <p className="readout">{formatDateTime(item.createdAt)}</p>
-                </div>
-                <div className="actions">
-                  {item.link ? (
-                    <Link className="btn btn--secondary btn--small" to={item.link}>
-                      Open
-                    </Link>
-                  ) : null}
-                  {!item.dismissedAt ? (
-                    <button
-                      type="button"
-                      className="btn btn--secondary btn--small"
-                      disabled={dismiss.isPending}
-                      onClick={() => {
-                        dismiss.mutate(item.id);
-                      }}
-                    >
-                      Dismiss
-                    </button>
-                  ) : null}
+        <ul
+          ref={listRef}
+          className="sec-notes sec-enter"
+          aria-label={all ? 'All notifications' : 'Open notifications'}
+          key={String(all)}
+        >
+          {rows.map((item, i) => {
+            const sev = SEVERITY[item.severity];
+            const Icon = sev.icon;
+            const gone = leaving.has(item.id);
+            return (
+              <li
+                key={item.id}
+                className="sec-note"
+                data-id={item.id}
+                data-severity={item.severity}
+                data-dismissed={item.dismissedAt ? '' : undefined}
+                data-leaving={gone || undefined}
+                aria-hidden={gone || undefined}
+                style={{ '--i': Math.min(i, 8) } as CSSProperties}
+              >
+                <div className="sec-note__clip">
+                  <div className="sec-note__inner">
+                    <span className="sec-note__mark" aria-hidden="true">
+                      <Icon />
+                    </span>
+                    <div className="sec-note__body">
+                      <p className="sec-note__title">
+                        {item.title}
+                        {item.severity !== 'info' ? (
+                          <>
+                            {' '}
+                            <span className="sec-note__sev">{sev.label}</span>
+                          </>
+                        ) : null}
+                        {item.dismissedAt ? (
+                          <>
+                            {' '}
+                            <span className="tag">Dismissed</span>
+                          </>
+                        ) : null}
+                      </p>
+                      <p className="sec-note__text">{item.body}</p>
+                      <p className="sec-note__when">
+                        <time dateTime={item.createdAt}>{formatDateTime(item.createdAt)}</time>
+                      </p>
+                    </div>
+                    <div className="sec-note__actions">
+                      {item.link ? (
+                        <Link className="btn btn--secondary btn--small" to={item.link}>
+                          Open <ArrowRightIcon aria-hidden />
+                        </Link>
+                      ) : null}
+                      {!item.dismissedAt ? (
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--small"
+                          disabled={dismiss.isPending || gone}
+                          onClick={() => {
+                            dismiss.mutate(item.id);
+                          }}
+                        >
+                          Dismiss
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
               </li>
-            ))}
-          </ul>
-        </section>
+            );
+          })}
+        </ul>
       )}
     </div>
   );

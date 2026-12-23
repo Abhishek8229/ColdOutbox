@@ -14,6 +14,7 @@ import {
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
+import { OkIcon, WarnIcon } from '../components/icons.ts';
 import { Badge, n, plural, type Tone } from '../components/leads.tsx';
 
 const RUN_LABEL: Record<CampaignRun['runState'], { label: string; tone: Tone }> = {
@@ -84,22 +85,33 @@ export function CampaignSendingPage() {
   const r = run.data;
   const state = RUN_LABEL[r.runState];
 
+  const blockers = r.readiness.blockers;
+  // The server repeats the "sending is off" explanation as a launch blocker; show it once.
+  const showOutbound = r.outbound !== 'live' && !blockers.includes(d.sending.explanation);
+
   return (
-    <div className="stack">
-      <header className="page-head">
-        <p className="eyebrow">
+    <div className="stack sending-page">
+      <div className="builder-head">
+        <p className="crumbs">
           <Link to={`/w/${workspace.id}/campaigns`}>Campaigns</Link> /{' '}
           <Link to={`/w/${workspace.id}/campaigns/${d.id}?step=review`}>{d.name}</Link>
         </p>
-        <h1>Sending</h1>
-        <p className="lead">
-          <Badge tone={state.tone}>{state.label}</Badge>{' '}
-          {r.launchedAt ? `Launched ${formatDateTime(r.launchedAt)}. ` : ''}
-          {r.nextDueAt && r.runState === 'running' ? `Next message due ${formatDateTime(r.nextDueAt)}.` : ''}
-        </p>
-      </header>
+        <header className="tool-head">
+          <div>
+            <div className="sending-title">
+              <h1 className="tool-head__title">Sending</h1>
+              <Badge tone={state.tone}>{state.label}</Badge>
+            </div>
+            <p className="tool-head__lead">
+              {r.launchedAt ? `Launched ${formatDateTime(r.launchedAt)}. ` : 'Not launched yet. '}
+              {r.nextDueAt && r.runState === 'running' ? `Next message due ${formatDateTime(r.nextDueAt)}.` : ''}
+            </p>
+          </div>
+          <RunControls workspaceId={workspace.id} campaignId={d.id} run={r} onDone={refresh} />
+        </header>
+      </div>
 
-      {r.outbound !== 'live' ? <p className="notice">{d.sending.explanation}</p> : null}
+      {showOutbound ? <p className="notice">{d.sending.explanation}</p> : null}
       {r.workspaceStopped ? (
         <p className="notice notice--error">
           The emergency stop is on for this workspace. Nothing leaves until someone resumes sending.
@@ -107,155 +119,197 @@ export function CampaignSendingPage() {
       ) : null}
       {r.safety ? <SafetyCard run={r} /> : null}
 
-      <LaunchCard
-        workspaceId={workspace.id}
-        campaignId={d.id}
-        revision={d.revision}
-        run={r}
-        mailboxes={d.mailboxes.filter((m) => m.selected).map((m) => m.email)}
-        onDone={refresh}
-      />
-
-      <RunControls workspaceId={workspace.id} campaignId={d.id} run={r} onDone={refresh} />
-
-      <section className="card" aria-labelledby="counts-title">
-        <div className="card__head">
-          <h2 id="counts-title" className="card__title">
-            Messages
-          </h2>
-          {r.gradual.enabled ? (
-            <p className="readout">
-              Gradual sending: {n(r.gradual.todayLimit)} today{r.gradual.frozen ? ', frozen after a warning' : ''}
-            </p>
-          ) : null}
-        </div>
-        <div className="tiles tiles--compact">
-          {(
-            [
-              ['scheduled', 'Scheduled'],
-              ['waiting', 'Waiting for previous step'],
-              ['held', 'On hold'],
-              ['submitting', 'Sending now'],
-              ['accepted', 'Accepted, not yet in Sent'],
-              ['sent', 'Sent'],
-              ['unknown', 'Uncertain'],
-              ['failed', 'Refused'],
-              ['cancelled', 'Cancelled'],
-            ] as const
-          ).map(([k, label]) => (
-            <div key={k} className="tile">
-              <p className="tile__figure">{n(r.counts[k])}</p>
-              <p className="tile__text">{label}</p>
+      <div className="sending-layout">
+        <div className="sending-layout__main">
+          <section className="sending-panel" aria-labelledby="counts-title">
+            <div className="sending-panel__head">
+              <h2 id="counts-title" className="sending-panel__title">
+                Messages
+              </h2>
+              {r.gradual.enabled ? (
+                <p className="readout">
+                  Gradual sending: {n(r.gradual.todayLimit)} today{r.gradual.frozen ? ', frozen after a warning' : ''}
+                </p>
+              ) : null}
             </div>
-          ))}
-        </div>
-        <p className="faint">
-          A provider accepting a message is not proof of delivery, and never means it reached the inbox. A message
-          counts as sent once it appears in the mailbox’s Sent folder in its conversation.
-        </p>
-        {r.reasons.length > 0 ? (
-          <>
-            <h3 className="subhead">Reasons</h3>
-            <ul className="flag-list">
-              {r.reasons.map((x) => (
-                <li key={`${x.status}-${x.reason}`}>
-                  <span className="flag-list__count">{n(x.count)}</span> {x.label}
-                </li>
+            <div className="send-stats">
+              {COUNT_GROUPS.map((g) => (
+                <div key={g.label} className="send-stats__group" data-group={g.tone}>
+                  <p className="send-stats__label">{g.label}</p>
+                  <dl className="send-stats__items">
+                    {g.items.map(([k, label]) => (
+                      <div key={k} className="send-stats__item" data-zero={r.counts[k] === 0 ? '' : undefined}>
+                        <dt>{label}</dt>
+                        <dd>{n(r.counts[k])}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
               ))}
-            </ul>
-          </>
-        ) : null}
-      </section>
-
-      <section className="card" aria-labelledby="list-title">
-        <div className="card__head">
-          <h2 id="list-title" className="card__title">
-            Message list
-          </h2>
-        </div>
-        <div className="segmented" role="group" aria-label="Show">
-          {TABS.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              className="btn btn--secondary btn--small"
-              aria-pressed={tab === value}
-              onClick={() => {
-                setParams({ status: value });
-              }}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        {messages.isPending ? (
-          <SkeletonRows rows={3} label="Loading messages" />
-        ) : messages.isError ? (
-          <ErrorNotice error={messages.error} onRetry={() => void messages.refetch()} />
-        ) : messages.data.rows.length === 0 ? (
-          <p className="faint">No messages here.</p>
-        ) : (
-          <>
-            <div className="table-scroll">
-              <table className="grid">
-                <thead>
-                  <tr>
-                    <th scope="col">Person</th>
-                    <th scope="col">Step</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">When</th>
-                    <th scope="col">Mailbox</th>
-                    <th scope="col">
-                      <span className="visually-hidden">Actions</span>
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {messages.data.rows.map((m) => (
-                    <MessageRow
-                      key={m.id}
-                      workspaceId={workspace.id}
-                      message={m}
-                      canResolve={r.can.resolve}
-                      onDone={refresh}
-                    />
-                  ))}
-                </tbody>
-              </table>
             </div>
-            {messages.data.pageCount > 1 ? (
-              <div className="actions">
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--small"
-                  disabled={page <= 1}
-                  onClick={() => {
-                    setParams({ status: tab, page: String(page - 1) });
-                  }}
-                >
-                  Previous
-                </button>
-                <span className="readout">
-                  Page {n(page)} of {n(messages.data.pageCount)}
-                </span>
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--small"
-                  disabled={page >= messages.data.pageCount}
-                  onClick={() => {
-                    setParams({ status: tab, page: String(page + 1) });
-                  }}
-                >
-                  Next
-                </button>
-              </div>
+            <details className="sending-fine">
+              <summary>What “accepted” and “sent” mean</summary>
+              <p>
+                A provider accepting a message is not proof of delivery, and never means it reached the inbox. A message
+                counts as sent once it appears in the mailbox’s Sent folder in its conversation.
+              </p>
+            </details>
+            {r.reasons.length > 0 ? (
+              <>
+                <h3 className="subhead">Reasons</h3>
+                <ul className="flag-list">
+                  {r.reasons.map((x) => (
+                    <li key={`${x.status}-${x.reason}`}>
+                      <span className="flag-list__count">{n(x.count)}</span> {x.label}
+                    </li>
+                  ))}
+                </ul>
+              </>
             ) : null}
-          </>
-        )}
-      </section>
+          </section>
+
+          <section className="sending-panel" aria-labelledby="list-title">
+            <div className="sending-panel__head">
+              <h2 id="list-title" className="sending-panel__title">
+                Message list
+              </h2>
+            </div>
+            <div className="view-tabs sending-tabs" role="group" aria-label="Show">
+              {TABS.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className="tab"
+                  aria-pressed={tab === value}
+                  onClick={() => {
+                    setParams({ status: value });
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {messages.isPending ? (
+              <SkeletonRows rows={3} label="Loading messages" />
+            ) : messages.isError ? (
+              <ErrorNotice error={messages.error} onRetry={() => void messages.refetch()} />
+            ) : messages.data.rows.length === 0 ? (
+              <div className="sending-none">
+                <p className="sending-none__title">No messages here.</p>
+                <p className="faint">
+                  {r.runState === 'not_launched'
+                    ? 'Messages are listed once the campaign is launched.'
+                    : 'Try another group above.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="table-scroll sending-table">
+                  <table className="grid">
+                    <thead>
+                      <tr>
+                        <th scope="col">Person</th>
+                        <th scope="col">Step</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">When</th>
+                        <th scope="col">Mailbox</th>
+                        <th scope="col">
+                          <span className="visually-hidden">Actions</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {messages.data.rows.map((m) => (
+                        <MessageRow
+                          key={m.id}
+                          workspaceId={workspace.id}
+                          message={m}
+                          canResolve={r.can.resolve}
+                          onDone={refresh}
+                        />
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {messages.data.pageCount > 1 ? (
+                  <div className="actions">
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--small"
+                      disabled={page <= 1}
+                      onClick={() => {
+                        setParams({ status: tab, page: String(page - 1) });
+                      }}
+                    >
+                      Previous
+                    </button>
+                    <span className="readout">
+                      Page {n(page)} of {n(messages.data.pageCount)}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--secondary btn--small"
+                      disabled={page >= messages.data.pageCount}
+                      onClick={() => {
+                        setParams({ status: tab, page: String(page + 1) });
+                      }}
+                    >
+                      Next
+                    </button>
+                  </div>
+                ) : null}
+              </>
+            )}
+          </section>
+        </div>
+        <aside className="sending-layout__side" aria-label="Launch">
+          <LaunchCard
+            workspaceId={workspace.id}
+            campaignId={d.id}
+            revision={d.revision}
+            run={r}
+            mailboxes={d.mailboxes.filter((m) => m.selected).map((m) => m.email)}
+            onDone={refresh}
+          />
+        </aside>
+      </div>
     </div>
   );
 }
+
+const COUNT_GROUPS: {
+  label: string;
+  tone: 'queue' | 'attention' | 'done';
+  items: [keyof CampaignRun['counts'], string][];
+}[] = [
+  {
+    label: 'In the queue',
+    tone: 'queue',
+    items: [
+      ['scheduled', 'Scheduled'],
+      ['waiting', 'Waiting for previous step'],
+      ['submitting', 'Sending now'],
+    ],
+  },
+  {
+    label: 'Needs a look',
+    tone: 'attention',
+    items: [
+      ['held', 'On hold'],
+      ['unknown', 'Uncertain'],
+      ['failed', 'Refused'],
+    ],
+  },
+  {
+    label: 'Handed over',
+    tone: 'done',
+    items: [
+      ['accepted', 'Accepted, not yet in Sent'],
+      ['sent', 'Sent'],
+      ['cancelled', 'Cancelled'],
+    ],
+  },
+];
 
 function SafetyCard({ run }: { run: CampaignRun }) {
   const s = run.safety;
@@ -303,27 +357,46 @@ function LaunchCard({
   });
   const rd = run.readiness;
   return (
-    <section className="card" aria-labelledby={titleId}>
-      <div className="card__head">
-        <h2 id={titleId} className="card__title">
+    <section
+      className="sending-panel launch-panel"
+      aria-labelledby={titleId}
+      data-ready={run.can.launch ? '' : undefined}
+    >
+      <div className="sending-panel__head">
+        <h2 id={titleId} className="sending-panel__title">
           {first ? 'Launch' : 'Apply new approvals'}
         </h2>
-        <p className="readout">
-          {plural(rd.ready, 'person', 'people')} ready · {plural(rd.messages, 'planned message')}
-          {rd.alreadyLaunched > 0 ? ` · ${n(rd.alreadyLaunched)} already launched` : ''}
-        </p>
       </div>
-      <p className="faint">
-        Only people who are eligible, have every planned message approved and an assigned mailbox with send permission
-        are launched. An imported address is never permission. New list members and later approvals join only when you
-        apply them here.
-      </p>
+      <dl className="launch-panel__figures">
+        <div>
+          <dt>{rd.ready === 1 ? 'Person ready' : 'People ready'}</dt>
+          <dd>{n(rd.ready)}</dd>
+        </div>
+        <div>
+          <dt>{rd.messages === 1 ? 'Planned message' : 'Planned messages'}</dt>
+          <dd>{n(rd.messages)}</dd>
+        </div>
+        {rd.alreadyLaunched > 0 ? (
+          <div>
+            <dt>Already launched</dt>
+            <dd>{n(rd.alreadyLaunched)}</dd>
+          </div>
+        ) : null}
+      </dl>
       {rd.blockers.length > 0 ? (
-        <ul className="notice notice--warn plain-list" aria-label="Not ready">
+        <ul className="launch-panel__blockers" aria-label="Not ready">
           {rd.blockers.map((b) => (
-            <li key={b}>{b}</li>
+            <li key={b}>
+              <WarnIcon aria-hidden />
+              <span>{b}</span>
+            </li>
           ))}
         </ul>
+      ) : run.can.launch ? (
+        <p className="launch-panel__ok">
+          <OkIcon aria-hidden />
+          Ready. Every check passes for the people above.
+        </p>
       ) : null}
       {rd.notes.length > 0 ? (
         <ul className="plain-list faint">
@@ -332,18 +405,24 @@ function LaunchCard({
           ))}
         </ul>
       ) : null}
-      <div className="actions">
-        <button
-          type="button"
-          className="btn btn--primary"
-          disabled={!run.can.launch}
-          onClick={() => {
-            setOpen(true);
-          }}
-        >
-          {first ? 'Launch campaign' : 'Apply approvals'}
-        </button>
-      </div>
+      <button
+        type="button"
+        className="btn btn--primary launch-panel__cta"
+        disabled={!run.can.launch}
+        onClick={() => {
+          setOpen(true);
+        }}
+      >
+        {first ? 'Launch campaign' : 'Apply approvals'}
+      </button>
+      <details className="sending-fine">
+        <summary>Who is launched</summary>
+        <p>
+          Only people who are eligible, have every planned message approved and an assigned mailbox with send permission
+          are launched. An imported address is never permission. New list members and later approvals join only when you
+          apply them here.
+        </p>
+      </details>
       <ConfirmDialog
         open={open}
         title={first ? 'Launch this campaign?' : 'Apply new approvals?'}

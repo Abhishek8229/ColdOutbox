@@ -5,7 +5,7 @@ test.describe('development status page', () => {
   test('shows the identity, the preview label and the real state of every component', async ({ page }) => {
     await openStatus(page);
     await expect(page).toHaveTitle('ColdOutbox · development preview');
-    await expect(page.getByText('coldoutbox', { exact: true })).toBeVisible();
+    await expect(page.getByText('ColdOutbox', { exact: true })).toBeVisible();
     await expect(page.getByText('development preview', { exact: true })).toBeVisible();
     await expect(page.getByText('Built for inboxes. No cost to start. Low cost to run.')).toBeVisible();
     await expect(page.getByText(/not the product/)).toBeVisible();

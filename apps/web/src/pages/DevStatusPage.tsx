@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tan
 import { useEffect, useId } from 'react';
 import type { DiagnosticRunList, DiagnosticRunRequest, SystemStatus } from '@coldoutbox/contracts';
 import { ApiError, createRun, getSystemStatus, listRuns } from '../api.ts';
+import { Mark } from '../components/shell/Brand.tsx';
 import {
   apiUnreachableViews,
   isSettled,
@@ -22,10 +23,13 @@ export function DevStatusPage() {
     document.title = 'ColdOutbox · development preview';
   }, []);
   return (
-    <div className="shell">
+    <div className="shell dev-status">
       <header className="topbar">
         <div className="container topbar__inner">
-          <p className="wordmark">coldoutbox</p>
+          <p className="brand">
+            <Mark />
+            <span className="brand__name">ColdOutbox</span>
+          </p>
           <p className="tag">development preview</p>
         </div>
       </header>
@@ -36,7 +40,7 @@ export function DevStatusPage() {
           <p className="lead">Built for inboxes. No cost to start. Low cost to run.</p>
           <p className="intro__note">
             You are looking at the engineering foundation, not the product. This page checks that the parts ColdOutbox
-            will run on are working. Mailboxes, contacts and campaigns come in later stages.
+            runs on are working: the web app, the API, the worker and the database.
           </p>
         </section>
 

@@ -1,10 +1,23 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import type { CompanyDetail } from '@coldoutbox/contracts';
 import { PRIOR_STATE_LABELS } from '@coldoutbox/core';
 import { getCompanies, getCompany, holdCompany } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
+import {
+  BackIcon,
+  CalendarIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  CompanyIcon,
+  ConversationIcon,
+  ImportIcon,
+  LeadsIcon,
+  ProtectionIcon,
+  ShieldIcon,
+} from '../components/icons.ts';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import {
   ErrorNotice,
@@ -43,43 +56,107 @@ function CompanyList() {
   const held = params.get('held') === '1';
   const page = Math.max(1, Number(params.get('page') ?? '1') || 1);
   const [search, setSearch] = useState(q);
+  const [followed, setFollowed] = useState(q);
+  const canImport = workspace.permissions.includes('leads.import');
   const list = useQuery({
     queryKey: [...companiesKey(workspace.id), q, held, page],
     queryFn: () => getCompanies(workspace.id, { q, held, page }),
+    placeholderData: keepPreviousData,
   });
-  const update = (next: Record<string, string | null>) => {
-    const p = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(next)) {
-      if (v) p.set(k, v);
-      else p.delete(k);
-    }
-    if (!('page' in next)) p.delete('page');
-    setParams(p, { replace: true });
-  };
+  const update = useCallback(
+    (next: Record<string, string | null>) => {
+      setParams(
+        (current) => {
+          const p = new URLSearchParams(current);
+          for (const [k, v] of Object.entries(next)) {
+            if (v) p.set(k, v);
+            else p.delete(k);
+          }
+          if (!('page' in next)) p.delete('page');
+          return p;
+        },
+        { replace: true },
+      );
+    },
+    [setParams],
+  );
+  // Follow the address when Back or a tab changes the search.
+  if (q !== followed) {
+    setFollowed(q);
+    setSearch(q);
+  }
+  // Search as you type, after a short pause; Enter applies it at once.
+  useEffect(() => {
+    if (search.trim() === q) return;
+    const timer = setTimeout(() => {
+      update({ q: search.trim() || null });
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [search, q, update]);
+  const data = list.data;
+  const filtered = q !== '' || held;
   return (
-    <div className="stack stack--tight">
+    <div className="lists-page">
       <header className="tool-head">
         <div>
           <h1 className="tool-head__title">Companies</h1>
-          <p className="tool-head__lead">
-            Leads grouped by company domain, or by company name for public mail addresses. Review who you already know
-            there, earlier outreach and holds before choosing a colleague.
-          </p>
+          <p className="tool-head__lead">Leads grouped by company domain, or by name for public mail addresses.</p>
         </div>
+        {canImport ? (
+          <div className="actions">
+            <Link className="btn btn--primary" to={`/w/${workspace.id}/imports/new`}>
+              <ImportIcon aria-hidden />
+              Import leads
+            </Link>
+          </div>
+        ) : null}
       </header>
+      <div className="view-tabs" role="group" aria-label="Company views">
+        <button
+          type="button"
+          className="tab"
+          aria-pressed={!held}
+          onClick={() => {
+            update({ held: null });
+          }}
+        >
+          <CompanyIcon aria-hidden />
+          All companies
+          {data && !held ? <span className="tab__count">{n(data.total)}</span> : null}
+        </button>
+        <button
+          type="button"
+          className="tab"
+          aria-pressed={held}
+          onClick={() => {
+            update({ held: '1' });
+          }}
+        >
+          <ProtectionIcon aria-hidden />
+          With holds
+          {data && held ? <span className="tab__count">{n(data.total)}</span> : null}
+        </button>
+      </div>
       <form
-        className="filters-row"
+        className="toolbar"
+        role="search"
+        aria-label="Companies"
         onSubmit={(e) => {
           e.preventDefault();
           update({ q: search.trim() || null });
         }}
       >
-        <div className="field">
-          <label htmlFor={searchId}>Company name or domain</label>
+        <div className="toolbar__search">
+          <label htmlFor={searchId} className="visually-hidden">
+            Company name or domain
+          </label>
           <input
             id={searchId}
             className="input"
             type="search"
+            placeholder="Search companies"
             value={search}
             maxLength={200}
             onChange={(e) => {
@@ -87,96 +164,121 @@ function CompanyList() {
             }}
           />
         </div>
-        <button type="submit" className="btn btn--secondary btn--small">
-          Search
-        </button>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={held}
-            onChange={(e) => {
-              update({ held: e.target.checked ? '1' : null });
-            }}
-          />{' '}
-          Only companies with holds
-        </label>
+        {data && filtered ? (
+          <p className="faint toolbar__count" aria-live="polite">
+            {plural(data.total, 'company', 'companies')}
+          </p>
+        ) : null}
       </form>
       {list.isPending ? (
         <SkeletonRows rows={5} label="Loading companies" />
-      ) : list.isError ? (
+      ) : list.isError && !data ? (
         <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
-      ) : list.data.rows.length === 0 ? (
-        <section className="empty-state" aria-labelledby="no-companies">
-          <h2 id="no-companies">{q || held ? 'No company matches.' : 'No companies yet.'}</h2>
-          <p>Companies come from your leads’ company domains and names. Import or add leads first.</p>
+      ) : !data ? null : data.rows.length === 0 ? (
+        <section className="empty-state leads-empty" aria-labelledby="no-companies">
+          <span className="empty-tile" aria-hidden="true">
+            <CompanyIcon />
+          </span>
+          <h2 id="no-companies">{filtered ? 'No company matches.' : 'No companies yet.'}</h2>
+          <p>
+            {filtered
+              ? 'Try another name or domain, or show every company.'
+              : 'Companies come from your leads’ company domains and names. Import or add leads first.'}
+          </p>
+          {filtered ? (
+            <button
+              type="button"
+              className="btn btn--secondary"
+              onClick={() => {
+                setSearch('');
+                update({ q: null, held: null });
+              }}
+            >
+              Show every company
+            </button>
+          ) : canImport ? (
+            <Link className="btn btn--primary" to={`/w/${workspace.id}/imports/new`}>
+              <ImportIcon aria-hidden />
+              Import leads
+            </Link>
+          ) : null}
         </section>
       ) : (
         <>
-          <p className="readout">{plural(list.data.total, 'company', 'companies')}</p>
-          {list.data.noMailAccess ? (
+          {data.noMailAccess ? (
             <p className="faint">You cannot read any connected mailbox, so conversation counts are not shown.</p>
           ) : null}
-          <div className="table-scroll" role="region" aria-label="Companies" tabIndex={0}>
-            <table className="grid">
+          <div
+            className="table-scroll"
+            role="region"
+            aria-label="Companies"
+            tabIndex={0}
+            aria-busy={list.isFetching || undefined}
+          >
+            <table className="grid grid--companies">
               <thead>
                 <tr>
-                  <th scope="col">Company</th>
-                  <th scope="col" className="num">
-                    Contacts
-                  </th>
-                  <th scope="col" className="num">
-                    Contacted before
-                  </th>
-                  <th scope="col" className="num">
-                    Conversations
-                  </th>
-                  <th scope="col">Protection</th>
-                  <th scope="col">Last contact</th>
+                  {th(CompanyIcon, 'Company')}
+                  {th(LeadsIcon, 'Contacts', 'num')}
+                  {th(ClockIcon, 'Contacted before', 'num')}
+                  {th(ConversationIcon, 'Conversations', 'num')}
+                  {th(ShieldIcon, 'Protection')}
+                  {th(CalendarIcon, 'Last contact')}
                 </tr>
               </thead>
               <tbody>
-                {list.data.rows.map((c) => (
-                  <tr key={c.key}>
-                    <th scope="row" data-label="Company">
-                      <Link className="cell-link" to={`?key=${encodeURIComponent(c.key)}`}>
-                        {c.name ?? displayKey(c.key)}
-                      </Link>
-                      {c.domain && c.name ? <span className="cell-sub">{c.domain}</span> : null}
-                    </th>
-                    <td data-label="Contacts" className="num">
-                      {n(c.contacts)}
-                      {c.archived > 0 ? <span className="cell-sub">+{n(c.archived)} archived</span> : null}
-                    </td>
-                    <td data-label="Contacted before" className="num">
-                      {n(c.contactedBefore)}
-                    </td>
-                    <td data-label="Conversations" className="num">
-                      {list.data.noMailAccess ? '—' : n(c.conversations)}
-                    </td>
-                    <td data-label="Protection">
-                      <span className="badges">
-                        {c.companyHolds > 0 ? <Badge tone="warn">Company on hold</Badge> : null}
-                        {c.heldContacts > 0 ? (
-                          <Badge tone="warn">{plural(c.heldContacts, 'person', 'people')} on hold</Badge>
-                        ) : null}
-                        {c.doNotContact > 0 ? <Badge tone="down">{n(c.doNotContact)} do not contact</Badge> : null}
-                        {c.companyHolds + c.heldContacts + c.doNotContact === 0 ? (
-                          <span className="faint">None</span>
-                        ) : null}
-                      </span>
-                    </td>
-                    <td data-label="Last contact">
-                      {c.lastContactOn ? day(c.lastContactOn) : <span className="faint">-</span>}
-                    </td>
-                  </tr>
-                ))}
+                {data.rows.map((c) => {
+                  const label = c.name ?? displayKey(c.key);
+                  return (
+                    <tr key={c.key}>
+                      <th scope="row" data-label="Company">
+                        <span className="company-cell">
+                          <span className="company-badge" data-tint={tintOf(label)} aria-hidden="true">
+                            {label.trim().charAt(0).toUpperCase()}
+                          </span>
+                          <span className="cell-stack">
+                            <Link className="cell-link" to={`?key=${encodeURIComponent(c.key)}`}>
+                              {label}
+                            </Link>
+                            {c.domain && c.name ? <span className="cell-sub cell-mono">{c.domain}</span> : null}
+                          </span>
+                        </span>
+                      </th>
+                      <td data-label="Contacts" className="num">
+                        {n(c.contacts)}
+                        {c.archived > 0 ? <span className="cell-sub">+{n(c.archived)} archived</span> : null}
+                      </td>
+                      <td data-label="Contacted before" className="num">
+                        {n(c.contactedBefore)}
+                      </td>
+                      <td data-label="Conversations" className="num">
+                        {data.noMailAccess ? '—' : n(c.conversations)}
+                      </td>
+                      <td data-label="Protection">
+                        <span className="badges">
+                          {c.companyHolds > 0 ? <Badge tone="warn">Company on hold</Badge> : null}
+                          {c.heldContacts > 0 ? (
+                            <Badge tone="warn">{plural(c.heldContacts, 'person', 'people')} on hold</Badge>
+                          ) : null}
+                          {c.doNotContact > 0 ? <Badge tone="down">{n(c.doNotContact)} do not contact</Badge> : null}
+                          {c.companyHolds + c.heldContacts + c.doNotContact === 0 ? (
+                            <span className="faint">None</span>
+                          ) : null}
+                        </span>
+                      </td>
+                      <td data-label="Last contact">
+                        {c.lastContactOn ? day(c.lastContactOn) : <span className="faint">—</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
-          {list.data.pageCount > 1 ? (
+          {data.pageCount > 1 ? (
             <nav className="pager" aria-label="Company pages">
               <p className="readout">
-                Page {n(list.data.page)} of {n(list.data.pageCount)}
+                Page {n(data.page)} of {n(data.pageCount)}
               </p>
               <div className="pager__controls">
                 <button
@@ -187,17 +289,19 @@ function CompanyList() {
                     update({ page: String(page - 1) });
                   }}
                 >
+                  <ChevronLeftIcon aria-hidden />
                   Previous
                 </button>
                 <button
                   type="button"
                   className="btn btn--secondary btn--small"
-                  disabled={page >= list.data.pageCount}
+                  disabled={page >= data.pageCount}
                   onClick={() => {
                     update({ page: String(page + 1) });
                   }}
                 >
                   Next
+                  <ChevronRightIcon aria-hidden />
                 </button>
               </div>
             </nav>
@@ -206,6 +310,22 @@ function CompanyList() {
       )}
     </div>
   );
+}
+
+const th = (Icon: typeof CompanyIcon, label: string, className?: string) => (
+  <th scope="col" className={className}>
+    <span className="th-label">
+      <Icon aria-hidden />
+      {label}
+    </span>
+  </th>
+);
+
+/** A steady tint per company, from its name, so the same company keeps its colour. */
+function tintOf(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) % 5;
+  return String(h);
 }
 
 function CompanyProfile({ companyKey }: { companyKey: string }) {
@@ -223,12 +343,19 @@ function CompanyProfile({ companyKey }: { companyKey: string }) {
   return (
     <div className="stack">
       <p>
-        <Link to={`/w/${workspace.id}/companies`}>← All companies</Link>
+        <Link className="back-link" to={`/w/${workspace.id}/companies`}>
+          <BackIcon aria-hidden />
+          All companies
+        </Link>
       </p>
-      <header className="page-head">
-        <p className="eyebrow">Company</p>
-        <h1>{title}</h1>
-        {d?.domain && d.name ? <p className="lead cell-mono">{d.domain}</p> : null}
+      <header className="page-head company-head">
+        <span className="company-badge company-badge--lg" data-tint={tintOf(title)} aria-hidden="true">
+          {title.trim().charAt(0).toUpperCase()}
+        </span>
+        <div>
+          <h1>{title}</h1>
+          {d?.domain && d.name ? <p className="lead cell-mono">{d.domain}</p> : null}
+        </div>
       </header>
       {company.isPending ? (
         <SkeletonRows rows={5} label="Loading the company" />

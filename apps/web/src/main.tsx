@@ -1,19 +1,14 @@
-import '@fontsource/instrument-serif/400.css';
-import '@fontsource-variable/geist';
-import '@fontsource-variable/geist-mono';
+import '@fontsource-variable/familjen-grotesk';
+import '@fontsource-variable/ibm-plex-sans';
+import '@fontsource-variable/jetbrains-mono';
 import './styles/app.css';
-import './styles/product.css';
-import './styles/leads.css';
-import './styles/mail.css';
-import './styles/protection.css';
-import './styles/campaigns.css';
-import './styles/sending.css';
-import './styles/results.css';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router/dom';
 import { ApiError } from './api.ts';
+import { TabIndicators } from './components/ui/TabIndicators.tsx';
+import { TooltipLayer } from './components/ui/TooltipLayer.tsx';
 import { router } from './router.tsx';
 import { SessionProvider } from './session.tsx';
 
@@ -37,6 +32,8 @@ createRoot(root).render(
     <QueryClientProvider client={queryClient}>
       <SessionProvider>
         <RouterProvider router={router} />
+        <TooltipLayer />
+        <TabIndicators />
       </SessionProvider>
     </QueryClientProvider>
   </StrictMode>,
