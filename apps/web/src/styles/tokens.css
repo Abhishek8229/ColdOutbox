@@ -58,16 +58,17 @@
   --color-warn: oklch(54% 0.12 70);
   --color-warn-wash: oklch(96.5% 0.035 85);
 
-  /* Metric tones: the same colour for a figure wherever it appears (cards, chart lines, legends). */
+  /* Metric tones: the same colour for a figure wherever it appears (cards, chart lines, legends, avatars).
+   * Each is at least 4.5:1 on its own wash, white and the canvas, so it can colour small text. */
   --tone-accepted: oklch(52% 0.19 258);
   --tone-accepted-wash: oklch(96.4% 0.024 256);
-  --tone-replied: oklch(54% 0.1 200);
+  --tone-replied: oklch(50% 0.1 200);
   --tone-replied-wash: oklch(96.4% 0.024 200);
   --tone-positive: oklch(52% 0.13 152);
   --tone-positive-wash: oklch(96.4% 0.03 152);
   --tone-bounced: oklch(54% 0.18 27);
   --tone-bounced-wash: oklch(96.6% 0.022 27);
-  --tone-optout: oklch(58% 0.13 70);
+  --tone-optout: oklch(52% 0.12 70);
   --tone-optout-wash: oklch(96.8% 0.03 80);
   --tone-violet: oklch(50% 0.16 290);
   --tone-violet-wash: oklch(96.4% 0.024 290);
