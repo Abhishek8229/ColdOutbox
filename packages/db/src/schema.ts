@@ -486,6 +486,15 @@ export const leads = appSchema.table(
     priorLastContactOn: date('prior_last_contact_on', { mode: 'string' }),
     archivedAt: timestamp('archived_at', { withTimezone: true }),
     archivedBy: uuid('archived_by'),
+    /**
+     * In the Recycle Bin. A deleted lead is always archived as well, so every rule that keeps archived
+     * leads out of lists, counts, campaigns and sending keeps deleted ones out too; archived_at alone
+     * (deleted_at null) is the separate Archive. Restoring clears deleted_at, and archived_at too
+     * unless the lead was archived before it was deleted.
+     */
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    deletedBy: uuid('deleted_by'),
+    archivedBeforeDelete: boolean('archived_before_delete').notNull().default(false),
     createdVia: text('created_via').$type<'import' | 'manual'>().notNull(),
     firstImportId: uuid('first_import_id'),
     createdBy: uuid('created_by'),
@@ -506,7 +515,11 @@ export const leads = appSchema.table(
     index('leads_workspace_linkedin_idx').on(table.workspaceId, table.linkedinKey),
     index('leads_workspace_hash_idx').on(table.workspaceId, table.emailHash),
     index('leads_workspace_stage_idx').on(table.workspaceId, table.stageId),
+    index('leads_workspace_deleted_idx')
+      .on(table.workspaceId, table.deletedAt.desc())
+      .where(sql`deleted_at is not null`),
     check('leads_priority_check', sql`${table.priority} between 0 and 3`),
+    check('leads_deleted_check', sql`${table.deletedAt} is null or ${table.archivedAt} is not null`),
     check('leads_email_hash_check', sha256Hex('email_hash')),
     check(
       'leads_email_check',
@@ -1576,7 +1589,7 @@ export const CAMPAIGN_STATUS_VALUES = ['draft', 'archived'] as const;
 export const RUN_STATE_VALUES = ['not_launched', 'running', 'paused', 'cancelled', 'completed'] as const;
 export const APPROVAL_MODE_VALUES = ['individual', 'batch', 'campaign'] as const;
 export const SEQUENCE_STEP_VALUES = ['initial', 'follow_up_1', 'follow_up_2'] as const;
-export const DRAFT_ORIGIN_VALUES = ['manual', 'pasted', 'ai'] as const;
+export const DRAFT_ORIGIN_VALUES = ['manual', 'pasted', 'ai', 'template', 'external_ai'] as const;
 
 /**
  * A campaign draft (1.38). `settings` is the current working copy; every save
@@ -1616,6 +1629,12 @@ export const campaigns = appSchema.table(
     /** Gradual sending stops growing from this moment (the first warning) until a person resumes. */
     gradualFrozenAt: timestamp('gradual_frozen_at', { withTimezone: true }),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
+    /**
+     * Deleted by a person: hidden everywhere and never sends again. The row stays (archived), so sent
+     * messages, outreach history, replies and suppression records keep their campaign.
+     */
+    deletedAt: timestamp('deleted_at', { withTimezone: true }),
+    deletedBy: uuid('deleted_by'),
   },
   (table) => [
     unique('campaigns_workspace_id_unique').on(table.workspaceId, table.id),
@@ -1638,6 +1657,11 @@ export const campaigns = appSchema.table(
       sql`${table.revision} >= 1 and ${table.changeSeq} >= 1 and ${table.audienceCount} >= 0`,
     ),
     check('campaigns_archived_check', sql`(${table.status} = 'archived') = (${table.archivedAt} is not null)`),
+    check(
+      'campaigns_deleted_check',
+      sql`(${table.deletedAt} is null) = (${table.deletedBy} is null)
+      and (${table.deletedAt} is null or (${table.status} = 'archived' and ${table.runState} in ('not_launched', 'cancelled', 'completed')))`,
+    ),
   ],
 );
 
@@ -1902,7 +1926,12 @@ export const workspaceSending = appSchema.table(
     stopVersion: bigint('stop_version', { mode: 'number' }).notNull().default(0),
     resumedAt: timestamp('resumed_at', { withTimezone: true }),
     resumedBy: uuid('resumed_by'),
+    /** The global workspace limit (rolling 24 hours). 0 pauses sending; it is never unlimited. */
     dailyLimit: integer('daily_limit').notNull().default(2000),
+    /** Moves forward with every change to a global limit, so two people editing at once cannot overwrite each other. */
+    limitsVersion: bigint('limits_version', { mode: 'number' }).notNull().default(0),
+    /** IANA zone for calendar-day reporting ("sent today"). Null until chosen: UTC. Limits never use it. */
+    reportingTimeZone: text('reporting_time_zone'),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
@@ -1911,13 +1940,49 @@ export const workspaceSending = appSchema.table(
       columns: [table.workspaceId],
       foreignColumns: [workspaces.id],
     }),
-    check('workspace_sending_limit_check', sql`${table.dailyLimit} between 1 and 2000`),
+    check('workspace_sending_limit_check', sql`${table.dailyLimit} between 0 and 2000`),
+    check('workspace_sending_limits_version_check', sql`${table.limitsVersion} >= 0`),
+    check(
+      'workspace_sending_reporting_zone_check',
+      sql`${table.reportingTimeZone} is null or char_length(${table.reportingTimeZone}) between 1 and 64`,
+    ),
     check('workspace_sending_note_check', sql`${table.stopNote} is null or char_length(${table.stopNote}) <= 300`),
     check('workspace_sending_version_check', sql`${table.stopVersion} >= 0`),
   ],
 );
 
-export const SEND_KIND_VALUES = ['campaign', 'reply', 'placement_test'] as const;
+/**
+ * Global sending limits for one sending domain or one mailbox address, shared by every campaign,
+ * reply and test of the workspace (rolling 24 hours). No row means the documented default (the
+ * platform ceiling). Mailboxes are keyed by their lowercased address, so disconnecting, deleting and
+ * reconnecting a mailbox keeps its limit, and its usage is counted by address too. 0 pauses sending.
+ */
+export const sendingLimits = appSchema.table(
+  'sending_limits',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    scope: text('scope').$type<'domain' | 'mailbox'>().notNull(),
+    key: text('key').notNull(),
+    dailyLimit: integer('daily_limit').notNull(),
+    updatedBy: uuid('updated_by'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'sending_limits_pkey', columns: [table.workspaceId, table.scope, table.key] }),
+    foreignKey({ name: 'sending_limits_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check('sending_limits_scope_check', sql`${table.scope} in ('domain', 'mailbox')`),
+    check(
+      'sending_limits_limit_check',
+      sql`${table.dailyLimit} >= 0 and ${table.dailyLimit} <= (case when ${table.scope} = 'mailbox' then 200 else 600 end)`,
+    ),
+    check(
+      'sending_limits_key_check',
+      sql`char_length(${table.key}) between 1 and 254 and ${table.key} = lower(${table.key})`,
+    ),
+  ],
+);
+
+export const SEND_KIND_VALUES = ['campaign', 'reply', 'placement_test', 'manual'] as const;
 export const INTENT_STATUS_VALUES = [
   'waiting',
   'scheduled',
@@ -1987,20 +2052,38 @@ export const sendIntents = appSchema.table(
     /** S07: the A/B experiment and the variant this person was allocated (2.12). Null without a test. */
     experimentId: uuid('experiment_id'),
     variant: text('variant').$type<'a' | 'b'>(),
+    /**
+     * A step resumed after its lead was restored from the Recycle Bin: the cancelled intent it replaces
+     * (reason 'lead_deleted'). The cancelled one is kept as history; at most one replacement each.
+     */
+    replacesIntentId: uuid('replaces_intent_id'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
     unique('send_intents_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({
+      name: 'send_intents_replaces_fk',
+      columns: [table.workspaceId, table.replacesIntentId],
+      foreignColumns: [table.workspaceId, table.id],
+    }),
+    uniqueIndex('send_intents_replaces_unique')
+      .on(table.replacesIntentId)
+      .where(sql`replaces_intent_id is not null`),
     foreignKey({ name: 'send_intents_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
     foreignKey({
       name: 'send_intents_campaign_fk',
       columns: [table.workspaceId, table.campaignId],
       foreignColumns: [campaigns.workspaceId, campaigns.id],
     }),
+    // One original intent per campaign step and person; a resumed step is a linked replacement.
     uniqueIndex('send_intents_step_unique')
       .on(table.campaignId, table.leadId, table.step)
-      .where(sql`kind = 'campaign'`),
+      .where(sql`kind = 'campaign' and replaces_intent_id is null`),
+    // And never two live intents for one step: whatever replaced it, at most one is not cancelled.
+    uniqueIndex('send_intents_step_live_unique')
+      .on(table.campaignId, table.leadId, table.step)
+      .where(sql`kind = 'campaign' and status <> 'cancelled'`),
     uniqueIndex('send_intents_operation_unique')
       .on(table.workspaceId, table.operationKey)
       .where(sql`operation_key is not null`),
@@ -2010,6 +2093,14 @@ export const sendIntents = appSchema.table(
     index('send_intents_campaign_idx').on(table.campaignId, table.status),
     index('send_intents_lead_idx').on(table.workspaceId, table.emailHash),
     index('send_intents_provider_idx').on(table.mailboxId, table.providerMessageId),
+    // Sending Activity: confirmed sends by time (the header counter, Today and History).
+    index('send_intents_sent_time_idx')
+      .on(table.workspaceId, sql`coalesce(accepted_at, sent_at)`)
+      .where(sql`status in ('accepted', 'sent')`),
+    // Sending Activity: planned work by time (Today's remaining and Upcoming).
+    index('send_intents_planned_idx')
+      .on(table.workspaceId, table.dueAt)
+      .where(sql`status = 'scheduled'`),
     index('send_intents_open_idx')
       .on(table.workspaceId, table.status)
       .where(sql`status in ('submitting', 'accepted', 'unknown')`),
@@ -2130,6 +2221,65 @@ export const outreachClaims = appSchema.table(
       'outreach_claims_release_check',
       sql`(${table.releasedAt} is null) = (${table.releaseReason} is null) and coalesce(char_length(${table.releaseReason}), 0) <= 60`,
     ),
+  ],
+);
+
+/**
+ * Compose: one manually written email, outside any campaign. A row without an intent is a draft (its
+ * author's own, never sent, never counted). Confirming Send now or a schedule links it to exactly one
+ * send intent of kind 'manual' (the unique intent and the operation key `compose:<id>` make a second
+ * confirmation return the first), after which the worker sends it like every other message. The row
+ * keeps the parts the person wrote (body and signature apart) and the chosen time and zone, for the
+ * Scheduled tab and for editing before submission. Row security in the next migration.
+ */
+export const composeEmails = appSchema.table(
+  'compose_emails',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    createdBy: uuid('created_by').notNull(),
+    /** The chosen sending mailbox. No foreign key: the history outlives a removed mailbox. */
+    mailboxId: uuid('mailbox_id'),
+    recipient: text('recipient').notNull().default(''),
+    subject: text('subject').notNull().default(''),
+    body: text('body').notNull().default(''),
+    signature: text('signature').notNull().default(''),
+    /** Optimistic concurrency for autosave and edits: every write raises it by one. */
+    revision: integer('revision').notNull().default(1),
+    /** The send intent once confirmed; null while it is a draft. */
+    intentId: uuid('intent_id'),
+    /** The time the person asked for (null: send now) and the zone they chose it in. */
+    scheduledFor: timestamp('scheduled_for', { withTimezone: true }),
+    timeZone: text('time_zone'),
+    confirmedAt: timestamp('confirmed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('compose_emails_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({ name: 'compose_emails_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    foreignKey({
+      name: 'compose_emails_intent_fk',
+      columns: [table.workspaceId, table.intentId],
+      foreignColumns: [sendIntents.workspaceId, sendIntents.id],
+    }),
+    uniqueIndex('compose_emails_intent_unique')
+      .on(table.workspaceId, table.intentId)
+      .where(sql`intent_id is not null`),
+    index('compose_emails_drafts_idx')
+      .on(table.workspaceId, table.createdBy, table.updatedAt.desc())
+      .where(sql`intent_id is null`),
+    index('compose_emails_confirmed_idx')
+      .on(table.workspaceId, table.confirmedAt.desc())
+      .where(sql`intent_id is not null`),
+    check(
+      'compose_emails_text_check',
+      sql`char_length(${table.recipient}) <= 320 and char_length(${table.subject}) <= 300
+      and char_length(${table.body}) <= 10000 and char_length(${table.signature}) <= 2000
+      and coalesce(char_length(${table.timeZone}), 0) <= 64`,
+    ),
+    check('compose_emails_revision_check', sql`${table.revision} >= 1`),
+    check('compose_emails_confirmed_check', sql`(${table.intentId} is null) = (${table.confirmedAt} is null)`),
   ],
 );
 
@@ -3308,6 +3458,290 @@ export const postmasterDailyStats = appSchema.table(
     check(
       'postmaster_daily_stats_value_check',
       sql`${table.value} >= 0 and (${table.metric} like '%count%' or ${table.value} <= 1)`,
+    ),
+  ],
+);
+
+// ---------------------------------------------------------------------------
+// Website attribution and website analytics (final revamp). Row security in
+// 0036_website_attribution_row_security.sql. Attribution adds one aggregate
+// code per sending mailbox to links of the one website a workspace owner
+// names. Nothing here identifies a recipient: no pixel, no per-person token,
+// no redirect. Analytics are aggregate counts read from the workspace's own
+// Simple Analytics account.
+// ---------------------------------------------------------------------------
+
+export const PLAIN_TEXT_LINK_MODES = ['as_written', 'full_url'] as const;
+
+/** The website whose links carry a mailbox code, per workspace. Off until an owner turns it on. */
+export const websiteAttribution = appSchema.table(
+  'website_attribution',
+  {
+    workspaceId: uuid('workspace_id').primaryKey(),
+    enabled: boolean('enabled').notNull().default(false),
+    /** Lower-case host without www., for example example.com. */
+    siteHost: text('site_host').notNull(),
+    /** Plain-text part: keep the text as written, or show the full link with its code. */
+    plainText: text('plain_text').$type<(typeof PLAIN_TEXT_LINK_MODES)[number]>().notNull().default('as_written'),
+    updatedBy: uuid('updated_by'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'website_attribution_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check(
+      'website_attribution_host_check',
+      sql`char_length(${table.siteHost}) between 3 and 253 and ${table.siteHost} = lower(${table.siteHost}) and ${table.siteHost} ~ '^[a-z0-9.-]+$'`,
+    ),
+    check('website_attribution_plain_check', inList('plain_text', PLAIN_TEXT_LINK_MODES)),
+  ],
+);
+
+/**
+ * The stable code of each sending mailbox. Written once, kept when the mailbox
+ * is renamed, reordered or removed, so history keeps its meaning. No foreign
+ * key to mailboxes on purpose: the code outlives a removed mailbox.
+ */
+export const mailboxAttributionCodes = appSchema.table(
+  'mailbox_attribution_codes',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    code: text('code').notNull(),
+    /** The mailbox's domain when the code was made. */
+    domain: text('domain').notNull(),
+    /**
+     * Mailbox-level website attribution: the mailbox's own direct HTTPS website link with exactly
+     * this code as its one `ref` parameter. Null until an owner sets one up; kept when turned off.
+     */
+    url: text('url'),
+    /** Off for every mailbox until an owner turns it on. Campaigns still choose separately. */
+    enabled: boolean('enabled').notNull().default(false),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'mailbox_attribution_codes_pkey', columns: [table.workspaceId, table.mailboxId] }),
+    unique('mailbox_attribution_codes_code_unique').on(table.workspaceId, table.code),
+    foreignKey({
+      name: 'mailbox_attribution_codes_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check('mailbox_attribution_codes_code_check', sql`${table.code} ~ '^[a-z0-9][a-z0-9-]{0,31}$'`),
+    check('mailbox_attribution_codes_domain_check', sql`char_length(${table.domain}) between 1 and 253`),
+    check(
+      'mailbox_attribution_codes_url_check',
+      sql`${table.url} is null or (char_length(${table.url}) between 12 and 300 and ${table.url} like 'https://%' and ${table.url} like ('%?ref=' || ${table.code}))`,
+    ),
+    check('mailbox_attribution_codes_enabled_check', sql`not ${table.enabled} or ${table.url} is not null`),
+  ],
+);
+
+export const ANALYTICS_PROVIDERS = ['simple_analytics'] as const;
+
+/**
+ * A workspace's own Simple Analytics website. The API key is sealed under the
+ * external keys, bound to the workspace, and never returned.
+ */
+export const analyticsConnections = appSchema.table(
+  'analytics_connections',
+  {
+    workspaceId: uuid('workspace_id').primaryKey(),
+    provider: text('provider').$type<(typeof ANALYTICS_PROVIDERS)[number]>().notNull(),
+    /** The website as Simple Analytics names it, for example example.com. */
+    hostname: text('hostname').notNull(),
+    keyId: text('key_id'),
+    sealed: bytea('sealed'),
+    /** Event names to read, exactly as the website records them. Empty: visits only. */
+    events: text('events')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    simulated: boolean('simulated').notNull().default(false),
+    /** ok, invalid_key, not_found, rate_limited, unavailable. */
+    lastStatus: text('last_status'),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+    lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
+    syncedFrom: date('synced_from', { mode: 'string' }),
+    syncedTo: date('synced_to', { mode: 'string' }),
+    connectedBy: uuid('connected_by'),
+    connectedAt: timestamp('connected_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'analytics_connections_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check('analytics_connections_provider_check', inList('provider', ANALYTICS_PROVIDERS)),
+    check(
+      'analytics_connections_hostname_check',
+      sql`char_length(${table.hostname}) between 3 and 253 and ${table.hostname} ~ '^[a-z0-9.-]+$'`,
+    ),
+    check('analytics_connections_events_check', sql`cardinality(${table.events}) <= 10`),
+    check(
+      'analytics_connections_key_check',
+      sql`(${table.sealed} is null) = (${table.keyId} is null) and coalesce(octet_length(${table.sealed}), 0) <= 4096`,
+    ),
+    check('analytics_connections_status_check', sql`coalesce(char_length(${table.lastStatus}), 0) <= 40`),
+  ],
+);
+
+/** Visits per day and code ('' is the whole website), as Simple Analytics reported them. */
+export const analyticsDaily = appSchema.table(
+  'analytics_daily',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    ref: text('ref').notNull(),
+    day: date('day', { mode: 'string' }).notNull(),
+    pageviews: integer('pageviews').notNull(),
+    visitors: integer('visitors').notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'analytics_daily_pkey', columns: [table.workspaceId, table.ref, table.day] }),
+    foreignKey({
+      name: 'analytics_daily_connection_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [analyticsConnections.workspaceId],
+    }).onDelete('cascade'),
+    check('analytics_daily_counts_check', sql`${table.pageviews} >= 0 and ${table.visitors} >= 0`),
+    check('analytics_daily_ref_check', sql`char_length(${table.ref}) <= 32`),
+  ],
+);
+
+/** Event totals per period (7, 14 or 30 days to the sync date) and code. */
+export const analyticsEvents = appSchema.table(
+  'analytics_events',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    periodDays: smallint('period_days').notNull(),
+    ref: text('ref').notNull(),
+    event: text('event').notNull(),
+    total: integer('total').notNull(),
+  },
+  (table) => [
+    primaryKey({
+      name: 'analytics_events_pkey',
+      columns: [table.workspaceId, table.periodDays, table.ref, table.event],
+    }),
+    foreignKey({
+      name: 'analytics_events_connection_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [analyticsConnections.workspaceId],
+    }).onDelete('cascade'),
+    check('analytics_events_period_check', sql`${table.periodDays} in (7, 14, 30)`),
+    check('analytics_events_total_check', sql`${table.total} >= 0`),
+    check('analytics_events_name_check', sql`char_length(${table.event}) between 1 and 100`),
+  ],
+);
+
+export const STRUCTURE_CATEGORY_VALUES = [
+  'job',
+  'product_sales',
+  'service_sales',
+  'freelancing',
+  'networking',
+  'partnerships',
+  'general',
+] as const;
+
+/**
+ * A workspace's own saved email structures (final revamp, round 2). The
+ * predefined ones live in code and are never stored. A campaign keeps its
+ * own copy, so changing or removing a saved structure never changes a
+ * campaign. Removal is recorded, never deleted.
+ */
+export const emailStructures = appSchema.table(
+  'email_structures',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    name: text('name').notNull(),
+    category: text('category').$type<(typeof STRUCTURE_CATEGORY_VALUES)[number]>().notNull(),
+    description: text('description').notNull().default(''),
+    subject: text('subject').notNull().default(''),
+    body: text('body').notNull().default(''),
+    signature: text('signature').notNull().default(''),
+    followUps: jsonb('follow_ups').$type<{ subject: string; body: string }[]>().notNull().default([]),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: uuid('updated_by'),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    removedAt: timestamp('removed_at', { withTimezone: true }),
+    removedBy: uuid('removed_by'),
+  },
+  (table) => [
+    unique('email_structures_workspace_id_unique').on(table.workspaceId, table.id),
+    foreignKey({
+      name: 'email_structures_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    index('email_structures_workspace_idx').on(table.workspaceId, table.updatedAt.desc()),
+    check('email_structures_category_check', inList('category', STRUCTURE_CATEGORY_VALUES)),
+    check(
+      'email_structures_text_check',
+      sql`char_length(${table.name}) between 1 and 80 and char_length(${table.description}) <= 200
+      and char_length(${table.subject}) <= 200 and char_length(${table.body}) <= 4000
+      and char_length(${table.signature}) <= 1000 and jsonb_typeof(${table.followUps}) = 'array'
+      and octet_length(${table.followUps}::text) <= 12000`,
+    ),
+    check('email_structures_removed_check', sql`(${table.removedAt} is null) = (${table.removedBy} is null)`),
+  ],
+);
+
+/**
+ * One exported batch of an External AI campaign. The people are stored in
+ * order; a person's reference is the batch code and their position, so an
+ * imported answer is matched by reference only and never by order or name.
+ * A batch replaced by a retry is closed and refuses imports.
+ */
+export const campaignExternalBatches = appSchema.table(
+  'campaign_external_batches',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    number: integer('number').notNull(),
+    code: text('code').notNull(),
+    steps: text('steps').array().notNull(),
+    leadIds: uuid('lead_ids').array().notNull(),
+    /** What the prompt was written from (structure, follow-ups, delays), to warn when it changed. */
+    settingsDigest: text('settings_digest').notNull(),
+    /**
+     * What the batch shared, frozen when it was prepared: the selected fields and, per person in
+     * order, only the checked and formatted values that went into the prompt. Null for batches
+     * prepared before snapshots existed; those are rebuilt with the original fields only.
+     */
+    snapshot: jsonb('snapshot').$type<Record<string, unknown>>(),
+    lastImport: jsonb('last_import').$type<Record<string, unknown>>(),
+    importedAt: timestamp('imported_at', { withTimezone: true }),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    createdBy: uuid('created_by'),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    unique('campaign_external_batches_workspace_id_unique').on(table.workspaceId, table.id),
+    uniqueIndex('campaign_external_batches_number_unique').on(table.campaignId, table.number),
+    uniqueIndex('campaign_external_batches_code_unique').on(table.campaignId, table.code),
+    foreignKey({
+      name: 'campaign_external_batches_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    check(
+      'campaign_external_batches_shape_check',
+      sql`${table.number} >= 1 and ${table.code} ~ '^[2-9A-HJKMNP-Z]{4}$'
+      and cardinality(${table.leadIds}) between 1 and 50 and cardinality(${table.steps}) between 1 and 3
+      and ${table.steps} <@ array['initial', 'follow_up_1', 'follow_up_2']::text[]
+      and char_length(${table.settingsDigest}) = 64
+      and (${table.lastImport} is null or octet_length(${table.lastImport}::text) <= 65536)
+      and (${table.snapshot} is null or (jsonb_typeof(${table.snapshot}) = 'object'
+        and octet_length(${table.snapshot}::text) <= 4194304))`,
     ),
   ],
 );

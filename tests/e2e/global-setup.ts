@@ -27,6 +27,10 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
     POSTMASTER_TOOLS: 'simulated',
     POSTMASTER_SIMULATOR_URL: postmaster.url,
   };
+  // Opt-in for a local run that should confirm and schedule through the simulator (COLDOUTBOX_E2E_OUTBOUND=simulated).
+  // Unset, sending stays off as everywhere else in the suite.
+  const outbound: Record<string, string> =
+    process.env.COLDOUTBOX_E2E_OUTBOUND === 'simulated' ? { OUTBOUND_SENDING: 'simulated' } : {};
   const stack = await startStack({
     port: Number(new URL(baseURL).port),
     logLevel: 'warn',
@@ -39,9 +43,12 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
       // Fixed DNS answers for domain checks; the browser suite never sends a DNS query.
       DOMAIN_CHECKS: 'fixture',
       ...mail,
+      ...outbound,
     },
-    workerEnv: { DOMAIN_CHECKS: 'fixture', ...mail, MAILBOX_SCHEDULER_SECONDS: '1' },
+    workerEnv: { DOMAIN_CHECKS: 'fixture', ...mail, ...outbound, MAILBOX_SCHEDULER_SECONDS: '1' },
   });
+  // Specs that need synthetic history in this run's own database (never the development one) read its name.
+  process.env.COLDOUTBOX_E2E_DATABASE = stack.database.name;
   return async () => {
     const codes = await stack.stop('signal');
     await stack.dispose();

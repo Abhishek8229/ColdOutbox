@@ -12,8 +12,10 @@ import {
   CloseIcon,
   CreditsIcon,
   HelpIcon,
+  MailIcon,
   MenuIcon,
   SettingsIcon,
+  ShieldIcon,
   SignOutIcon,
   StopIcon,
   SwitchIcon,
@@ -21,7 +23,7 @@ import {
   UserIcon,
 } from '../icons.ts';
 import { n, plural } from '../leads.tsx';
-import { EmergencyStop, notificationsKey, useStopState } from '../sending.tsx';
+import { EmergencyStop, notificationsKey, useSendingOverview, useStopState } from '../sending.tsx';
 import { PopoverPanel, useIds, usePopover } from '../ui/Popover.tsx';
 import { Wordmark } from './Brand.tsx';
 import { ThemeMenu } from './ThemeMenu.tsx';
@@ -147,8 +149,7 @@ function CreditBalance({ workspace }: { workspace: WorkspaceDetail }) {
     ? `${plural(trial, 'free trial draft')} and ${plural(bought, 'purchased unit')}${data.hosted.available ? '' : '. Hosted drafting is off on this server'}`
     : 'Loading';
   return (
-    <Link
-      to={`/w/${workspace.id}/writing/credits`}
+    <span
       className="credit-chip"
       data-tip={data ? `${n(total)} AI drafts left` : 'AI drafting credits'}
       data-tip-sub={detail}
@@ -158,7 +159,44 @@ function CreditBalance({ workspace }: { workspace: WorkspaceDetail }) {
       <span className="credit-chip__value num">{data ? n(total) : '–'}</span>{' '}
       <span className="credit-chip__unit">credits</span>
       <span className="visually-hidden"> left for AI drafting</span>
-    </Link>
+    </span>
+  );
+}
+
+/**
+ * Two permanent controls in the middle of the top bar: Global Limits and today's confirmed sends.
+ * The count shares the sending overview query the emergency stop already polls (one request for both,
+ * paused while the tab is hidden and refreshed when it returns), so it adds no request of its own.
+ */
+function SendingControls({ workspace }: { workspace: WorkspaceDetail }) {
+  const overview = useSendingOverview(workspace.id);
+  const base = `/w/${workspace.id}/sending`;
+  const sent = overview.data?.sentToday;
+  return (
+    <nav className="send-controls" aria-label="Sending">
+      <NavLink
+        to={`${base}/limits`}
+        className="send-control"
+        data-tip="Global sending limits"
+        data-tip-sub="Shared by every campaign, reply and test"
+        data-tip-side="bottom"
+      >
+        <ShieldIcon aria-hidden />
+        <span className="send-control__label">Global Limits</span>
+      </NavLink>
+      <NavLink
+        to={`${base}/activity`}
+        className="send-control"
+        data-tip="Sending Activity"
+        data-tip-sub={`Accepted by the provider since midnight (${overview.data?.reportingTimeZone ?? 'UTC'})`}
+        data-tip-side="bottom"
+      >
+        <MailIcon aria-hidden />
+        <span className="send-control__value num">{sent === undefined ? '–' : n(sent)}</span>{' '}
+        <span className="send-control__label send-control__label--rest">sent today</span>
+        <span className="visually-hidden">, open Sending Activity</span>
+      </NavLink>
+    </nav>
   );
 }
 
@@ -246,12 +284,6 @@ function ProfileMenu({
               <SettingsIcon aria-hidden />
               <span className="popover__item-title">Workspace settings</span>
             </NavLink>
-            {workspace?.permissions.includes('credits.view') ? (
-              <NavLink className="popover__item" to={`${base}/writing/credits`}>
-                <CreditsIcon aria-hidden />
-                <span className="popover__item-title">Credits and purchases</span>
-              </NavLink>
-            ) : null}
             <p className="popover__label">Support</p>
             <NavLink className="popover__item" to={`${base}/help`}>
               <HelpIcon aria-hidden />
@@ -338,7 +370,9 @@ export function Topbar({
       <div className="topbar__brand">
         <Wordmark to={base} />
       </div>
-      <div className="topbar__spacer" />
+      <div className="topbar__spacer topbar__center">
+        {workspace && can.has('sending.view') ? <SendingControls workspace={workspace} /> : null}
+      </div>
       {workspace ? (
         <div className="topbar__stop">
           <EmergencyStop workspace={workspace} open={stopOpen} onOpenChange={setStopOpen} />
@@ -350,8 +384,8 @@ export function Topbar({
           <NavLink
             to={`${base}/recycle-bin`}
             className="utility__button"
-            aria-label="Recycle bin"
-            data-tip="Recycle bin"
+            aria-label="Recycle Bin"
+            data-tip="Recycle Bin"
             data-tip-side="bottom"
           >
             <TrashIcon aria-hidden />

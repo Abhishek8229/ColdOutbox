@@ -7,7 +7,10 @@ import {
   approvalQueue,
   approvalsOverview,
   audiencePage,
+  audienceReview,
   audienceSearch,
+  audienceSource,
+  type AudienceSourceInput,
   audienceUpdateRequest,
   audienceUpdateResult,
   batchApprovalRequest,
@@ -16,11 +19,13 @@ import {
   campaignDetail,
   campaignList,
   createCampaignRequest,
+  deleteCampaignRequest,
   decisionRequest,
   draftView,
   editDraftRequest,
   errorBody,
   modeRequest,
+  outreachRow,
   planApprovalRequest,
   planView,
   recipientPage,
@@ -28,6 +33,7 @@ import {
   recordPermissionResult,
   revisionRequest,
   saveCampaignRequest,
+  senderDistribution,
   simulateRequest,
   simulationResult,
   type CampaignChecks,
@@ -38,8 +44,19 @@ import {
   type SimulationResult,
 } from '@coldoutbox/contracts';
 import {
+  ADDABLE_CATEGORIES,
+  type GlobalForecastLimits,
+  AI_DEFAULT_FIELDS,
+  DEFAULT_PACING,
   APPROVAL_MODE_TEXT,
+  defaultWriting,
+  draftProblems,
+  fill,
+  structureStep,
   BLOCK_REASONS,
+  DEFAULT_INCLUDED,
+  OUTREACH_CATEGORIES,
+  type OutreachCategory,
   ELIGIBILITY_TEXT,
   HOLD_REASONS_FOR_RECIPIENT,
   LIMITING_TEXT,
@@ -76,12 +93,19 @@ import {
 } from '@coldoutbox/core';
 import {
   activeEnrollments,
+  globalLimitsForMailboxes,
+  workspaceDailyLimit,
   bumpChangeSeq,
+  cancelOpenSteps,
+  markCampaignDeleted,
+  releaseClaims,
+  setRunState,
   draftVersions,
   listSamples,
   templateFor,
   type EditRow,
   campaignRecipients,
+  campaignRecipientIds,
   countEnrolled,
   countSearch,
   decisionHistory,
@@ -89,7 +113,11 @@ import {
   existingLeadIds,
   existingListIds,
   getCampaign,
+  getImport,
+  importLeadIds,
   insertAcknowledgment,
+  outreachHistory,
+  workspaceLeadIds,
   insertCampaign,
   insertDecisions,
   insertEdit,
@@ -106,6 +134,8 @@ import {
   saveRevision,
   searchLeadIds,
   searchLeadsForAudience,
+  senderAssignment,
+  mailboxWebsiteLinks,
   senderMailboxes,
   setCampaignStatus,
   unenroll,
@@ -131,6 +161,7 @@ import {
   type EvaluatedStep,
 } from './campaigns/evaluate.ts';
 import { isoText } from './lead-routes.ts';
+import { writingProgressFor, writingProgressText } from './writing-routes.ts';
 import type { SessionTools, WorkspaceAccess } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
 
@@ -288,6 +319,9 @@ async function detailFor(
   const pending = await pendingListMembers(tx, access.workspaceId, campaign.id, settings.audience.listIds);
   const selected = new Set(settings.senders.mailboxIds);
   const tz = settings.schedule.timeZone;
+  // With a writing method, Messages and follow-ups is finished only when every eligible person's drafts are.
+  const progress = settings.writing ? await writingProgressFor(tx, access.workspaceId, ctx) : null;
+  const progressText = progress && settings.writing ? writingProgressText(progress, settings.writing.method) : null;
   return {
     id: campaign.id,
     workspaceId: campaign.workspaceId,
@@ -301,7 +335,13 @@ async function detailFor(
     createdBy: campaign.createdByName,
     updatedAt: iso(campaign.updatedAt),
     updatedBy: campaign.updatedByName,
-    problems: settingsProblems(campaign.name, settings, campaign.audienceCount, todayIn(tz, Date.now())),
+    problems: [
+      ...settingsProblems(campaign.name, settings, campaign.audienceCount, todayIn(tz, Date.now())),
+      ...(progress && progressText && progress.remaining > 0
+        ? [{ section: 'messages' as const, field: 'drafts', message: progressText }]
+        : []),
+    ],
+    writingProgress: progress && progressText ? { ...progress, text: progressText } : null,
     lists,
     pendingListMembers: pending,
     mailboxes: ctx.mailboxes
@@ -320,6 +360,7 @@ async function detailFor(
         coverage: m.coverage,
         selected: selected.has(m.id),
         signInAccount: signIn.has(m.email.toLowerCase()),
+        websiteLink: ctx.attribution.links.get(m.id) ?? null,
       })),
     templates: (['initial', 'follow_up_1', 'follow_up_2'] as const).map((step) => {
       const t = ctx.templates.get(step);
@@ -327,7 +368,7 @@ async function detailFor(
         step,
         planned: t?.planned ?? false,
         fingerprint: t?.fingerprint ?? '0'.repeat(64),
-        issues: (t?.issues ?? []).map(issueText),
+        issues: (t?.issues ?? []).map(specificIssue(step)),
         findings: (t?.findings ?? []).map(findingText),
       };
     }),
@@ -335,7 +376,7 @@ async function detailFor(
       step: t.step,
       planned: t.planned,
       fingerprint: t.fingerprint,
-      issues: t.issues.map(issueText),
+      issues: t.issues.map(specificIssue(t.step)),
       findings: t.findings.map(findingText),
     })),
     revisions: revisions.map((r) => ({ ...r, createdAt: iso(r.createdAt), createdBy: r.createdByName })),
@@ -366,6 +407,18 @@ function decisionToView(d: DecisionRow, current: boolean): DecisionView {
 }
 
 const ELIGIBILITY_ORDER: EligibilityReason[] = [...BLOCK_REASONS, ...HOLD_REASONS_FOR_RECIPIENT];
+
+/**
+ * With mailbox website attribution on: the chosen mailboxes without their own link, in words, or null.
+ * Their drafts that use {{portfolio_link}} stay incomplete; no other mailbox's link is ever used instead.
+ */
+function websiteLinkGap(ctx: CampaignContext): string | null {
+  if (!ctx.attribution.on) return null;
+  const without = ctx.senderIds.filter((id) => !ctx.attribution.links.has(id));
+  if (without.length === 0) return null;
+  const names = without.map((id) => ctx.mailboxes.find((m) => m.id === id)?.email ?? 'a removed mailbox');
+  return `Website attribution is on, but ${names.join(', ')} ${without.length === 1 ? 'has' : 'have'} no website link. Set it up under Mailboxes or turn attribution off for this campaign; messages that use {{portfolio_link}} wait until then.`;
+}
 
 function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbound: OutboundMode): CampaignChecks {
   const reasonCount = new Map<EligibilityReason, { count: number; primary: number }>();
@@ -418,7 +471,13 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
       if (s.state === 'needs_details') {
         for (const f of s.missing) missing.set(f, (missing.get(f) ?? 0) + 1);
         if (missingSamples.length < 25)
-          missingSamples.push({ leadId: r.row.leadId, email: r.row.email, step: s.step, fields: s.missing });
+          missingSamples.push({
+            leadId: r.row.leadId,
+            email: r.row.email,
+            step: s.step,
+            fields: s.missing,
+            problem: problemsFor(ctx, r, s)[0]?.message,
+          });
       }
     });
     if (fullyApproved(r)) {
@@ -439,6 +498,8 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
     );
   if (selected.some((m) => m.coverage !== 'complete'))
     realReasons.push('Some selected mailboxes have not finished their first sync, which follow-ups will need.');
+  const linkGap = websiteLinkGap(ctx);
+  if (linkGap) realReasons.push(linkGap);
   return {
     computedAt: new Date().toISOString(),
     audience: evaluated.length,
@@ -461,7 +522,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
     missing: [...missing.entries()]
       .map(([field, count]) => ({
         field,
-        label: field === 'placeholder' ? 'Unrendered placeholder' : MISSING_LABEL(field),
+        label: field === 'placeholder' ? 'Invalid placeholder or writing note' : MISSING_LABEL(field),
         count,
       }))
       .sort((a, b) => b.count - a.count),
@@ -500,11 +561,69 @@ function editSource(
   variant: Variant | null,
 ): { subject: string; body: string } {
   if (s.edit && !s.edit.reverted) return { subject: s.edit.subject, body: s.edit.body };
+  // With a writing method there is no shared template to start from: the person writes their own draft.
+  if (ctx.settings.writing) return { subject: '', body: '' };
   const t = stepTemplateFor(ctx.settings, s.step, variant ?? 'a');
   const initial = stepTemplateFor(ctx.settings, 'initial', variant ?? 'a').subject;
   const subject = s.step === 'initial' || t.subject.trim() ? t.subject : `Re: ${initial}`;
   const sig = ctx.settings.sequence.signature.trim();
   return { subject, body: sig ? `${t.body.trim()}\n\n${sig}` : t.body };
+}
+
+/**
+ * Specific problems of one evaluated draft (final revamp), from the exact text it was rendered from: the
+ * person's own draft, or the shared template and signature. Explains the same checks; changes none.
+ */
+function problemsFor(ctx: CampaignContext, r: EvaluatedRecipient, s: EvaluatedStep) {
+  const personal = ctx.settings.writing !== undefined;
+  const edit = s.edit && !s.edit.reverted ? s.edit : null;
+  const t = edit ?? (personal ? { subject: '', body: '' } : stepTemplateFor(ctx.settings, s.step, r.variant ?? 'a'));
+  return draftProblems({
+    step: s.step,
+    subject: t.subject,
+    body: t.body,
+    // A hand edit of a shared-template campaign already carries its signature in the body.
+    signature: edit && !personal ? '' : ctx.settings.sequence.signature,
+    issues: s.issues,
+    missing: s.missing,
+  });
+}
+
+/** A template issue explained for its step, with the exact placeholder and where it is. */
+const specificIssue = (step: SequenceStep) => (i: Parameters<typeof issueText>[0]) => ({
+  ...i,
+  message:
+    draftProblems({ step, subject: '', body: '', signature: '', issues: [i], missing: [] })[0]?.message ??
+    issueText(i).message,
+});
+
+/** The campaign structure filled from this person's lead fields: a starting point, never saved on its own. */
+function structureSourceFor(
+  ctx: CampaignContext,
+  step: SequenceStep,
+  r: EvaluatedRecipient,
+): { subject: string; body: string } | null {
+  const t = structureStep(ctx.settings.writing?.structure ?? null, step);
+  if (!t) return null;
+  const row = r.row;
+  const facts = {
+    email: row.email,
+    firstName: row.firstName,
+    lastName: row.lastName,
+    fullName: row.fullName,
+    title: row.title,
+    company: row.company,
+    companyDomain: row.companyDomain,
+    website: row.website,
+    city: row.city,
+    region: row.region,
+    country: row.country,
+    location: row.location,
+    industry: row.industry,
+    category: row.category,
+    custom: row.customFields,
+  };
+  return { subject: fill(t.subject, facts, null).text.trim(), body: fill(t.body, facts, null).text.trim() };
 }
 
 async function draftFor(
@@ -574,9 +693,13 @@ async function draftFor(
         subject: s.subject,
         body: s.body,
         links: s.links,
+        attribution:
+          ctx.attribution.on || s.attribution.problems.length > 0
+            ? { url: s.attribution.url, used: s.attribution.used, problems: s.attribution.problems }
+            : null,
         missing: s.missing.map((f) => ({
           field: f,
-          label: f === 'placeholder' ? 'Unrendered placeholder' : MISSING_LABEL(f),
+          label: f === 'placeholder' ? 'Invalid placeholder or writing note' : MISSING_LABEL(f),
         })),
         edited: s.edited,
         editedAt: s.edit && !s.edit.reverted ? iso(s.edit.createdAt) : null,
@@ -587,6 +710,8 @@ async function draftFor(
           ? { leadId: r.row.leadId, fingerprint: s.fingerprint }
           : { leadId: null, fingerprint: templateFor(ctx, s.step, r.variant)?.fingerprint ?? s.fingerprint },
         origin: s.edit && !s.edit.reverted ? s.edit.origin : 'template',
+        structureSource: structureSourceFor(ctx, s.step, r),
+        problems: problemsFor(ctx, r, s),
         versions: (versions.get(s.step) ?? []).map((v, i) => ({
           id: v.id,
           origin: v.reverted ? ('reverted' as const) : v.origin,
@@ -624,6 +749,7 @@ async function draftFor(
       recordPermission: can(access.role, 'permissions.record'),
     },
     variant: r.variant,
+    writingMethod: ctx.settings.writing?.method ?? null,
   };
 }
 
@@ -636,6 +762,8 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
       `This campaign uses ${APPROVAL_MODE_TEXT[c.approvalMode].label.toLowerCase()}. Switch to campaign approval to approve the plan as a whole.`,
     );
   for (const p of settingsProblems(c.name, ctx.settings, c.audienceCount)) blockers.push(p.message);
+  const linkGap = websiteLinkGap(ctx);
+  if (linkGap) blockers.push(linkGap);
   for (const step of ctx.steps) {
     const t = ctx.templates.get(step);
     if (!t) continue;
@@ -708,6 +836,25 @@ const matchesSearch = (r: EvaluatedRecipient, q: string | undefined): boolean =>
     `${r.row.email} ${r.row.fullName ?? ''} ${r.row.firstName ?? ''} ${r.row.lastName ?? ''} ${r.row.company ?? ''}`.toLowerCase();
   return words.every((w) => text.includes(w));
 };
+
+function parseSource(body: unknown): AudienceSourceInput {
+  const parsed = audienceSource.safeParse(body);
+  if (!parsed.success) throw new AppError('invalid_source', 'Choose one import, list, search or set of leads.', 422);
+  return parsed.data;
+}
+
+/** The people a review or an addition is about, always within this workspace. */
+async function sourceLeadIds(tx: Transaction, workspaceId: string, source: AudienceSourceInput): Promise<string[]> {
+  if (source.importId) {
+    if (!(await getImport(tx, workspaceId, source.importId)))
+      throw new AppError('import_not_found', 'This import does not exist in this workspace.', 404);
+    return importLeadIds(tx, workspaceId, source.importId);
+  }
+  if (source.leadIds) return workspaceLeadIds(tx, workspaceId, source.leadIds);
+  if (source.listIds) return listMemberIds(tx, workspaceId, await existingListIds(tx, workspaceId, source.listIds));
+  if (source.search) return searchLeadIds(tx, workspaceId, source.search, MAX_AUDIENCE + 1);
+  return [];
+}
 
 function paged<T>(items: T[], page: number) {
   const pageCount = Math.max(1, Math.ceil(items.length / PAGE_SIZE));
@@ -782,13 +929,24 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         request.params.workspaceId,
         'campaigns.edit',
         async (tx, access) => {
-          // A new campaign starts with individual approval, no audience and no sender: nothing is chosen implicitly.
-          const settings = defaultSettings(input.timeZone);
+          // A new campaign starts with no audience and no sender: nothing is chosen implicitly. Supervision and the
+          // writing method come from the creation dialog (defaults there: individual approval, External AI). A request
+          // without a method keeps the earlier behaviour, one shared template, so existing clients are unaffected.
+          const settings: CampaignSettings = {
+            ...defaultSettings(input.timeZone),
+            // New campaigns start with the randomized distribution; older ones keep their saved pacing.
+            pacing: { ...DEFAULT_PACING },
+            ...(input.writingMethod ? { writing: defaultWriting(input.writingMethod) } : {}),
+          };
+          // Built-in AI needs the campaign's AI settings (fields, brief, samples). This never enables AI on the server.
+          if (settings.writing?.method === 'builtin_ai')
+            settings.ai = { allowedFields: [...AI_DEFAULT_FIELDS], sampleIds: [], brief: '' };
           const id = await insertCampaign(tx, {
             workspaceId: access.workspaceId,
             name,
             settings: settings as unknown as Record<string, unknown>,
             userId: access.userId,
+            approvalMode: input.approvalMode ?? 'individual',
           });
           await campaignActivity(
             tx,
@@ -840,6 +998,11 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const next = normalizeSettings(input.settings);
         // The audience changes only through the audience step, so new list members never join silently.
         next.audience = prev.audience;
+        // Final revamp: a writing method, once chosen, is changed but never dropped by a save, so a campaign never
+        // falls back to a shared template. Built-in AI gets the campaign's AI settings if it has none yet.
+        if (prev.writing && !next.writing) next.writing = prev.writing;
+        if (next.writing?.method === 'builtin_ai' && !next.ai)
+          next.ai = { allowedFields: [...AI_DEFAULT_FIELDS], sampleIds: [], brief: '' };
         // S07: once sending started, the A/B test stays as it was launched, so nobody can get both variants.
         if (campaign.launchedAt !== null && (prev.experiment?.id ?? null) !== (next.experiment?.id ?? null))
           throw new AppError(
@@ -859,6 +1022,20 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           if (!m) throw new AppError('mailbox_not_found', 'A chosen mailbox does not exist in this workspace.', 422);
           if (isPersonalGoogleAddress(m.email))
             throw new AppError('personal_mailbox', 'Personal Gmail addresses are never used for outreach.', 422);
+        }
+        // Mailbox website attribution is turned on for a campaign only when every chosen mailbox has its own
+        // link: no mailbox ever falls back to another's. Later sender changes still save; their drafts wait.
+        if (next.attribution?.enabled && !prev.attribution?.enabled) {
+          const { links } = await mailboxWebsiteLinks(tx, access.workspaceId);
+          const without = next.senders.mailboxIds.filter((id) => !links.has(id));
+          if (next.senders.mailboxIds.length === 0 || without.length > 0)
+            throw new AppError(
+              'website_links_incomplete',
+              next.senders.mailboxIds.length === 0
+                ? 'Choose the sending mailboxes first, then turn on mailbox-specific website attribution.'
+                : `Set up website attribution for ${without.map((id) => known.get(id)?.email ?? 'a chosen mailbox').join(', ')} under Mailboxes first. Every chosen mailbox needs its own link.`,
+              422,
+            );
         }
         const sections = changedSections(prev, next);
         const renamed = name !== campaign.name;
@@ -977,6 +1154,62 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     );
   }
 
+  // Delete a campaign. Pending sends are cancelled first, exactly as "Cancel sending" does; the row is kept
+  // (archived, hidden) so leads, lists, sent messages, outreach history and do-not-contact entries stay intact.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/delete`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(deleteCampaignRequest),
+        response: { 204: { type: 'null' }, ...errors },
+      },
+    },
+    async (request, reply) => {
+      const parsed = deleteCampaignRequest.safeParse(request.body);
+      if (!parsed.success) throw new AppError('confirm_delete', 'Type delete to confirm. Nothing was changed.', 422);
+      const input = parsed.data;
+      await tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+        if (input.expectedRevision !== campaign.revision) throw staleRevision();
+        let cancelled = 0;
+        if (campaign.runState === 'running' || campaign.runState === 'paused') {
+          // Waiting, scheduled and held steps are cancelled and never sent. A message already handed to the
+          // provider keeps its recorded outcome; the worker refuses every later step of a cancelled campaign.
+          cancelled = (
+            await cancelOpenSteps(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: campaign.id,
+              reason: 'campaign_cancelled',
+            })
+          ).length;
+          await releaseClaims(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            reason: 'campaign_cancelled',
+          });
+          await setRunState(tx, {
+            workspaceId: access.workspaceId,
+            campaignId: campaign.id,
+            userId: access.userId,
+            state: 'cancelled',
+          });
+        }
+        await markCampaignDeleted(tx, campaign, access.userId);
+        await campaignActivity(
+          tx,
+          request,
+          access,
+          campaign,
+          'campaign.deleted',
+          activityReason.campaignDeleted(cancelled),
+        );
+      });
+      return reply.status(204).send();
+    },
+  );
+
   // -------------------------------------------------------------------------
   // Audience
   // -------------------------------------------------------------------------
@@ -1001,19 +1234,39 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           if (r.row.otherCampaign) f.push('other_campaign');
           if (r.row.existingConversation) f.push('existing_conversation');
           if (r.eligibility.reasons.includes('prior_outreach')) f.push('prior_outreach');
+          const h = history.get(r.row.leadId);
+          if (h?.flags.includes('contacted_here')) f.push('contacted_here');
+          if (h?.flags.includes('active_campaign')) f.push('active_campaign');
+          if (h?.flags.includes('draft_campaign')) f.push('draft_campaign');
           return f;
         };
+        // Workspace-wide history in a few bulk queries: other campaigns and ColdOutbox's own sending.
+        const history = new Map(
+          (
+            await outreachHistory(
+              tx,
+              access.workspaceId,
+              evaluated.map((r) => r.row.leadId),
+              campaign.id,
+            )
+          ).map((h) => [h.leadId, h]),
+        );
         const rows = evaluated
           .filter((r) => matchesSearch(r, q.q))
-          .map((r) => ({
-            leadId: r.row.leadId,
-            email: r.row.email,
-            name: r.row.fullName ?? ([r.row.firstName, r.row.lastName].filter(Boolean).join(' ') || null),
-            company: r.row.company,
-            source: r.row.source,
-            flags: flagsOf(r),
-          }))
+          .map((r) => {
+            const h = history.get(r.row.leadId);
+            return {
+              leadId: r.row.leadId,
+              email: r.row.email,
+              name: r.row.fullName ?? ([r.row.firstName, r.row.lastName].filter(Boolean).join(' ') || null),
+              company: r.row.company,
+              source: r.row.source,
+              flags: flagsOf(r),
+              history: h ? { campaigns: h.campaigns, sentCount: h.sentCount, lastContact: h.lastContact } : null,
+            };
+          })
           .filter((r) => !q.flag || r.flags.includes(q.flag));
+        const counted = (flag: string) => [...history.values()].filter((h) => h.flags.includes(flag as never)).length;
         return {
           ...paged(rows, q.page ?? 1),
           fromLists: evaluated.filter((r) => r.row.source === 'list').length,
@@ -1030,6 +1283,9 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             existingConversation: evaluated.filter((r) => r.row.existingConversation).length,
             priorOutreach: evaluated.filter((r) => r.eligibility.reasons.includes('prior_outreach')).length,
             doNotContact: evaluated.filter((r) => r.row.suppressed).length,
+            contactedHere: counted('contacted_here'),
+            activeCampaign: counted('active_campaign'),
+            draftCampaign: counted('draft_campaign'),
           },
         };
       });
@@ -1047,12 +1303,85 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
       return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const search = q.q ?? '';
+        const rows = await searchLeadsForAudience(tx, access.workspaceId, campaign.id, search, 25);
+        const history = new Map(
+          (
+            await outreachHistory(
+              tx,
+              access.workspaceId,
+              rows.map((r) => r.id),
+              campaign.id,
+            )
+          ).map((h) => [h.leadId, h]),
+        );
         return {
-          rows: await searchLeadsForAudience(tx, access.workspaceId, campaign.id, search, 25),
+          rows: rows.map((r) => ({
+            ...r,
+            category: history.get(r.id)?.category ?? null,
+            flags: history.get(r.id)?.flags ?? [],
+          })),
           total: await countSearch(tx, access.workspaceId, search),
         };
       });
     },
+  );
+
+  // Check people before they join: one category each from their workspace-wide history. Read-only.
+  app.post<{ Params: CampaignParams }>(
+    `${one}/audience/review`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: campaignParams,
+        body: jsonInput(audienceSource),
+        response: { 200: json(audienceReview), ...errors },
+      },
+    },
+    async (request) => {
+      const source = parseSource(request.body);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.edit', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        await readOnlyFromHere(tx);
+        const ids = await sourceLeadIds(tx, access.workspaceId, source);
+        const rows = await outreachHistory(tx, access.workspaceId, ids, campaign.id);
+        const order = (c: OutreachCategory) => OUTREACH_CATEGORIES.indexOf(c);
+        rows.sort((a, b) => order(a.category) - order(b.category) || a.email.localeCompare(b.email));
+        return {
+          total: rows.length,
+          categories: OUTREACH_CATEGORIES.map((category) => ({
+            category,
+            count: rows.filter((r) => r.category === category).length,
+          })).filter((x) => x.count > 0),
+          rows: rows.slice(0, 2000),
+          defaultInclude: [...DEFAULT_INCLUDED],
+          neverAdded: OUTREACH_CATEGORIES.filter((c) => !ADDABLE_CATEGORIES.includes(c)),
+        };
+      });
+    },
+  );
+
+  // One lead's campaigns and sending history, for the lead drawer.
+  app.get<{ Params: { workspaceId: string; leadId: string } }>(
+    `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId/outreach`,
+    {
+      preHandler: tools.requireSession,
+      schema: {
+        params: {
+          type: 'object',
+          properties: { workspaceId: { type: 'string', format: 'uuid' }, leadId: { type: 'string', format: 'uuid' } },
+          required: ['workspaceId', 'leadId'],
+          additionalProperties: false,
+        },
+        response: { 200: json(outreachRow), ...errors },
+      },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'leads.view', async (tx, access) => {
+        await readOnlyFromHere(tx);
+        const [row] = await outreachHistory(tx, access.workspaceId, [request.params.leadId], null);
+        if (!row) throw new AppError('lead_not_found', 'This lead does not exist in this workspace.', 404);
+        return row;
+      }),
   );
 
   // Choose lists, add or remove people. Only this explicit step changes who is in the campaign.
@@ -1104,6 +1433,15 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           ...(input.addLeadIds ? await existingLeadIds(tx, access.workspaceId, input.addLeadIds) : []),
           ...(input.addSearch ? await searchLeadIds(tx, access.workspaceId, input.addSearch, MAX_AUDIENCE + 1) : []),
         ];
+        if (input.addFrom) {
+          // Classified again now, so a review that went stale cannot add someone it no longer describes.
+          // Blocked people and people already in the campaign are never added, whatever was chosen.
+          const include = new Set(input.addFrom.include.filter((c) => ADDABLE_CATEGORIES.includes(c)));
+          const exclude = new Set(input.addFrom.excludeLeadIds ?? []);
+          const ids = await sourceLeadIds(tx, access.workspaceId, input.addFrom.source);
+          for (const h of await outreachHistory(tx, access.workspaceId, ids, campaign.id))
+            if (include.has(h.category) && !exclude.has(h.leadId)) manual.push(h.leadId);
+        }
         if (manual.length > 0) {
           added += await enroll(tx, {
             workspaceId: access.workspaceId,
@@ -1172,6 +1510,41 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const ctx = await loadContext(tx, campaign);
         return checksFor(ctx, await evaluate(tx, ctx), outbound);
       }),
+  );
+
+  // People per sending mailbox for a set of mailboxes: the builder's current (possibly unsaved) choice. The
+  // same assignment the checks, launch and worker use, over the same people; read-only and never an estimate.
+  app.get<{ Params: CampaignParams; Querystring: Record<string, string> }>(
+    `${one}/sender-distribution`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(senderDistribution), ...errors } },
+    },
+    async (request) => {
+      const raw = (request.query.mailboxIds ?? '').split(',').filter((s) => s !== '');
+      const ids = z.array(z.uuid()).max(100).safeParse(raw);
+      if (!ids.success) throw new AppError('invalid_mailboxes', 'Choose up to 100 mailboxes by their IDs.', 422);
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const leadIds = await campaignRecipientIds(tx, access.workspaceId, campaign.id);
+        const byId = new Map((await senderMailboxes(tx, access.workspaceId)).map((m) => [m.id, m]));
+        const assigned = await senderAssignment(tx, access.workspaceId, campaign.id, ids.data, { audience: leadIds });
+        const counts = ids.data.map(() => 0);
+        for (const i of assigned.values()) if (i >= 0) counts[i] = (counts[i] ?? 0) + 1;
+        // The same per-mailbox links the drafts are filled with, looked up by mailbox, never by position.
+        const { links } = await mailboxWebsiteLinks(tx, access.workspaceId);
+        return {
+          total: leadIds.length,
+          mailboxes: ids.data.map((id, i) => ({
+            id,
+            email: byId.get(id)?.email ?? null,
+            domain: byId.get(id)?.domain ?? '',
+            recipients: counts[i] ?? 0,
+            websiteLink: links.get(id) ?? null,
+          })),
+        };
+      });
+    },
   );
 
   app.get<{ Params: CampaignParams; Querystring: Record<string, string> }>(
@@ -1769,7 +2142,20 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
         const evaluated = await evaluate(tx, ctx);
-        return simulate(ctx, evaluated, scope, outbound);
+        // The simulation meets the workspace's global limits too (reads only).
+        const limits = {
+          workspaceDaily: await workspaceDailyLimit(tx, access.workspaceId),
+          globalLimits: await globalLimitsForMailboxes(
+            tx,
+            access.workspaceId,
+            ctx.senderIds.map((id, i) => ({
+              id,
+              email: ctx.senders[i]?.email ?? '',
+              domain: ctx.senders[i]?.domain ?? '',
+            })),
+          ),
+        };
+        return simulate(ctx, evaluated, scope, outbound, limits);
       });
     },
   );
@@ -1823,6 +2209,7 @@ export function simulate(
   evaluated: EvaluatedRecipient[],
   scope: 'eligible' | 'approved',
   outbound: OutboundMode = 'off',
+  limits?: { workspaceDaily: number; globalLimits: GlobalForecastLimits },
 ): SimulationResult {
   const usable = (r: EvaluatedRecipient) =>
     r.eligibility.status === 'eligible' &&
@@ -1838,6 +2225,7 @@ export function simulate(
     recipients: included.map((r) => ({ mailbox: r.senderIndex, company: r.row.personal ? null : r.row.companyGroup })),
     mailboxes,
     now: Date.now(),
+    ...(limits ?? {}),
   });
   const realReasons: string[] = [sendingExplanation(outbound)];
   if (ctx.senders.some((m) => m && !m.canSend))

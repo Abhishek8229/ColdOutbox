@@ -55,6 +55,7 @@ import {
   AppError,
   aiSettings,
   blocklistSettings,
+  analyticsSettings,
   isAppError,
   mailboxSettings,
   paymentSettings,
@@ -67,7 +68,11 @@ import { registerAuthRoutes } from './auth-routes.ts';
 import { registerBillingRoutes } from './billing-routes.ts';
 import { registerResultsRoutes } from './results-routes.ts';
 import { registerCampaignRoutes } from './campaign-routes.ts';
+import { registerWritingRoutes } from './writing-routes.ts';
+import { registerSendingActivityRoutes } from './sending-activity-routes.ts';
+import { registerOutreachResumeRoutes } from './outreach-resume-routes.ts';
 import { registerSendingRoutes } from './sending-routes.ts';
+import { registerComposeRoutes } from './compose-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
 import { postmasterFromConfig, registerPostmasterRoutes, type PostmasterRuntime } from './postmaster-routes.ts';
 import { registerProtectionRoutes } from './protection-routes.ts';
@@ -88,6 +93,7 @@ import { registerLeadRoutes } from './lead-routes.ts';
 import { registerTeamRoutes } from './team-routes.ts';
 import { registerTrackerRoutes } from './tracker-routes.ts';
 import { registerWorkspaceRoutes } from './workspace-routes.ts';
+import { registerWebsiteRoutes } from './website-routes.ts';
 
 export interface AppDependencies {
   config: ApiConfig;
@@ -512,13 +518,22 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerPostmasterRoutes(app, { config, db, boss, tools, postmaster });
   registerProtectionRoutes(app, { tools });
   registerCampaignRoutes(app, { tools, outbound: mail.settings.outbound });
+  registerWritingRoutes(app, { tools });
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
+  registerOutreachResumeRoutes(app, { tools });
+  registerSendingActivityRoutes(app, { tools });
+  registerComposeRoutes(app, { tools, outbound: mail.settings.outbound, maxLeads: config.WORKSPACE_MAX_LEADS });
   // S07: optional AI, research, labels and outcomes, and results. All AI is off unless configured.
   const ai = aiSettings(config);
   if (production && (ai.mode === 'simulated' || ai.research === 'simulated' || ai.hosted.mode === 'simulated'))
     throw new Error('Simulated AI and research cannot be used in production.');
   registerAiRoutes(app, { tools, boss, ai });
   registerResultsRoutes(app, { tools });
+  // Website attribution and Simple Analytics: off unless configured; never in the sending path.
+  const analytics = analyticsSettings(config);
+  if (production && analytics.mode === 'simulated')
+    throw new Error('Simulated website analytics cannot be used in production.');
+  registerWebsiteRoutes(app, { tools, db, analytics });
   // S08: the free trial, drafting units, purchases and payment notices. Off unless configured.
   const payments = deps.payments === undefined ? paymentsFromConfig(config) : deps.payments;
   if (production && payments?.settings.mode === 'simulated')

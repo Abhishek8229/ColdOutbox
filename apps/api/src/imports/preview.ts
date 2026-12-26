@@ -34,9 +34,14 @@ export function planOptionsFor(row: ImportRow, policy: ConflictPolicy = {}): Pla
 }
 
 export function fieldLabel(field: string): string {
-  if (field.startsWith('custom:')) return `Custom: ${field.slice(7)}`;
-  return (TARGETS as Record<string, { label: string } | undefined>)[field as ImportTarget]?.label ?? field;
+  if (field.startsWith('custom:')) return `Extra Information: ${field.slice(7)}`;
+  return (
+    (TARGETS as Record<string, { label: string } | undefined>)[field as ImportTarget]?.label ?? `Column "${field}"`
+  );
 }
+
+const labelled = (items: readonly { field: string; count: number }[]) =>
+  items.slice(0, 50).map((s) => ({ ...s, label: fieldLabel(s.field) }));
 
 export async function planFromStaged(
   tx: Transaction,
@@ -76,6 +81,9 @@ export async function buildPreview(
       mappingVersion: row.mappingVersion,
       mappingProblems: problems.map((p) => ({ code: p.code, message: MAPPING_PROBLEM_TEXT[p.code] })),
       counts: null,
+      shortened: [],
+      skipped: [],
+      repeatConflicts: [],
       conflicts: [],
       problemRows: [],
       sourceNames: [],
@@ -92,6 +100,9 @@ export async function buildPreview(
       mappingVersion: row.mappingVersion,
       mappingProblems: [{ code: 'too_many_new_names', message: tooMany }],
       counts: null,
+      shortened: [],
+      skipped: [],
+      repeatConflicts: [],
       conflicts: [],
       problemRows: [],
       sourceNames: [],
@@ -125,6 +136,9 @@ export async function buildPreview(
     mappingVersion: row.mappingVersion,
     mappingProblems: [],
     counts: plan.counts,
+    shortened: labelled(plan.shortened),
+    skipped: labelled(plan.skipped),
+    repeatConflicts: plan.repeatConflicts.slice(0, 50).map((c) => ({ ...c, label: fieldLabel(c.field) })),
     conflicts: plan.conflicts.map((c) => ({ ...c, label: fieldLabel(c.field) })),
     problemRows,
     sourceNames: [...sourceCounts.entries()]

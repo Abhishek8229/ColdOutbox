@@ -1,7 +1,15 @@
-import { LEAD_TEXT_FIELDS, TARGETS, type LeadTextField, type Priority } from './fields.ts';
+import {
+  LEAD_TEXT_FIELDS,
+  MAX_CUSTOM_FIELDS,
+  MAX_CUSTOM_TOTAL,
+  TARGETS,
+  customFieldsSize,
+  type LeadTextField,
+  type Priority,
+} from './fields.ts';
 import { mergePriorOutreach, type PriorOutreach } from './history.ts';
 import type { LeadCandidate } from './rows.ts';
-import { sameFact, truncate } from './text.ts';
+import { nameKey, sameFact, truncate } from './text.ts';
 
 /**
  * How an incoming row combines with a lead that already has the same address.
@@ -44,6 +52,8 @@ export interface MergePlan {
   filled: string[];
   replaced: string[];
   conflicts: Conflict[];
+  /** Extra Information fields not added because the lead's limit (100 fields, 100,000 characters) is reached. */
+  skipped: string[];
   notesAppended: boolean;
   changed: boolean;
 }
@@ -59,6 +69,7 @@ export function planMerge(existing: LeadRecord, incoming: LeadCandidate, policy:
     filled: [],
     replaced: [],
     conflicts: [],
+    skipped: [],
     notesAppended: false,
     changed: false,
   };
@@ -108,16 +119,42 @@ export function planMerge(existing: LeadRecord, incoming: LeadCandidate, policy:
 
   const custom = { ...existing.custom };
   let customChanged = false;
-  for (const [label, value] of Object.entries(incoming.custom)) {
+  // Labels match ignoring case and spacing, so "Company size" from one file and "company size" from
+  // another are one field; the spelling the lead already has is kept. Different labels never merge.
+  const byKey = new Map(Object.keys(custom).map((k) => [nameKey(k), k]));
+  let count = Object.keys(custom).length;
+  let size = customFieldsSize(custom);
+  for (const [incomingLabel, value] of Object.entries(incoming.custom)) {
+    const label = byKey.get(nameKey(incomingLabel)) ?? incomingLabel;
     const current = custom[label];
     if (current === undefined || current === '') {
+      const grows = current === undefined;
+      if (
+        (grows && count + 1 > MAX_CUSTOM_FIELDS) ||
+        size + (grows ? label.length : 0) + value.length > MAX_CUSTOM_TOTAL
+      ) {
+        plan.skipped.push(`custom:${label}`);
+        continue;
+      }
+      if (grows) {
+        count += 1;
+        size += label.length;
+        byKey.set(nameKey(label), label);
+      }
+      size += value.length;
       custom[label] = value;
       customChanged = true;
       plan.filled.push(`custom:${label}`);
     } else if (!sameFact(current, value)) {
       const resolution = policy.custom ?? 'keep';
+      if (resolution === 'replace' && size - current.length + value.length > MAX_CUSTOM_TOTAL) {
+        plan.skipped.push(`custom:${label}`);
+        plan.conflicts.push({ field: `custom:${label}`, existing: current, incoming: value, resolution: 'keep' });
+        continue;
+      }
       plan.conflicts.push({ field: `custom:${label}`, existing: current, incoming: value, resolution });
       if (resolution === 'replace') {
+        size += value.length - current.length;
         custom[label] = value;
         customChanged = true;
         plan.replaced.push(`custom:${label}`);

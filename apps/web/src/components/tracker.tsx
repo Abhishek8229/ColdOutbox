@@ -26,7 +26,8 @@ import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from './fields.tsx';
 import { ErrorNotice, errorText } from './common.tsx';
 import { agree, n, plural } from './leads.tsx';
-import { CloseIcon, DownloadIcon, SaveViewIcon, UserPlusIcon } from './icons.ts';
+import { CloseIcon, DownloadIcon, SaveViewIcon, TrashIcon, UserPlusIcon } from './icons.ts';
+import { useDeleteLeads } from './lead-delete.tsx';
 
 export const settingsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'lead-settings'] as const;
 
@@ -53,6 +54,8 @@ const ACTION_LABELS: Record<ActionKind, string> = {
   remove_from_list: 'Remove from a list',
   archive: 'Archive',
   restore: 'Restore from archive',
+  delete: 'Move to Recycle Bin',
+  restore_deleted: 'Restore from Recycle Bin',
   do_not_contact: 'Do not contact',
   export: 'Export as CSV',
 };
@@ -83,6 +86,10 @@ function describeAction(
       return 'archive them. Archived leads leave lists and counts until restored';
     case 'restore':
       return 'restore them from the archive. Do-not-contact entries stay as they are';
+    case 'delete':
+      return 'move them to the Recycle Bin';
+    case 'restore_deleted':
+      return 'restore them from the Recycle Bin';
     case 'do_not_contact':
       return 'put every address on the do-not-contact list. Only an owner can withdraw a manual entry, one at a time';
   }
@@ -138,7 +145,13 @@ export function BulkBar(props: BulkBarProps) {
       setListId(id);
     },
   });
-  if (count === 0) return null;
+  // Delete applies to the leads ticked by hand only, never to "every lead matching these filters".
+  const remove = useDeleteLeads(workspaceId, (result) => {
+    props.setSelected(new Set());
+    props.setAllMatching(false);
+    props.onDone(`${plural(result.willChange, 'lead')} moved to the Recycle Bin.`);
+  });
+  if (count === 0) return remove.dialog;
   const canEdit = permissions.includes('leads.edit');
   const canSuppress = permissions.includes('leads.suppress');
   const canExport = permissions.includes('leads.export');
@@ -365,6 +378,25 @@ export function BulkBar(props: BulkBarProps) {
           </button>
         )}
       </div>
+      {canEdit ? (
+        <button
+          type="button"
+          className="btn btn--danger btn--small bulkbar__delete"
+          disabled={allMatching || remove.starting}
+          title={allMatching ? 'Tick the leads to delete on each page; Delete never uses a whole filter.' : undefined}
+          aria-busy={remove.starting}
+          onClick={() => {
+            remove.start({ ids: [...selected] });
+          }}
+        >
+          <TrashIcon aria-hidden /> Delete selected ({n(selected.size)})
+        </button>
+      ) : null}
+      {allMatching && canEdit ? (
+        <span className="faint">To delete, tick the leads yourself; Delete never applies to a whole filter.</span>
+      ) : null}
+      {remove.previewError ? <p className="notice notice--error">{remove.previewError}</p> : null}
+      {remove.dialog}
       {exporting.isError ? <ErrorNotice error={exporting.error} /> : null}
       {makeList.isError ? <ErrorNotice error={makeList.error} /> : null}
       {reviewing ? (
@@ -921,7 +953,6 @@ export function LeadEditor({
   const [priority, setPriority] = useState(String(lead.priority));
   const [stageId, setStageId] = useState(lead.stageId ?? '');
   const [tags, setTags] = useState(lead.tags.map((t) => t.name).join(', '));
-  const [custom, setCustom] = useState<[string, string][]>(Object.entries(lead.customFields));
   const [saved, setSaved] = useState('');
   const baseId = useId();
   const loadFrom = (l: LeadDetail) => {
@@ -930,8 +961,14 @@ export function LeadEditor({
     setPriority(String(l.priority));
     setStageId(l.stageId ?? '');
     setTags(l.tags.map((t) => t.name).join(', '));
-    setCustom(Object.entries(l.customFields));
   };
+  // Extra Information is saved from its own section; take the newer version when nothing here is unsaved.
+  const pristine =
+    JSON.stringify(fields) === JSON.stringify(textOf(lead)) &&
+    priority === String(lead.priority) &&
+    stageId === (lead.stageId ?? '') &&
+    tags === lead.tags.map((t) => t.name).join(', ');
+  if (lead.version > version && pristine) loadFrom(lead);
   const save = useMutation({
     mutationFn: () =>
       updateLead(workspaceId, lead.id, {
@@ -943,7 +980,6 @@ export function LeadEditor({
           .split(/[,;]/)
           .map((t) => t.trim())
           .filter(Boolean),
-        customFields: Object.fromEntries(custom.filter(([k, v]) => k.trim() !== '' && v.trim() !== '')),
       }),
     onSuccess: (next) => {
       loadFrom(next);
@@ -1076,51 +1112,6 @@ export function LeadEditor({
         </div>,
       )}
       {section('Notes and category', <div className="form-grid">{(['category', 'notes'] as const).map(input)}</div>)}
-      {section(
-        'Custom fields',
-        <div className="custom-fields">
-          {custom.map(([k, v], i) => (
-            <div key={i} className="custom-fields__row">
-              <input
-                aria-label={`Custom field ${String(i + 1)} name`}
-                className="input"
-                value={k}
-                maxLength={60}
-                onChange={(e) => {
-                  setCustom(custom.map((c, j) => (j === i ? [e.target.value, c[1]] : c)));
-                }}
-              />
-              <input
-                aria-label={`Custom field ${String(i + 1)} value`}
-                className="input"
-                value={v}
-                onChange={(e) => {
-                  setCustom(custom.map((c, j) => (j === i ? [c[0], e.target.value] : c)));
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn--secondary btn--small"
-                aria-label={`Remove custom field ${String(i + 1)}${k ? ` (${k})` : ''}`}
-                onClick={() => {
-                  setCustom(custom.filter((_, j) => j !== i));
-                }}
-              >
-                Remove
-              </button>
-            </div>
-          ))}
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              setCustom([...custom, ['', '']]);
-            }}
-          >
-            Add a custom field
-          </button>
-        </div>,
-      )}
       <p className="field__hint">
         The address is this lead’s identity and cannot be edited. To correct it, add the right address as a new lead and
         archive this one.

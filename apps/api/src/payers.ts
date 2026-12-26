@@ -122,7 +122,7 @@ export function payerOptions(c: PayerContext, options: { hosted: boolean } = { h
         ? 'AI writing is turned off on this server.'
         : 'Personal keys are used only when the server runs with AI_DRAFTS=live.'
       : !c.credential
-        ? 'No Wiro key is saved for this workspace. An owner can add one under Writing and AI.'
+        ? 'No Wiro key is saved for this workspace.'
         : c.credential.lastStatus === 'auth_failed'
           ? 'Wiro refused the saved key. An owner can save it again. No other key is tried.'
           : c.credential.lastStatus === 'key_unreadable'
@@ -149,7 +149,7 @@ export function payerOptions(c: PayerContext, options: { hosted: boolean } = { h
   const trialLeft = c.balances.trial.available;
   const trialNone =
     c.balances.trial.consumed + c.balances.trial.reserved + trialLeft === 0
-      ? 'This workspace has no free trial drafts. An owner can claim the trial under Writing and AI → Credits.'
+      ? 'This workspace has no free trial drafts.'
       : trialLeft === 0
         ? c.balances.trial.reserved > 0
           ? 'The remaining free trial drafts are reserved by requests still in progress.'
@@ -174,7 +174,7 @@ export function payerOptions(c: PayerContext, options: { hosted: boolean } = { h
     paidLeft === 0
       ? c.balances.purchased.reserved > 0
         ? 'The remaining purchased units are reserved by requests still in progress.'
-        : 'This workspace has no purchased drafting units. An owner can buy a pack under Writing and AI → Credits.'
+        : 'This workspace has no purchased drafting units.'
       : null;
   const paidReason = hosted ?? spend ?? paidNone ?? paidFundingProblem(ai, c.budget);
   const purchased: PayerOption = {
@@ -229,7 +229,7 @@ export async function reserveHosted(
       'no_units',
       pool === 'trial'
         ? 'No free trial drafts are left. Write by hand, paste text, use your own key or buy drafting units.'
-        : 'No purchased drafting units are left. An owner can buy a pack under Writing and AI → Credits.',
+        : 'No purchased drafting units are left.',
       409,
     );
   const code = await budgetReserve(tx, {

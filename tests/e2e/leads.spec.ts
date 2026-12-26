@@ -60,11 +60,11 @@ test.describe('importing leads', () => {
     await expectAccessible(page);
 
     await uploadFile(page, 'synthetic.csv', FILE);
-    // Suggested columns, with an unknown heading left out until chosen.
+    // Suggested columns, with an unknown heading kept as Extra Information under its own name.
     await expect(page.getByLabel('Email', { exact: true })).toHaveValue('email');
-    await expect(page.getByLabel('Hiring Signal')).toHaveValue('ignore');
-    await page.getByLabel('Hiring Signal').selectOption('custom');
-    await page.getByLabel('Custom field name for Hiring Signal').fill('Hiring signal');
+    await expect(page.getByLabel('Hiring Signal', { exact: true })).toHaveValue('custom');
+    await expect(page.getByLabel('Extra Information name for Hiring Signal')).toHaveValue('Hiring Signal');
+    await page.getByLabel('Extra Information name for Hiring Signal').fill('Hiring signal');
     await expect(page.getByRole('button', { name: /^Import \d/ })).toBeDisabled();
     await page.getByRole('button', { name: 'Save column choices and update the preview' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'Column choices saved' })).toBeVisible();
@@ -127,7 +127,7 @@ test.describe('importing leads', () => {
     await expect(page).toHaveURL(/q=grace/);
 
     // The lead panel shows the supplier's claim separately from ColdOutbox's own checks.
-    await page.getByRole('button', { name: /Grace Hopper/ }).click();
+    await page.getByRole('button', { name: /^Grace Hopper/ }).click();
     const panel = page.getByRole('dialog', { name: 'Grace Hopper' });
     await expect(panel).toBeVisible();
     await expect(panel).toContainText('Their claim, not a ColdOutbox check');
@@ -136,7 +136,7 @@ test.describe('importing leads', () => {
     await expectAccessible(page);
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
-    await expect(page.getByRole('button', { name: /Grace Hopper/ })).toBeFocused();
+    await expect(page.getByRole('button', { name: /^Grace Hopper/ })).toBeFocused();
   });
 });
 
@@ -342,7 +342,7 @@ test.describe('working with leads', () => {
     await expect(page.getByRole('region', { name: /^Leads, 3 results/ })).toContainText('Shortlisted');
 
     // Edit one lead in the side panel.
-    await page.getByRole('button', { name: /Ada Lovelace/ }).click();
+    await page.getByRole('button', { name: /^Ada Lovelace/ }).click();
     const panel = page.getByRole('dialog', { name: 'Ada Lovelace' });
     const editor = panel.getByRole('form', { name: 'Edit lead' });
     await editor.getByLabel('Company', { exact: true }).fill('Acme Labs');
@@ -479,7 +479,15 @@ test.describe('lists from the lead table', () => {
     await sidebar.getByLabel('New list name').fill('Warm intros');
     await sidebar.getByRole('button', { name: 'Create' }).click();
     await expect(sidebar.getByRole('status').filter({ hasText: 'List “Warm intros” created' })).toBeVisible();
-    await expect(sidebar.getByRole('button', { name: /^Warm intros/ })).toBeVisible();
+    // The list's own filter, in the Lists group; its origin filter is named "Imported through Warm intros".
+    await expect(
+      sidebar.getByRole('region', { name: 'Lists' }).getByRole('button', { name: /^Warm intros/ }),
+    ).toBeVisible();
+    await expect(
+      sidebar
+        .getByRole('region', { name: 'Imported through' })
+        .getByRole('button', { name: 'Imported through Warm intros' }),
+    ).toBeVisible();
     await closeFilters(page);
 
     // One lead, from its panel.

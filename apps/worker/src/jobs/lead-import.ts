@@ -44,6 +44,7 @@ interface ImportOptions {
   sourceName: string;
   tags: string[];
   policy: ConflictPolicy;
+  destination?: { listId: string | null; listName: string | null } | undefined;
 }
 
 /**
@@ -143,6 +144,7 @@ export function createLeadImportHandler(db: Database, logger: Logger, deps: { bo
           staged,
           defaultSourceName: options.sourceName,
           extraTags: options.tags,
+          destinationListId: options.destination?.listId ?? null,
           onProgress: (done) =>
             progress(Math.min(row.rowCount, Math.round((done / Math.max(1, plan.leads.size)) * row.rowCount))),
         });
@@ -152,6 +154,17 @@ export function createLeadImportHandler(db: Database, logger: Logger, deps: { bo
           suppressionsAdded: written.suppressionsAdded,
           sourceRows: written.sourceRows,
           durationMs: Date.now() - started,
+          ...(options.destination?.listId
+            ? {
+                list: {
+                  listId: options.destination.listId,
+                  name: options.destination.listName ?? 'List',
+                  added: written.list?.added ?? 0,
+                  alreadyMembers: written.list?.alreadyMembers ?? 0,
+                  missing: written.list === null,
+                },
+              }
+            : {}),
         };
         // Refresh planner statistics in the same transaction, so they become visible together with the new rows.
         // Without them, the first searches after a large import can be planned as if the tables were empty.

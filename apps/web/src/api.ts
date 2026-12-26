@@ -1,6 +1,25 @@
 import type { z } from 'zod';
 import {
   API_PREFIX,
+  activityHistory,
+  activityRecords,
+  activityToday,
+  activityUpcoming,
+  globalLimitsView,
+  composeDraft,
+  composeDraftList,
+  composeOverview,
+  composePreview,
+  composeResult,
+  manualEmail,
+  manualEmailList,
+  manualRecipientLead,
+  manualRecipientList,
+  recipientCheck,
+  type ComposeContentInput,
+  type ComposeScheduleInput,
+  type ActivityQuery,
+  type GlobalLimitsUpdate,
   activityPage,
   authConfig,
   createdInvitation,
@@ -73,7 +92,9 @@ import {
   planView,
   recipientPage,
   recordPermissionResult,
+  senderDistribution,
   simulationResult,
+  scheduleLoad,
   type AudienceUpdateRequest,
   type SaveCampaignRequest,
   campaignRun,
@@ -101,10 +122,27 @@ import {
   sampleList,
   batchPreview,
   batchResult,
-  creditHistory,
   creditsOverview,
-  orderList,
   orderView,
+  audienceReview,
+  outreachRow,
+  performanceView,
+  websiteSettings,
+  type AnalyticsConnectRequest,
+  type AttributionRequest,
+  type AudienceSourceInput,
+  aiProgress,
+  applyStructureResult,
+  externalBatchDetail,
+  externalOverview,
+  shareFieldsView,
+  importReport,
+  structureList,
+  structureView,
+  writingPage,
+  outreachResumeResult,
+  outreachResumeView,
+  type EmailStructureInput,
 } from '@coldoutbox/contracts';
 
 /** A failed API call with the server's stable reason code when one was returned. */
@@ -607,10 +645,20 @@ export const holdCompany = (workspaceId: string, key: string, note: string) =>
 
 // Campaigns, approvals and simulation (S05). Nothing here sends.
 export const listCampaigns = (workspaceId: string) => request(`/workspaces/${workspaceId}/campaigns`, campaignList);
-export const createCampaign = (workspaceId: string, name: string, timeZone?: string) =>
+export const createCampaign = (
+  workspaceId: string,
+  name: string,
+  timeZone?: string,
+  choices: { approvalMode?: string; writingMethod?: string } = {},
+) =>
   request(`/workspaces/${workspaceId}/campaigns`, campaignDetail, {
     method: 'POST',
-    body: json({ name, ...(timeZone ? { timeZone } : {}) }),
+    body: json({ name, ...(timeZone ? { timeZone } : {}), ...choices }),
+  });
+export const deleteCampaign = (workspaceId: string, campaignId: string, expectedRevision: number) =>
+  requestNoContent(`/workspaces/${workspaceId}/campaigns/${campaignId}/delete`, {
+    method: 'POST',
+    body: json({ expectedRevision, confirm: 'delete' }),
   });
 export const getCampaign = (workspaceId: string, campaignId: string) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}`, campaignDetail);
@@ -652,6 +700,12 @@ export const updateAudience = (workspaceId: string, campaignId: string, input: A
   });
 export const getCampaignChecks = (workspaceId: string, campaignId: string) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/checks`, campaignChecks);
+/** People per mailbox for these mailboxes (the builder's current, possibly unsaved, choice). */
+export const getSenderDistribution = (workspaceId: string, campaignId: string, mailboxIds: readonly string[]) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/sender-distribution?mailboxIds=${encodeURIComponent(mailboxIds.join(','))}`,
+    senderDistribution,
+  );
 export const getRecipients = (
   workspaceId: string,
   campaignId: string,
@@ -664,7 +718,7 @@ export const editDraft = (
   campaignId: string,
   leadId: string,
   step: string,
-  input: { fingerprint: string; subject?: string; body?: string; revert?: boolean },
+  input: { fingerprint: string; subject?: string; body?: string; revert?: boolean; origin?: 'manual' | 'pasted' },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/edit`, draftView, {
     method: 'POST',
@@ -731,6 +785,12 @@ export const simulateCampaign = (workspaceId: string, campaignId: string, scope:
     method: 'POST',
     body: json({ scope }),
   });
+/** What the schedule preview plans from (eligible people by mailbox, other campaigns' work). Reads only. */
+export const getScheduleLoad = (workspaceId: string, campaignId: string, timeZone: string) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/schedule-load?timeZone=${encodeURIComponent(timeZone)}`,
+    scheduleLoad,
+  );
 export const getApprovalsOverview = (workspaceId: string) =>
   request(`/workspaces/${workspaceId}/approvals`, approvalsOverview);
 
@@ -755,6 +815,31 @@ export const setDailyLimit = (workspaceId: string, dailyLimit: number) =>
     method: 'PUT',
     body: json({ dailyLimit }),
   });
+// Global sending limits and Sending Activity. Limits are enforced by the worker; these calls read and save them.
+export const getGlobalLimits = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/sending/limits`, globalLimitsView);
+export const saveGlobalLimits = (workspaceId: string, body: GlobalLimitsUpdate) =>
+  request(`/workspaces/${workspaceId}/sending/limits`, globalLimitsView, { method: 'PUT', body: json(body) });
+export const setReportingTimeZone = (workspaceId: string, timeZone: string) =>
+  request(`/workspaces/${workspaceId}/sending/reporting-time-zone`, globalLimitsView, {
+    method: 'PUT',
+    body: json({ timeZone }),
+  });
+const activityParams = (q: Partial<ActivityQuery>) => {
+  const s = new URLSearchParams();
+  for (const [k, v] of Object.entries(q) as [string, string | number | undefined][])
+    if (v !== undefined && v !== '') s.set(k, String(v));
+  const text = s.toString();
+  return text ? `?${text}` : '';
+};
+export const getActivityToday = (workspaceId: string, q: Partial<ActivityQuery> = {}) =>
+  request(`/workspaces/${workspaceId}/sending/activity/today${activityParams(q)}`, activityToday);
+export const getActivityHistory = (workspaceId: string, q: Partial<ActivityQuery> = {}) =>
+  request(`/workspaces/${workspaceId}/sending/activity/history${activityParams(q)}`, activityHistory);
+export const getActivityUpcoming = (workspaceId: string, q: Partial<ActivityQuery> = {}) =>
+  request(`/workspaces/${workspaceId}/sending/activity/upcoming${activityParams(q)}`, activityUpcoming);
+export const getActivityRecords = (workspaceId: string, q: Partial<ActivityQuery> = {}) =>
+  request(`/workspaces/${workspaceId}/sending/activity/records${activityParams(q)}`, activityRecords);
 export const getCampaignRun = (workspaceId: string, campaignId: string) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/sending`, campaignRun);
 export const launchCampaign = (
@@ -794,6 +879,93 @@ export const dismissAllNotifications = (workspaceId: string) =>
   requestNoContent(`/workspaces/${workspaceId}/notifications/dismiss-all`, { method: 'POST' });
 export const getConversationOutbound = (workspaceId: string, conversationId: string) =>
   request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}/outbound`, conversationOutbound);
+// Compose: one manual email. The API saves drafts and records a confirmed email; only the worker sends it.
+export const getManualRecipients = (workspaceId: string, q: string) =>
+  request(
+    `/workspaces/${workspaceId}/compose/recipients${q ? `?q=${encodeURIComponent(q)}` : ''}`,
+    manualRecipientList,
+  );
+export const addManualRecipientLead = (workspaceId: string, email: string) =>
+  request(`/workspaces/${workspaceId}/compose/recipients/lead`, manualRecipientLead, {
+    method: 'POST',
+    body: json({ email }),
+  });
+export const getComposeOverview = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/compose`, composeOverview);
+export const getComposeDrafts = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/compose/drafts`, composeDraftList);
+export const getComposeDraft = (workspaceId: string, id: string) =>
+  request(`/workspaces/${workspaceId}/compose/drafts/${id}`, composeDraft);
+export const createComposeDraft = (workspaceId: string, content: ComposeContentInput) =>
+  request(`/workspaces/${workspaceId}/compose/drafts`, composeDraft, { method: 'POST', body: json({ content }) });
+export const saveComposeDraft = (
+  workspaceId: string,
+  id: string,
+  expectedRevision: number,
+  content: ComposeContentInput,
+) =>
+  request(`/workspaces/${workspaceId}/compose/drafts/${id}`, composeDraft, {
+    method: 'PUT',
+    body: json({ expectedRevision, content }),
+  });
+export const deleteComposeDraft = (workspaceId: string, id: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/compose/drafts/${id}`, { method: 'DELETE' });
+export const checkComposeRecipient = (workspaceId: string, recipient: string) =>
+  request(`/workspaces/${workspaceId}/compose/recipient`, recipientCheck, {
+    method: 'POST',
+    body: json({ recipient }),
+  });
+export const previewCompose = (
+  workspaceId: string,
+  input: { composeId: string | null; content: ComposeContentInput; schedule: ComposeScheduleInput | null },
+) => request(`/workspaces/${workspaceId}/compose/preview`, composePreview, { method: 'POST', body: json(input) });
+export const sendCompose = (
+  workspaceId: string,
+  input: {
+    composeId: string;
+    expectedRevision: number;
+    content: ComposeContentInput;
+    schedule: ComposeScheduleInput | null;
+    fingerprint: string;
+  },
+) =>
+  request(`/workspaces/${workspaceId}/compose/send`, composeResult, {
+    method: 'POST',
+    body: json({ ...input, confirm: true }),
+  });
+export const getManualEmails = (workspaceId: string, which: 'open' | 'recent') =>
+  request(`/workspaces/${workspaceId}/compose/emails?which=${which}`, manualEmailList);
+export const getManualEmail = (workspaceId: string, id: string) =>
+  request(`/workspaces/${workspaceId}/compose/emails/${id}`, manualEmail);
+export const editManualEmail = (
+  workspaceId: string,
+  id: string,
+  input: {
+    expectedRevision: number;
+    content: ComposeContentInput;
+    schedule: ComposeScheduleInput | null;
+    fingerprint: string;
+  },
+) =>
+  request(`/workspaces/${workspaceId}/compose/emails/${id}`, composeResult, {
+    method: 'PUT',
+    body: json({ ...input, confirm: true }),
+  });
+export const rescheduleManualEmail = (
+  workspaceId: string,
+  id: string,
+  expectedRevision: number,
+  schedule: ComposeScheduleInput,
+) =>
+  request(`/workspaces/${workspaceId}/compose/emails/${id}/reschedule`, composeResult, {
+    method: 'POST',
+    body: json({ expectedRevision, schedule, confirm: true }),
+  });
+export const cancelManualEmail = (workspaceId: string, id: string, expectedRevision: number) =>
+  request(`/workspaces/${workspaceId}/compose/emails/${id}/cancel`, composeResult, {
+    method: 'POST',
+    body: json({ expectedRevision, confirm: true }),
+  });
 export const sendReply = (workspaceId: string, conversationId: string, operationKey: string, body: string) =>
   request(`/workspaces/${workspaceId}/inbox/conversations/${conversationId}/reply`, queuedIntent, {
     method: 'POST',
@@ -848,20 +1020,7 @@ export const newOperationKey = (): string =>
 // Optional AI, writing samples, research, labels, outcomes, timeline and results (S07).
 // AI requests are queued for the worker with the payer chosen; nothing here approves or sends.
 export const getAiOverview = (workspaceId: string) => request(`/workspaces/${workspaceId}/ai`, aiOverview);
-export const saveAiKey = (workspaceId: string, apiKey: string, apiSecret?: string) =>
-  request(`/workspaces/${workspaceId}/ai/credential`, aiOverview, {
-    method: 'PUT',
-    body: json({ provider: 'wiro', apiKey, ...(apiSecret ? { apiSecret } : {}) }),
-  });
-export const removeAiKey = (workspaceId: string) =>
-  request(`/workspaces/${workspaceId}/ai/credential`, aiOverview, { method: 'DELETE' });
-export const setReplySuggestions = (workspaceId: string, replySuggestions: boolean) =>
-  request(`/workspaces/${workspaceId}/ai/settings`, aiOverview, { method: 'PUT', body: json({ replySuggestions }) });
 export const getSamples = (workspaceId: string) => request(`/workspaces/${workspaceId}/writing-samples`, sampleList);
-export const addSample = (workspaceId: string, title: string, body: string) =>
-  request(`/workspaces/${workspaceId}/writing-samples`, sampleList, { method: 'POST', body: json({ title, body }) });
-export const deleteSample = (workspaceId: string, sampleId: string) =>
-  request(`/workspaces/${workspaceId}/writing-samples/${sampleId}`, sampleList, { method: 'DELETE' });
 export const getDraftAi = (workspaceId: string, campaignId: string, leadId: string, step: string) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/${step}/ai`, draftAiPreview);
 export const generateDraft = (
@@ -883,33 +1042,29 @@ export const checkAiTask = (workspaceId: string, taskId: string) =>
 // Free trial, drafting units, purchases and batch AI drafts (S08). Units are added only after the
 // payment provider confirms a payment to the server; nothing here grants units by itself.
 export const getCredits = (workspaceId: string) => request(`/workspaces/${workspaceId}/credits`, creditsOverview);
-export const getCreditHistory = (workspaceId: string) =>
-  request(`/workspaces/${workspaceId}/credits/history`, creditHistory);
-export const claimTrial = (workspaceId: string) =>
-  request(`/workspaces/${workspaceId}/credits/trial`, creditsOverview, {
-    method: 'POST',
-    body: json({ confirm: true }),
-  });
-export const resolveAiTask = (workspaceId: string, taskId: string) =>
-  request(`/workspaces/${workspaceId}/ai/tasks/${taskId}/resolve`, aiTaskView, { method: 'POST' });
-export const getOrders = (workspaceId: string) => request(`/workspaces/${workspaceId}/billing/orders`, orderList);
 export const getOrder = (workspaceId: string, orderId: string) =>
   request(`/workspaces/${workspaceId}/billing/orders/${orderId}`, orderView);
-export const startCheckout = (workspaceId: string, packId: string, operationKey: string) =>
-  request(`/workspaces/${workspaceId}/billing/checkout`, orderView, {
-    method: 'POST',
-    body: json({ packId, operationKey, confirm: true }),
-  });
-export const checkOrder = (workspaceId: string, orderId: string) =>
-  request(`/workspaces/${workspaceId}/billing/orders/${orderId}/check`, orderView, { method: 'POST' });
-export const cancelOrder = (workspaceId: string, orderId: string) =>
-  request(`/workspaces/${workspaceId}/billing/orders/${orderId}/cancel`, orderView, { method: 'POST' });
-export const getAiBatch = (workspaceId: string, campaignId: string, step: string) =>
-  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/ai-batch?step=${encodeURIComponent(step)}`, batchPreview);
+export const getAiBatch = (
+  workspaceId: string,
+  campaignId: string,
+  step: string,
+  options: { leadIds?: string[]; replace?: boolean } = {},
+) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/ai-batch?step=${encodeURIComponent(step)}${options.leadIds?.length ? `&leadIds=${options.leadIds.join(',')}` : ''}${options.replace ? '&replace=1' : ''}`,
+    batchPreview,
+  );
 export const startAiBatch = (
   workspaceId: string,
   campaignId: string,
-  input: { step: string; payer: string; expectedCount: number; operationKey: string },
+  input: {
+    step: string;
+    payer: string;
+    expectedCount: number;
+    operationKey: string;
+    leadIds?: string[];
+    replace?: boolean;
+  },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/ai-batch`, batchResult, {
     method: 'POST',
@@ -967,3 +1122,128 @@ export const getResultContacts = (
   workspaceId: string,
   params: { campaignId?: string; mailboxId?: string; from?: string; to?: string; filter?: string; page?: number },
 ) => request(`/workspaces/${workspaceId}/results/contacts${resultsQueryString(params)}`, resultContactsPage);
+
+// Final revamp: audience review, outreach history, website attribution and analytics
+export const reviewAudience = (workspaceId: string, campaignId: string, source: AudienceSourceInput) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/audience/review`, audienceReview, {
+    method: 'POST',
+    body: json(source),
+  });
+export const getLeadOutreach = (workspaceId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/outreach`, outreachRow);
+export const getWebsiteSettings = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/website`, websiteSettings);
+export const saveAttribution = (workspaceId: string, input: AttributionRequest) =>
+  request(`/workspaces/${workspaceId}/website/attribution`, websiteSettings, { method: 'PUT', body: json(input) });
+export const setAttributionCode = (workspaceId: string, mailboxId: string, code: string) =>
+  request(`/workspaces/${workspaceId}/website/codes/${mailboxId}`, websiteSettings, {
+    method: 'PUT',
+    body: json({ code }),
+  });
+/** Mailbox-level website attribution: turn on (or change) one mailbox's own website link. */
+export const setMailboxWebsiteLink = (workspaceId: string, mailboxId: string, url: string) =>
+  request(`/workspaces/${workspaceId}/website/mailboxes/${mailboxId}/link`, websiteSettings, {
+    method: 'PUT',
+    body: json({ url }),
+  });
+export const disableMailboxWebsiteLink = (workspaceId: string, mailboxId: string) =>
+  request(`/workspaces/${workspaceId}/website/mailboxes/${mailboxId}/link`, websiteSettings, { method: 'DELETE' });
+export const connectAnalytics = (workspaceId: string, input: AnalyticsConnectRequest) =>
+  request(`/workspaces/${workspaceId}/website/analytics`, websiteSettings, { method: 'PUT', body: json(input) });
+export const disconnectAnalytics = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/website/analytics`, websiteSettings, { method: 'DELETE' });
+export const refreshAnalytics = (workspaceId: string) =>
+  request(`/workspaces/${workspaceId}/website/analytics/refresh`, websiteSettings, { method: 'POST' });
+export const getPerformance = (workspaceId: string, days: number) =>
+  request(`/workspaces/${workspaceId}/results/performance?days=${String(days)}`, performanceView);
+
+// Writing methods, structures and External AI (final revamp, round 2). Nothing here approves or sends.
+export const getStructures = (workspaceId: string) => request(`/workspaces/${workspaceId}/structures`, structureList);
+export const createStructure = (workspaceId: string, input: EmailStructureInput) =>
+  request(`/workspaces/${workspaceId}/structures`, structureView, { method: 'POST', body: json(input) });
+export const updateStructureById = (workspaceId: string, id: string, input: EmailStructureInput) =>
+  request(`/workspaces/${workspaceId}/structures/${id}`, structureView, { method: 'PUT', body: json(input) });
+export const deleteStructure = (workspaceId: string, id: string) =>
+  requestNoContent(`/workspaces/${workspaceId}/structures/${id}`, { method: 'DELETE' });
+export const getWritingPage = (
+  workspaceId: string,
+  campaignId: string,
+  params: { page?: number; q?: string; filter?: string },
+) => request(`/workspaces/${workspaceId}/campaigns/${campaignId}/writing${campaignQuery(params)}`, writingPage);
+export const applyStructure = (
+  workspaceId: string,
+  campaignId: string,
+  input: {
+    scope: 'missing' | 'selected' | 'all';
+    leadIds?: string[];
+    steps: string[];
+    replace?: boolean;
+    expectedRevision: number;
+  },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/writing/apply`, applyStructureResult, {
+    method: 'POST',
+    body: json(input),
+  });
+export const getExternalOverview = (workspaceId: string, campaignId: string, batchSize: number, include: string) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/external?batchSize=${String(batchSize)}&include=${encodeURIComponent(include)}`,
+    externalOverview,
+  );
+export const createExternalBatch = (
+  workspaceId: string,
+  campaignId: string,
+  input: { batchSize: number; include: string; retryOf?: string; expectedRevision: number },
+) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/external/batches`, externalBatchDetail, {
+    method: 'POST',
+    body: json(input),
+  });
+/** The field picker: coverage, privacy, a size estimate and a sample, computed on the server. */
+export const getShareFields = (
+  workspaceId: string,
+  campaignId: string,
+  query: {
+    writer: 'external' | 'builtin';
+    batchSize?: number;
+    include?: string;
+    selection?: { fields: readonly string[]; extraFields: readonly string[] };
+  },
+) => {
+  const p = new URLSearchParams({ writer: query.writer });
+  if (query.batchSize) p.set('batchSize', String(query.batchSize));
+  if (query.include) p.set('include', query.include);
+  if (query.selection) {
+    p.set('fields', query.selection.fields.join(','));
+    p.set('extra', JSON.stringify(query.selection.extraFields));
+  }
+  return request(`/workspaces/${workspaceId}/campaigns/${campaignId}/share-fields?${p.toString()}`, shareFieldsView);
+};
+/** Steps deleting a lead cancelled, and whether each could go out again now (after a restore). */
+export const getOutreachResume = (workspaceId: string, leadId: string) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/outreach-resume`, outreachResumeView);
+/** Resume exactly these cancelled steps, each as a new linked message; repeated requests write nothing new. */
+export const resumeOutreach = (workspaceId: string, leadId: string, intentIds: string[]) =>
+  request(`/workspaces/${workspaceId}/leads/${leadId}/outreach-resume`, outreachResumeResult, {
+    method: 'POST',
+    body: json({ intentIds }),
+  });
+export const getExternalBatch = (workspaceId: string, campaignId: string, batchId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/external/batches/${batchId}`, externalBatchDetail);
+export const readExternalAnswer = (
+  workspaceId: string,
+  campaignId: string,
+  batchId: string,
+  input: { raw: string; replace?: boolean },
+  write: boolean,
+) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/external/batches/${batchId}/${write ? 'import' : 'validate'}`,
+    importReport,
+    { method: 'POST', body: json(input) },
+  );
+export const getAiProgress = (workspaceId: string, campaignId: string, taskIds: string[]) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/ai-progress`, aiProgress, {
+    method: 'POST',
+    body: json({ taskIds }),
+  });

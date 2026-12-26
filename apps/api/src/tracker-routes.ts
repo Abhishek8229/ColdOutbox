@@ -26,7 +26,10 @@ import {
   EMAIL_PROBLEM_TEXT,
   FIELD_LABELS,
   LEAD_TEXT_FIELDS,
+  MAX_CUSTOM_FIELDS,
   MAX_CUSTOM_LABEL,
+  MAX_CUSTOM_TOTAL,
+  MAX_CUSTOM_VALUE,
   PRIORITY_LABELS,
   TARGETS,
   activityReason,
@@ -36,7 +39,9 @@ import {
   csvLine,
   CSV_BOM,
   customFieldLabel,
+  customFieldsSize,
   hostFromInput,
+  nameKey,
   parseEmail,
   splitTags,
   type LeadTextField,
@@ -45,6 +50,7 @@ import {
 import {
   Conflict,
   applyBulk,
+  deletionImpact,
   countWorkspaceLeads,
   countSelection,
   createList,
@@ -152,6 +158,8 @@ const ACTION_TEXT: Record<BulkAction['type'], string> = {
   remove_from_list: 'Removed from a list',
   archive: 'Archived',
   restore: 'Restored',
+  delete: 'Moved to the Recycle Bin',
+  restore_deleted: 'Restored from the Recycle Bin',
   do_not_contact: 'Marked do not contact',
 };
 
@@ -180,8 +188,56 @@ async function describeBulkAction(tx: Transaction, workspaceId: string, action: 
   }
 }
 
+/** Deleting applies only to leads a person ticked one by one, never to a whole filter. */
+function onlyChosenLeads(action: BulkAction, selection: { kind: string }): void {
+  if (action.type === 'delete' && selection.kind !== 'ids')
+    throw new AppError(
+      'delete_needs_ids',
+      'Choose the leads to delete one by one; Delete never applies to a whole filter.',
+      422,
+    );
+}
+
 /** Which permission a bulk change needs. Stopping contact is its own permission. */
 const ACTION_PERMISSION = (action: BulkAction) => (action.type === 'do_not_contact' ? 'leads.suppress' : 'leads.edit');
+
+/**
+ * Extra Information from the lead editor: labels tidied (1–60 characters), values cleaned, blank
+ * pairs dropped, and the same limits as an import (100 fields, 5,000 characters each, 100,000 in
+ * all), refused with a plain reason instead of being cut. Two labels that differ only in case are one.
+ */
+export function cleanExtraInformation(input: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const [k, v] of Object.entries(input)) {
+    const label = customFieldLabel(k).slice(0, MAX_CUSTOM_LABEL);
+    const value = cleanText(v);
+    if (label === '' || value === '') continue;
+    if (seen.has(nameKey(label)))
+      throw new AppError('extra_label_twice', `Two Extra Information fields are called "${label}". Rename one.`, 422);
+    seen.add(nameKey(label));
+    if (value.length > MAX_CUSTOM_VALUE)
+      throw new AppError(
+        'value_too_long',
+        `"${label}" can be at most ${MAX_CUSTOM_VALUE.toLocaleString('en')} characters.`,
+        422,
+      );
+    out[label] = value;
+  }
+  if (Object.keys(out).length > MAX_CUSTOM_FIELDS)
+    throw new AppError(
+      'too_many_extra',
+      `A lead can have at most ${String(MAX_CUSTOM_FIELDS)} Extra Information fields.`,
+      422,
+    );
+  if (customFieldsSize(out) > MAX_CUSTOM_TOTAL)
+    throw new AppError(
+      'extra_too_large',
+      `A lead's Extra Information can be at most ${MAX_CUSTOM_TOTAL.toLocaleString('en')} characters in all.`,
+      422,
+    );
+  return out;
+}
 
 /** Field values from a form: tidied, blank means "no value", domains normalised. */
 function cleanFields(
@@ -595,7 +651,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId`,
     {
       preHandler: tools.requireSession,
-      bodyLimit: 128 * 1024,
+      bodyLimit: 640 * 1024,
       schema: {
         params: leadParams,
         body: jsonInput(updateLeadRequest),
@@ -605,13 +661,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     async (request) => {
       const input = updateLeadRequest.parse(request.body);
       const fields = input.fields ? cleanFields(input.fields) : undefined;
-      const custom = input.customFields
-        ? Object.fromEntries(
-            Object.entries(input.customFields)
-              .map(([k, v]) => [customFieldLabel(k).slice(0, MAX_CUSTOM_LABEL), cleanText(v)] as const)
-              .filter(([k, v]) => k !== '' && v !== ''),
-          )
-        : undefined;
+      const custom = input.customFields ? cleanExtraInformation(input.customFields) : undefined;
       const tags = input.tags ? [...new Set(input.tags.flatMap((t) => splitTags(t).tags))].slice(0, 50) : undefined;
       return tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', (tx, access) =>
         conflictToHttp(async () => {
@@ -734,6 +784,12 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
           sourceName: 'Added by hand',
         });
         if (result.kind === 'exists') {
+          if (result.deleted)
+            throw new AppError(
+              'lead_in_recycle_bin',
+              'A lead with this address is in the Recycle Bin. Restore it from the Recycle Bin instead of adding it again.',
+              409,
+            );
           throw new AppError('lead_exists', 'A lead with this address already exists. Open it to add details.', 409);
         }
         await record(tx, request, access, {
@@ -769,8 +825,16 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     async (request) => {
       const input = bulkPreviewRequest.parse(request.body);
       const action = toAction(input.action);
+      onlyChosenLeads(action, input.selection);
       return tools.inWorkspace(request, request.params.workspaceId, ACTION_PERMISSION(action), (tx, access) =>
-        conflictToHttp(() => previewBulk(tx, access.workspaceId, toSelection(input.selection), action)),
+        conflictToHttp(async () => {
+          const selection = toSelection(input.selection);
+          const preview = await previewBulk(tx, access.workspaceId, selection, action);
+          // Deleting: what it would stop, shown in the confirmation before anything changes.
+          return action.type === 'delete'
+            ? { ...preview, impact: await deletionImpact(tx, access.workspaceId, selection) }
+            : preview;
+        }),
       );
     },
   );
@@ -786,6 +850,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     async (request) => {
       const input = bulkRequest.parse(request.body);
       const action = toAction(input.action);
+      onlyChosenLeads(action, input.selection);
       return tools.inWorkspace(request, request.params.workspaceId, ACTION_PERMISSION(action), (tx, access) =>
         conflictToHttp(async () => {
           const result = await applyBulk(tx, {
@@ -798,7 +863,14 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
           });
           const what = await describeBulkAction(tx, access.workspaceId, action);
           const eventId = await record(tx, request, access, {
-            action: action.type === 'do_not_contact' ? 'leads.do_not_contact' : 'leads.bulk_changed',
+            action:
+              action.type === 'do_not_contact'
+                ? 'leads.do_not_contact'
+                : action.type === 'delete'
+                  ? 'leads.deleted'
+                  : action.type === 'restore_deleted'
+                    ? 'leads.restored'
+                    : 'leads.bulk_changed',
             reason:
               action.type === 'do_not_contact'
                 ? activityReason.doNotContact(result.willChange)
@@ -806,7 +878,18 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             subjectType: 'leads',
             subjectId: access.workspaceId,
             subjectLabel: counted(result.matched, 'lead'),
-            details: { action: action.type, matched: String(result.matched), changed: String(result.willChange) },
+            details: {
+              action: action.type,
+              matched: String(result.matched),
+              changed: String(result.willChange),
+              ...(result.stopped
+                ? {
+                    cancelled: String(result.stopped.cancelled),
+                    held: String(result.stopped.held),
+                    inFlight: String(result.stopped.inFlight),
+                  }
+                : {}),
+            },
           });
           // The same event appears in the history of every lead it changed, in the same transaction.
           await linkLeadsToActivity(tx, access.workspaceId, eventId, result.changedIds);
@@ -815,6 +898,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
             willChange: result.willChange,
             unchanged: result.unchanged,
             selectionKey: result.selectionKey,
+            ...(result.stopped ? { stopped: result.stopped } : {}),
           };
         }),
       );

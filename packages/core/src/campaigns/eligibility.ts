@@ -43,7 +43,10 @@ export const ELIGIBILITY_TEXT: Record<EligibilityReason | RecipientWarning, { la
     explanation:
       'The address is on the workspace do-not-contact list (an opt-out, an imported refusal, a permanent delivery failure or a person’s decision). No approval can override it.',
   },
-  archived: { label: 'Archived lead', explanation: 'The lead is in the recycle bin. Restore it to include it.' },
+  archived: {
+    label: 'Archived or deleted lead',
+    explanation: 'The lead is archived or in the Recycle Bin. Restore it to include it; nothing restarts on its own.',
+  },
   prior_refusal: {
     label: 'Refused before',
     explanation: 'The imported history says this person was not interested. Earlier refusals stay excluded.',

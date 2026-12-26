@@ -97,8 +97,9 @@ describe('uploading and reviewing', () => {
       'tags',
       'supplierVerification',
     ]);
-    // Unknown headings are left out until a person chooses (unknown fields are opt-in).
-    expect(detail.mapping.at(-1)?.target).toBe('ignore');
+    // Unknown headings are kept as Extra Information by default; discarding is a person's own choice.
+    expect(detail.mapping.at(-1)).toEqual({ target: 'custom', customLabel: 'Hiring Signal' });
+    expect(detail.suggestions.at(-1)?.confidence).toBe('extra');
     expect(detail.sample[0]?.[0]).toBe('ada@acme.example');
     expect((await queryLeads(owner.browser, owner.ws)).total).toBe(0);
   });

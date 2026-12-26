@@ -620,3 +620,53 @@ export async function saveFolderPosition(
       last_synced_at = case when ${position.nextLink === null && !position.reset} then now() else last_synced_at end
      where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and folder_id = ${folderId}`);
 }
+
+/**
+ * Manual emails (Compose) this mailbox handed to the provider, among the threads and Message-IDs of a batch:
+ * their own sent copy and the replies to them are kept, even when the recipient is not a lead. Matched only
+ * by the provider thread, the message's own IDs and reply headers, never by an address alone.
+ */
+export async function manualSentMatches(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  batch: { threadIds: string[]; messageIds: string[]; providerIds: string[] },
+): Promise<{ threads: Set<string>; messageIds: Set<string>; providerIds: Set<string> }> {
+  const empty = { threads: new Set<string>(), messageIds: new Set<string>(), providerIds: new Set<string>() };
+  if (batch.threadIds.length + batch.messageIds.length + batch.providerIds.length === 0) return empty;
+  const rows = await tx.execute<{
+    provider_thread_id: string | null;
+    internet_message_id: string | null;
+    provider_message_id: string | null;
+  }>(sql`
+    select provider_thread_id, internet_message_id, provider_message_id from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and kind = 'manual'
+       and status in ('accepted', 'sent', 'unknown')
+       and (provider_thread_id = any(${sql.param(batch.threadIds)}::text[])
+         or internet_message_id = any(${sql.param(batch.messageIds)}::text[])
+         or provider_message_id = any(${sql.param(batch.providerIds)}::text[]))`);
+  for (const r of rows.rows) {
+    if (r.provider_thread_id) empty.threads.add(r.provider_thread_id);
+    if (r.internet_message_id) empty.messageIds.add(r.internet_message_id);
+    if (r.provider_message_id) empty.providerIds.add(r.provider_message_id);
+  }
+  return empty;
+}
+
+/** Link confirmed manual emails to the conversation their sent copy was kept in (once). */
+export async function linkManualConversations(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+): Promise<number> {
+  const res = await tx.execute(sql`
+    update coldoutbox.send_intents i set conversation_id = m.conversation_id, updated_at = now()
+      from coldoutbox.mail_messages m
+     where i.workspace_id = ${workspaceId} and i.mailbox_id = ${mailboxId} and i.kind = 'manual'
+       and i.conversation_id is null and i.status in ('accepted', 'sent', 'unknown')
+       and m.workspace_id = i.workspace_id and m.mailbox_id = i.mailbox_id and m.direction = 'outbound'
+       and m.conversation_id is not null and m.removed_at is null
+       and (m.provider_message_id = i.provider_message_id
+            or (i.internet_message_id is not null and m.internet_message_id = i.internet_message_id))`);
+  return res.rowCount ?? 0;
+}

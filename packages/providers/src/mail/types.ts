@@ -215,6 +215,12 @@ export interface OutboundMessage {
   messageId: string;
   /** RFC 8058 one-click opt-out. Only where the provider lets ColdOutbox set the header (Gmail). */
   listUnsubscribe: string | null;
+  /**
+   * Optional HTML alternative with the same text, only when website
+   * attribution links the workspace's own website. Plain links and text only:
+   * no images, styles, scripts or hidden content.
+   */
+  html?: string | null;
 }
 
 export interface SendResult {

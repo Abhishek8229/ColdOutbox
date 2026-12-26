@@ -81,7 +81,7 @@ export type AiFailure = (typeof AI_FAILURES)[number];
 export const AI_FAILURE_TEXT: Record<AiFailure, string> = {
   ai_off: 'AI writing is turned off on this server.',
   payer_unavailable: 'The chosen way to pay is not available. Nothing was sent to a provider.',
-  credential_missing: 'No provider key is saved for this workspace. An owner can add one under Writing and AI.',
+  credential_missing: 'No provider key is saved for this workspace.',
   credential_unreadable: 'The saved provider key could not be opened. An owner can save it again.',
   auth_failed: 'The provider refused the key. No other key or account was tried.',
   rate_limited: 'The provider asked to slow down. Try again in a few minutes.',

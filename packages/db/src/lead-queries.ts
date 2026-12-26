@@ -43,7 +43,8 @@ export type AttentionFilter = (typeof ATTENTION_FILTERS)[number];
 
 export interface LeadFilter {
   search?: string;
-  archived?: 'exclude' | 'only' | 'include';
+  /** exclude: active leads. only: the Archive. include: active and archived. deleted: the Recycle Bin. */
+  archived?: 'exclude' | 'only' | 'include' | 'deleted';
   importIds?: string[];
   sourceIds?: string[];
   tagIds?: string[];
@@ -65,6 +66,10 @@ export interface LeadFilter {
   /** Leads with no stage chosen yet. */
   noStage?: boolean;
   listIds?: string[];
+  /** Leads first imported into one of these lists (their original source). */
+  originListIds?: string[];
+  /** Leads in one of these campaigns now. */
+  campaignIds?: string[];
   /** Added by later stages' filters. */
   extra?: SQL[];
 }
@@ -121,7 +126,9 @@ export function leadWhere(workspaceId: string, filter: LeadFilter): SQL {
   const parts: SQL[] = [sql`l.workspace_id = ${workspaceId}`];
   const archived = filter.archived ?? 'exclude';
   if (archived === 'exclude') parts.push(sql`l.archived_at is null`);
-  if (archived === 'only') parts.push(sql`l.archived_at is not null`);
+  if (archived === 'only') parts.push(sql`l.archived_at is not null and l.deleted_at is null`);
+  if (archived === 'include') parts.push(sql`l.deleted_at is null`);
+  if (archived === 'deleted') parts.push(sql`l.deleted_at is not null`);
   for (const word of (filter.search ?? '').trim().split(/\s+/).filter(Boolean).slice(0, 8)) {
     parts.push(sql`l.search_text like ${like(word)}`);
   }
@@ -179,6 +186,14 @@ export function leadWhere(workspaceId: string, filter: LeadFilter): SQL {
     parts.push(sql`l.id in (select m.lead_id from coldoutbox.list_members m
       where m.workspace_id = ${workspaceId} and m.list_id = any(${uuidArray(filter.listIds)}))`);
   }
+  if (filter.originListIds?.length) {
+    parts.push(sql`l.first_import_id in (select i.id from coldoutbox.imports i
+      where i.workspace_id = ${workspaceId} and i.options->'destination'->>'listId' = any(${textArray(filter.originListIds)}))`);
+  }
+  if (filter.campaignIds?.length) {
+    parts.push(sql`l.id in (select e.lead_id from coldoutbox.campaign_enrollments e
+      where e.workspace_id = ${workspaceId} and e.removed_at is null and e.campaign_id = any(${uuidArray(filter.campaignIds)}))`);
+  }
   for (const extra of filter.extra ?? []) parts.push(extra);
   return sql.join(parts, sql` and `);
 }
@@ -235,6 +250,7 @@ export interface LeadListRow {
   prior_follow_up_1_on: string | null;
   prior_follow_up_2_on: string | null;
   archived_at: string | null;
+  deleted_at: string | null;
   created_at: string;
   updated_at: string;
   version: number;
@@ -252,6 +268,12 @@ export interface LeadListRow {
   stage_id: string | null;
   stage: string | null;
   lists: string[] | null;
+  /** How the lead first arrived: the import's destination (list or campaign) or file name. */
+  origin_kind: 'list' | 'campaign' | 'file' | 'manual';
+  origin_label: string | null;
+  origin_import_id: string | null;
+  /** Campaigns the lead is in now (not removed), by name. */
+  campaigns: string[] | null;
 }
 
 /** Columns every list query returns. Later stages add their own (stage, lists, domain checks). */
@@ -262,7 +284,7 @@ export const LIST_COLUMNS = sql`
   to_char(l.prior_initial_on, 'YYYY-MM-DD') as prior_initial_on,
   to_char(l.prior_follow_up_1_on, 'YYYY-MM-DD') as prior_follow_up_1_on,
   to_char(l.prior_follow_up_2_on, 'YYYY-MM-DD') as prior_follow_up_2_on,
-  l.archived_at::text as archived_at, l.created_at::text as created_at, l.updated_at::text as updated_at, l.version,
+  l.archived_at::text as archived_at, l.deleted_at::text as deleted_at, l.created_at::text as created_at, l.updated_at::text as updated_at, l.version,
   exists (select 1 from coldoutbox.suppressions s
     where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null) as suppressed,
   ${ON_HOLD_SQL} as on_hold,
@@ -285,7 +307,16 @@ export const LIST_COLUMNS = sql`
   l.stage_id, (select s.name from coldoutbox.lead_stages s where s.workspace_id = l.workspace_id and s.id = l.stage_id) as stage,
   (select array_agg(g.name order by g.name_key) from coldoutbox.list_members m
      join coldoutbox.lead_lists g on g.workspace_id = m.workspace_id and g.id = m.list_id
-    where m.workspace_id = l.workspace_id and m.lead_id = l.id) as lists`;
+    where m.workspace_id = l.workspace_id and m.lead_id = l.id) as lists,
+  case when l.first_import_id is null then 'manual'
+       when fi.options->'destination'->>'listName' is not null then 'list'
+       when fi.options->'destination'->>'campaignName' is not null then 'campaign'
+       else 'file' end as origin_kind,
+  coalesce(fi.options->'destination'->>'listName', fi.options->'destination'->>'campaignName', fi.file_name) as origin_label,
+  l.first_import_id as origin_import_id,
+  (select array_agg(c.name order by c.name) from coldoutbox.campaign_enrollments e
+     join coldoutbox.campaigns c on c.workspace_id = e.workspace_id and c.id = e.campaign_id
+    where e.workspace_id = l.workspace_id and e.lead_id = l.id and e.removed_at is null and c.deleted_at is null) as campaigns`;
 
 export interface LeadPage {
   rows: LeadListRow[];
@@ -311,6 +342,7 @@ export async function queryLeads(
   const rows = await tx.execute<LeadListRow & Record<string, unknown>>(sql`
     select ${columns} from coldoutbox.leads l
       left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
+      left join coldoutbox.imports fi on fi.workspace_id = l.workspace_id and fi.id = l.first_import_id
      where ${where}
      order by ${leadOrder(query.sort, query.direction)}
      limit ${pageSize} offset ${(page - 1) * pageSize}`);

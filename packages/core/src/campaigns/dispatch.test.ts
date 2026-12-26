@@ -24,6 +24,8 @@ const zero: LimitCounts = {
 };
 const policy = {
   workspaceDaily: 100,
+  mailboxDaily: 200,
+  domainDaily: 600,
   campaign: { mailboxDaily: 30, domainDaily: 90, campaignDaily: 270, companyDaily: 3 },
 };
 
@@ -40,7 +42,12 @@ describe('dispatch rules', () => {
     ).toBeNull();
     expect(limitReached({ ...zero, contact: 1 }, policy)).toBe('contact');
     // Manual replies and tests meet the workspace and platform limits only.
-    expect(limitReached({ ...zero, campaign: 5000, contact: 3 }, { workspaceDaily: 100, campaign: null })).toBeNull();
+    expect(
+      limitReached(
+        { ...zero, campaign: 5000, contact: 3 },
+        { workspaceDaily: 100, mailboxDaily: 200, domainDaily: 600, campaign: null },
+      ),
+    ).toBeNull();
   });
 
   it('keeps gradual sending off by default, inside the campaign limit, and frozen after a warning', () => {

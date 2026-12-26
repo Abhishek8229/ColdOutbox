@@ -6,6 +6,8 @@ import { isPlausibleGoogleClientId } from '@coldoutbox/providers';
 import {
   aiConfigProblems,
   aiEnvShape,
+  analyticsConfigProblems,
+  analyticsEnvShape,
   blocklistConfigProblems,
   blocklistEnvShape,
   commonEnvShape,
@@ -86,6 +88,8 @@ export const apiEnvShape = {
   ...paymentsEnvShape,
   /** Google Postmaster Tools (S10): off, simulated or live, read-only. Same as the worker's. */
   ...postmasterEnvShape,
+  /** Website analytics (Simple Analytics): off, simulated or live (each workspace's own key). API only. */
+  ...analyticsEnvShape,
 
   /**
    * S09 abuse controls: limits per workspace for each kind of sensitive
@@ -169,6 +173,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
       problems.push(...blocklistConfigProblems(c, c.APP_ENV));
       problems.push(...aiConfigProblems(c, c.APP_ENV));
       problems.push(...postmasterConfigProblems(c, c.APP_ENV));
+      problems.push(...analyticsConfigProblems(c, c.APP_ENV));
       problems.push(...paymentsConfigProblems(c, c.APP_ENV, parseCreditPacks(c.CREDIT_PACKS).problems));
       if (c.WEB_DIST_DIR !== undefined && !existsSync(c.WEB_DIST_DIR))
         problems.push('WEB_DIST_DIR: directory does not exist');

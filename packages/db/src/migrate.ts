@@ -239,6 +239,11 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
       (t) =>
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
+    // Final revamp: saved structures are removed by marking them, and External AI batches are kept.
+    ...['email_structures', 'campaign_external_batches'].map(
+      (t) =>
+        `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
+    ),
     // After a large import the worker refreshes planner statistics (ANALYZE) on the lead tables,
     // so the first searches do not run on empty statistics. It calls an owner-owned function for
     // that (migration 0013) instead of holding MAINTAIN, which would also allow VACUUM FULL,

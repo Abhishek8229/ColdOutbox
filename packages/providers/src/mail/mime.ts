@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { headerSafe } from '@coldoutbox/core';
 import type { OutboundMessage } from './types.ts';
 
@@ -35,6 +36,9 @@ const messageIdList = (ids: string[]) =>
     .join(' ');
 
 export function buildMime(m: OutboundMessage): string {
+  // Website attribution only: the same text as plain text and as simple HTML, so the website's
+  // name stays as written and still links with the mailbox's code. Random boundary, never per recipient.
+  const boundary = m.html ? `=_alt_${randomBytes(12).toString('hex')}` : null;
   const lines = [
     `From: ${mailbox(m.from.address, m.from.name)}`,
     `To: ${mailbox(m.to, null)}`,
@@ -42,8 +46,9 @@ export function buildMime(m: OutboundMessage): string {
     `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
     `Message-ID: ${messageIdList([m.messageId])}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
-    'Content-Transfer-Encoding: base64',
+    ...(boundary
+      ? [`Content-Type: multipart/alternative; boundary="${boundary}"`]
+      : ['Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64']),
   ];
   const inReplyTo = m.inReplyTo ? messageIdList([m.inReplyTo]) : '';
   if (inReplyTo) lines.push(`In-Reply-To: ${inReplyTo}`);
@@ -55,6 +60,16 @@ export function buildMime(m: OutboundMessage): string {
   ) {
     lines.push(`List-Unsubscribe: <${m.listUnsubscribe}>`, 'List-Unsubscribe-Post: List-Unsubscribe=One-Click');
   }
-  const body = Buffer.from(m.body.replace(/\r?\n/g, '\r\n'), 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
-  return `${lines.join('\r\n')}\r\n\r\n${body}\r\n`;
+  const encode = (v: string) =>
+    Buffer.from(v.replace(/\r?\n/g, '\r\n'), 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
+  if (!boundary || !m.html) return `${lines.join('\r\n')}\r\n\r\n${encode(m.body)}\r\n`;
+  const part = (type: string, value: string) =>
+    [
+      `--${boundary}`,
+      `Content-Type: ${type}; charset="UTF-8"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      encode(value),
+    ].join('\r\n');
+  return `${lines.join('\r\n')}\r\n\r\n${part('text/plain', m.body)}\r\n${part('text/html', m.html)}\r\n--${boundary}--\r\n`;
 }

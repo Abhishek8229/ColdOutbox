@@ -17,6 +17,7 @@ import { acknowledgeWarning, decideDraft, editDraft, getDraft, recordPermission,
 import { workspaceKey } from './AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDate, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { InlineIssues, ProblemList, fixLink, focusField } from './draft-problems.tsx';
 import { AiDraftPanel, VersionInputs } from './campaign-writing.tsx';
 import { AlertIcon, BanIcon, CheckIcon, CircleXIcon, ClockIcon, WarnIcon } from './icons.ts';
 import { Badge, formatDay, n, plural, type Tone } from './leads.tsx';
@@ -142,12 +143,18 @@ export function MessagePreview({
   subject,
   body,
   links,
+  attribution,
 }: {
   from: string | null;
   to: string;
   subject: string;
   body: string;
   links: string[];
+  /**
+   * Mailbox website attribution, when the campaign uses it: the link of the mailbox that sends this
+   * exact message (already in the body above), whether it is used, and link problems.
+   */
+  attribution?: { url: string | null; used: boolean; problems: string[] } | null | undefined;
 }) {
   return (
     <article className="mail-preview" aria-label="Exact message">
@@ -166,6 +173,35 @@ export function MessagePreview({
         </div>
       </dl>
       <pre className="mail-preview__body">{body || ' '}</pre>
+      {attribution ? (
+        <div className="mail-preview__attr" role="note">
+          {attribution.problems.includes('website_link_foreign') ? (
+            <p className="mailbox__problem">
+              This message contains another mailbox’s website link. Use {'{{portfolio_link}}'} so this mailbox sends its
+              own.
+            </p>
+          ) : null}
+          {attribution.problems.includes('website_link_repeated') ? (
+            <p className="mailbox__problem">The website link appears more than once. Keep it once.</p>
+          ) : null}
+          {attribution.url === null ? (
+            <p>
+              Website attribution is on, but this message’s sending mailbox has no website link. {'{{portfolio_link}}'}{' '}
+              stays unfilled until it is set up under Mailboxes.
+            </p>
+          ) : attribution.used ? (
+            <p>
+              Website link for this recipient (from the sending mailbox):{' '}
+              <span className="cell-mono">{attribution.url}</span>. It names the mailbox, never the recipient.
+            </p>
+          ) : (
+            <p className="faint">
+              This message does not use the sending mailbox’s website link (
+              <span className="cell-mono">{attribution.url}</span>).
+            </p>
+          )}
+        </div>
+      ) : null}{' '}
       <div className="mail-preview__links">
         <p className="faint">
           {links.length === 0
@@ -487,7 +523,27 @@ function StepReview({
           sent now.
         </p>
       ) : null}
-      {s.missing.length > 0 ? (
+      {s.problems && s.problems.length > 0 ? (
+        <ProblemList
+          problems={s.problems}
+          fixFor={(p) => {
+            const personal = Boolean(draft.writingMethod);
+            // This person's own text is fixed right here; a shared template, the signature or senders in the builder.
+            if ((p.fix === 'edit' || p.fix === 'write') && draft.can.edit && (personal || s.edited))
+              return {
+                kind: 'action',
+                run: () => {
+                  setEditing(true);
+                  focusField(p.field === 'subject' ? subjectId : bodyId, p.token);
+                },
+              };
+            return {
+              kind: 'link',
+              to: fixLink({ workspaceId, campaignId, leadId: draft.lead.id, personal }, p),
+            };
+          }}
+        />
+      ) : s.missing.length > 0 ? (
         <div className="notice notice--warn" role="status">
           <p>
             <strong>Missing details.</strong> This draft cannot be approved until these are filled in:
@@ -522,9 +578,14 @@ function StepReview({
                 setSubject(e.target.value);
               }}
             />
+            <InlineIssues id={`${subjectId}-issues`} step={s.step} field="subject" value={subject} />
           </div>
           <div className="field">
-            <label htmlFor={bodyId}>Message, including the signature</label>
+            <label htmlFor={bodyId}>
+              {draft.writingMethod
+                ? 'Message (the signature is added automatically)'
+                : 'Message, including the signature'}
+            </label>
             <textarea
               id={bodyId}
               className="textarea textarea--mail"
@@ -535,6 +596,7 @@ function StepReview({
                 setBody(e.target.value);
               }}
             />
+            <InlineIssues id={`${bodyId}-issues`} step={s.step} field="body" value={body} />
             <p className="field__hint">Placeholders such as {'{{first_name}}'} still work. Plain text only.</p>
           </div>
           <label className="check">
@@ -570,6 +632,7 @@ function StepReview({
           subject={s.subject}
           body={s.body}
           links={s.links}
+          attribution={s.attribution}
         />
       )}
       {draft.can.edit && !editing ? (
@@ -1107,6 +1170,8 @@ const ORIGIN_TEXT: Record<DraftVersionView['origin'], string> = {
   manual: 'Edited by hand',
   pasted: 'Pasted from another tool',
   ai: 'Written by AI',
+  template: 'Filled from the structure',
+  external_ai: 'Imported from an external AI',
   reverted: 'Returned to the template',
 };
 

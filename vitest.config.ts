@@ -57,6 +57,19 @@ export default defineConfig({
       {
         ...shared,
         test: {
+          // Benchmarks on disposable databases (pnpm test:bench). Run by hand, not in CI: they take minutes.
+          name: 'bench',
+          environment: 'node',
+          include: ['tests/bench/**/*.bench.int.ts'],
+          globalSetup: ['tests/support/vitest-global-setup.ts'],
+          fileParallelism: false,
+          testTimeout: 1_800_000,
+          hookTimeout: 300_000,
+        },
+      },
+      {
+        ...shared,
+        test: {
           name: 'smoke',
           environment: 'node',
           include: ['tests/smoke/**/*.smoke.test.ts'],

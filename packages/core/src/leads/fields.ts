@@ -226,7 +226,7 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     group: 'context',
     max: 50,
     aliases: ['priority', 'lead priority'],
-    hint: 'High, medium or low. Other values are kept with the source row.',
+    hint: 'High, medium or low. Other values are kept as written with the source record.',
   },
   notes: {
     label: 'Notes',
@@ -419,10 +419,24 @@ export const FIELD_LABELS: Record<LeadEditableField | 'email', string> = Object.
   (['email', ...LEAD_EDITABLE_FIELDS] as const).map((key) => [key, TARGETS[key].label]),
 ) as Record<LeadEditableField | 'email', string>;
 
-/** Custom fields: at most this many per workspace import, each label 1–60 characters. */
-export const MAX_CUSTOM_FIELDS = 40;
+/**
+ * Extra Information (stored as custom fields, `leads.custom_fields`): at most
+ * this many per import and per lead, each label 1–60 characters, each value up
+ * to 5,000 characters, and all labels and values of one lead together up to
+ * 100,000 characters. A value or field beyond a limit is reported before an
+ * import runs, never dropped silently.
+ */
+export const MAX_CUSTOM_FIELDS = 100;
 export const MAX_CUSTOM_LABEL = 60;
-export const MAX_CUSTOM_VALUE = 2_000;
+export const MAX_CUSTOM_VALUE = 5_000;
+export const MAX_CUSTOM_TOTAL = 100_000;
+
+/** Characters one lead's Extra Information uses: every label and value. */
+export function customFieldsSize(custom: Readonly<Record<string, string>>): number {
+  let n = 0;
+  for (const [k, v] of Object.entries(custom)) n += k.length + v.length;
+  return n;
+}
 export const MAX_TAGS_PER_LEAD = 50;
 export const MAX_TAG_LENGTH = 50;
 export const MAX_STAGE_NAME = 40;

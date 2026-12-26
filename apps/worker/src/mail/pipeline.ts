@@ -21,6 +21,7 @@ import {
   holdSyncLease,
   knownMessages,
   leadsByAddress,
+  manualSentMatches,
   mailboxAddresses,
   persistMessages,
   recordSignal,
@@ -158,9 +159,27 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
       ctx.mailboxId,
       messages.map((m) => m.providerMessageId),
     );
+    // Compose: the sent copy of a manual email and the replies in its thread or to its Message-ID.
+    const manual = await manualSentMatches(tx, ctx.workspaceId, ctx.mailboxId, {
+      threadIds: [...new Set(messages.map((m) => m.providerThreadId))],
+      messageIds: [...new Set([...refs, ...messages.map((m) => m.internetMessageId).filter((r): r is string => !!r)])],
+      providerIds: messages.map((m) => m.providerMessageId),
+    });
+    const ofManual = (meta: NormalizedMessage): 'thread' | 'reply_headers' | null => {
+      if (manual.threads.has(meta.providerThreadId) || manual.providerIds.has(meta.providerMessageId)) return 'thread';
+      if (meta.internetMessageId && manual.messageIds.has(meta.internetMessageId)) return 'thread';
+      return [meta.inReplyTo, ...meta.references].some((r) => r && manual.messageIds.has(r)) ? 'reply_headers' : null;
+    };
+    const decide = (meta: NormalizedMessage) => {
+      const decision = matchMessage(meta.providerMessageId, meta, context);
+      if (decision.kind === 'include' || (decision.kind === 'exclude' && decision.reason === 'dismissed'))
+        return decision;
+      const basis = ofManual(meta);
+      return basis ? { kind: 'include' as const, basis, conversationId: null, leadIds: [] } : decision;
+    };
     const out: Classified[] = messages.map((meta) => ({
       meta,
-      decision: matchMessage(meta.providerMessageId, meta, context),
+      decision: decide(meta),
       stored: stored.get(meta.providerMessageId),
       report: isDeliveryReportCandidate(signalMessage(meta, own)),
       fromLeadId: meta.from ? (context.leadByAddress.get(meta.from.address) ?? null) : null,

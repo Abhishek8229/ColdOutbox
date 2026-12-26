@@ -20,6 +20,9 @@
     "ai:budget": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/ai-budget.ts",
     "mailbox:rotate-keys": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/rotate-mailbox-keys.ts",
     "mail:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/mail-simulator.ts",
+    "dev:mailboxes": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/dev-mailboxes.ts",
+    "dev:mailboxes:cleanup": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/dev-mailboxes.ts --cleanup",
+    "dev:mailboxes:repair-access": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/dev-mailboxes.ts --repair-access",
     "payments:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/payment-simulator.ts",
     "postmaster:simulator": "node --env-file-if-exists=.env --conditions=@coldoutbox/source scripts/postmaster-simulator.ts",
     "ops": "node --env-file-if-exists=.env --conditions=@coldoutbox/source apps/worker/src/cli/ops.ts",
@@ -35,6 +38,7 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:smoke": "vitest run --project smoke",
+    "test:bench": "vitest run --project bench",
     "test:e2e": "playwright test",
     "verify": "node scripts/verify.ts",
     "build": "pnpm -r build"

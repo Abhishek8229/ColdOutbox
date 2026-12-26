@@ -3,11 +3,9 @@ import { useEffect, useId, useState } from 'react';
 import type { CampaignDetail, DraftStepView, DraftView, ResearchOverview } from '@coldoutbox/contracts';
 import {
   AI_DEFAULT_FIELDS,
-  AI_FACT_FIELDS,
   EXPERIMENT_LIMITS,
   MAX_BRIEF,
   MAX_SAMPLES_PER_CAMPAIGN,
-  PLACEHOLDER_LABELS,
   STEP_LABELS,
   type CampaignSettings,
   type SequenceStep,
@@ -29,6 +27,7 @@ import {
 } from '../api.ts';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
+import { FieldPicker } from './field-picker.tsx';
 import { Badge, n } from './leads.tsx';
 
 type Change = (fn: (s: CampaignSettings) => CampaignSettings) => void;
@@ -95,38 +94,27 @@ export function WritingSection({
         </p>
         {ai ? (
           <>
-            <fieldset className="stack stack--tight">
-              <legend className="subhead">Lead fields the AI writer may use</legend>
-              <div className="check-grid">
-                {AI_FACT_FIELDS.map((f) => (
-                  <label key={f} className="check">
-                    <input
-                      type="checkbox"
-                      checked={ai.allowedFields.includes(f)}
-                      disabled={!canEdit}
-                      onChange={(e) => {
-                        const on = e.target.checked;
-                        change((s) =>
-                          s.ai
-                            ? {
-                                ...s,
-                                ai: {
-                                  ...s.ai,
-                                  allowedFields: AI_FACT_FIELDS.filter((x) =>
-                                    x === f ? on : (s.ai?.allowedFields ?? []).includes(x),
-                                  ),
-                                },
-                              }
-                            : s,
-                        );
-                      }}
-                    />{' '}
-                    {PLACEHOLDER_LABELS[f]}
-                  </label>
-                ))}
-              </div>
-              <p className="faint">Nothing else about a person is sent: no address, notes, history or custom fields.</p>
-            </fieldset>
+            <FieldPicker
+              workspaceId={workspaceId}
+              campaignId={detail.id}
+              writer="builtin"
+              canEdit={canEdit}
+              selection={{ fields: ai.allowedFields, extraFields: ai.extraFields ?? [] }}
+              onChange={(sel) => {
+                change((s) => {
+                  if (!s.ai) return s;
+                  const { extraFields: _old, ...rest } = s.ai;
+                  return {
+                    ...s,
+                    ai: {
+                      ...rest,
+                      allowedFields: sel.fields,
+                      ...(sel.extraFields.length > 0 ? { extraFields: sel.extraFields } : {}),
+                    },
+                  };
+                });
+              }}
+            />
             <div className="field">
               <label htmlFor={ids.brief}>About you and your offer, in your own words</label>
               <textarea
@@ -155,7 +143,7 @@ export function WritingSection({
               ) : samples.isError ? (
                 <ErrorNotice error={samples.error} />
               ) : samples.data.samples.length === 0 ? (
-                <p className="faint">No samples yet. Add some under Writing and AI.</p>
+                <p className="faint">No writing samples are saved for this workspace.</p>
               ) : (
                 <div className="check-grid">
                   {samples.data.samples.map((x) => (
@@ -668,7 +656,6 @@ export function AiDraftPanel({
   const available = p.payers.filter((x) => x.available);
   const chosen = available.find((x) => x.payer === payer) ?? available[0] ?? null;
   const shown = task.data ?? p.latest;
-  const exhausted = p.payers.filter((x) => x.units > 0 && !x.available && x.balance === 0);
   const running = shown && (shown.status === 'queued' || shown.status === 'running' || shown.status === 'submitted');
   return (
     <div className="ai-panel">
@@ -695,16 +682,10 @@ export function AiDraftPanel({
         </p>
       ) : null}
       {shown?.resolvable ? (
-        <p className="faint">
-          Its unit stays reserved until the result is read or an owner closes the request under Writing and AI → Credits
-          and purchases.
-        </p>
+        <p className="faint">Its unit stays reserved until the result is read or the request is closed.</p>
       ) : null}
       {!p.available ? (
-        <p className="faint">
-          {p.reason} Manual writing and pasted text work as always.
-          {exhausted.length > 0 ? ' You can also use your own key or buy drafting units under Writing and AI.' : ''}
-        </p>
+        <p className="faint">{p.reason} Manual writing and pasted text work as always.</p>
       ) : (
         <div className="actions">
           <button

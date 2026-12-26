@@ -1,0 +1,139 @@
+# Website attribution and Simple Analytics
+
+Optional and off by default. Neither feature tracks email opens or clicks,
+identifies a recipient or decides whether a message is sent.
+
+This is a narrow exception to the rule against analytics parameters (owner
+decision, 27 December 2026): only a direct website link with a static code that
+names the sending mailbox is allowed. Still prohibited: per-recipient
+identifiers, email addresses, lead IDs or tokens in links, open tracking,
+pixels, click-tracking redirects, shortened links, hidden content and any other
+analytics parameter.
+
+## Mailbox website links (Mailboxes)
+
+**Inbox health, Mailboxes.** Each mailbox has a compact **Website attribution**
+switch, off for every mailbox until an owner turns it on and saves the
+mailbox's own link, for example:
+
+| Mailbox   | Link                                |
+| --------- | ----------------------------------- |
+| Mailbox 1 | `https://portfolio.example/?ref=m1` |
+| Mailbox 2 | `https://portfolio.example/?ref=m2` |
+
+The link is checked in the browser and again on the server. It must:
+
+- start with `https://`, with no user name, password or port;
+- point to a public website name, not an IP address, a local name, a
+  shortener, a link-in-bio service or a redirect path;
+- point to the workspace website when one is set in Workspace settings;
+- carry exactly one `ref` parameter and no other parameter or `#` part;
+- use a code of 1 to 32 lower-case letters, digits or hyphens that no other
+  mailbox in the workspace uses (checked for the whole workspace, so a code
+  always means one mailbox in the analytics);
+- be the same for everyone: no placeholders, braces or email addresses.
+
+The code is stored with the mailbox's existing attribution code, so there is
+one source of truth: changing the code in Workspace settings changes the link.
+**Edit** changes the link; **Disable** turns it off without disconnecting the
+mailbox, and the link is kept for later. Setting up a link never turns
+attribution on for a campaign.
+
+## Campaigns
+
+**Campaigns, Step 4, Structure and sequence.** Above the structure cards,
+**Use mailbox-specific website attribution** appears when a chosen mailbox has
+a link (or the campaign already uses it). It is off for every new campaign and
+is saved with the campaign. It can be turned on only when every chosen mailbox
+has its own link; otherwise the missing mailboxes are named with a link to
+Mailboxes. No mailbox ever falls back to another mailbox's link.
+
+When it is on:
+
+- Every structure card and preview shows the structure with
+  `{{portfolio_link}}` in wording that fits it (for example "My portfolio:
+  {{portfolio_link}}" for the short recruiter introduction). Only the initial
+  email changes; follow-ups keep their text but may use the placeholder.
+- The campaign's own copy of the chosen structure gets the sentence once.
+  Turning the option off removes exactly that sentence and keeps every other
+  edit; a sentence the person reworded stays. Library and saved structures
+  never change, and "Also save to my structures" saves without the added
+  sentence.
+- For your own structures, an editable suggested sentence can be added.
+  Manual drafts have **Insert website link** at the cursor.
+- Drafts written before keep their text. Nothing is rewritten or regenerated.
+
+## How the right link reaches each person
+
+`{{portfolio_link}}` is filled during the campaign evaluation, the same one
+that serves previews, the checks, approvals, launch and the worker, from the
+mailbox that actually sends that person's message (the stable equal
+assignment; a person with a campaign message keeps their mailbox). With 71
+people and two mailboxes, the 36 people of Mailbox A get `ref=m1` and the 35
+of Mailbox B get `ref=m2`. The distribution tables in Steps 3, 4 and 5 show
+each mailbox's link next to its recipients (and daily limit in Step 5).
+
+The filled link is part of the message text, so the approval fingerprint
+covers it. A changed sender, a changed link or switching the option returns
+only the affected drafts for approval; a draft back to exactly the approved
+text counts as approved again. A placeholder without the sender's own link (the
+option is off, or the mailbox has no link) makes the draft incomplete, so it
+cannot be approved or sent. Another mailbox's link (a `ref` link to a
+configured website that is not the sender's own) or the link twice are also
+problems to fix.
+
+Just before sending, the worker checks the stored approved text once more: no
+placeholder left, the mailbox's own link at most once and no other mailbox's
+link. Otherwise the message is held (`website_link_changed`). Nothing is
+substituted at send time and nothing is resent. Campaign messages are sent as
+the approved plain text, without an HTML part.
+
+## Writers
+
+**External AI.** With the option on, the prompt keeps the structure's
+placeholder and says: include the literal placeholder `{{portfolio_link}}`
+exactly once in the initial email, integrate it naturally, do not replace it
+with a URL, invent a website or change it. No link or code is shared. Imported
+answers are checked per person: a missing, repeated, changed (`{portfolio_link}`,
+`{{website_link}}`) or invented (`?ref=` link) placeholder is reported for that
+person, while the other drafts of the answer are imported.
+
+**Built-in AI.** The same instruction is added and the answer is refused unless
+the initial email has the placeholder exactly once. An earlier email shown to
+the writer has its filled link replaced by the placeholder.
+
+## Compose emails
+
+Compose keeps its own workspace setting in **Workspace settings, Website
+attribution**: when a Compose email mentions the website, the HTML part links
+it with the sending mailbox's code. Campaigns no longer do this; they use the
+mailbox links above. Campaign drafts that mentioned the website while that
+setting was on return for approval once after the upgrade.
+
+## Simple Analytics
+
+The server's operator allows it with `WEBSITE_ANALYTICS=live` (and
+`MAILBOX_TOKEN_KEYS`, which seal each workspace's API key).
+`WEBSITE_ANALYTICS=simulated` uses synthetic numbers for development only.
+
+An owner then connects the workspace's own Simple Analytics website in the same
+settings: the website name as Simple Analytics shows it, an API key
+(`sa_api_key_.`, from Simple Analytics account settings) and, optionally, the
+exact names of events the website already sends. ColdOutbox checks the key with
+one small request before saving it. The key is stored encrypted and never
+returned.
+
+ColdOutbox reads the Stats API at `https://simpleanalytics.com/<website>.json`
+only: daily pageviews for the last 60 days for the whole site and for each
+mailbox code (`referrer=<code>`), and event totals for 7, 14 and 30 days.
+Simple Analytics records `?ref=` as the visit's referrer, so no change is needed
+on the website for visits. Events must be sent by the website itself. A refresh
+is accepted at most every five minutes. A failure keeps the last numbers and
+says so; disconnecting deletes the key and the cached counts.
+
+Results, **Mailboxes and domains**, shows the numbers per mailbox and domain for
+7, 14, 30 or 90 days next to sending, replies, bounces, opt-outs and the latest
+placement test. Visits are website visits, not clicks or people: scanners,
+repeat visits, forwarding and privacy blockers change them, and no click rate
+is computed. They are an indirect signal and never prove inbox placement.
+Notes are advice only and never pause a campaign.

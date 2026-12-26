@@ -1,0 +1,734 @@
+/* Global Sending Limits, Sending Activity and their two top-bar controls. Cobalt tokens only. */
+
+/* ---------------------------------------------------------------- Top bar controls */
+.topbar__center {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+.send-controls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  min-width: 0;
+}
+.send-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-input);
+  background: var(--color-raised);
+  color: var(--color-ink);
+  text-decoration: none;
+  white-space: nowrap;
+  font: 600 var(--text-sm) / 1 var(--font-display);
+  transition:
+    border-color var(--dur-micro) ease,
+    background-color var(--dur-micro) ease;
+}
+.send-control svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--color-accent-text);
+}
+.send-control__label--rest {
+  color: var(--color-muted);
+  font-weight: 500;
+}
+@media (hover: hover) and (pointer: fine) {
+  .send-control:hover {
+    border-color: var(--color-accent);
+  }
+}
+.send-control:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+.send-control[aria-current='page'] {
+  border-color: color-mix(in oklab, var(--color-accent) 55%, var(--color-rule));
+  background: var(--color-accent-wash);
+}
+@supports (corner-shape: bevel) {
+  .send-control {
+    border-radius: 7px 2px;
+    corner-shape: bevel round bevel round;
+  }
+}
+@media (max-width: 62rem) {
+  .send-control__label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .send-control {
+    padding: 0 var(--space-xs);
+  }
+}
+
+/* ---------------------------------------------------------------- Capacity bar */
+.cap {
+  --cap: var(--color-success);
+  display: grid;
+  gap: 4px;
+  min-width: 96px;
+}
+.cap[data-state='near'] {
+  --cap: var(--color-warn);
+}
+.cap[data-state='reached'] {
+  --cap: var(--color-error);
+}
+.cap[data-state='paused'] {
+  --cap: var(--color-muted);
+}
+.cap[data-compact] {
+  min-width: 56px;
+}
+.cap__track {
+  position: relative;
+  display: block;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--color-paper-2);
+  box-shadow: inset 0 0 0 1px var(--color-rule);
+}
+.cap__fill {
+  position: absolute;
+  inset: 0;
+  transform: scaleX(var(--share, 0));
+  transform-origin: left;
+  background: var(--cap);
+  border-radius: inherit;
+  transition: transform var(--dur-short) ease;
+}
+.cap__text {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2xs);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+@media (prefers-reduced-motion: reduce) {
+  .cap__fill {
+    transition: none;
+  }
+}
+
+/* ---------------------------------------------------------------- Global limits page */
+.limits-intro {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+  max-width: 78ch;
+  margin-top: var(--space-2xs);
+  color: var(--color-ink-2);
+  font-size: var(--text-base);
+  line-height: 1.5;
+}
+.limits-intro svg {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--color-accent-text);
+}
+.limits-ws {
+  display: grid;
+  gap: var(--space-sm);
+}
+.limits-ws__text {
+  display: grid;
+  gap: var(--space-2xs);
+}
+.limits-ws__figures {
+  display: grid;
+  grid-template-columns: repeat(3, max-content);
+  gap: var(--space-sm) var(--space-2xl, 48px);
+  align-items: end;
+  margin: 0;
+}
+.limits-ws__figures dt {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+.limits-ws__figures dd {
+  margin: 4px 0 0;
+  font: 600 var(--text-xl) / 1.2 var(--font-display);
+}
+.limit-input {
+  display: inline-grid;
+  gap: 2px;
+}
+.limit-input .input {
+  width: 7.5rem;
+}
+.limit-input__problem {
+  color: var(--color-error);
+  font-size: var(--text-xs);
+}
+.limits-list {
+  display: grid;
+  gap: var(--space-sm);
+}
+.limits-list__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.limits-list__head > div:first-child {
+  display: grid;
+  gap: var(--space-2xs);
+  max-width: 72ch;
+}
+.limits-list__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.limits-list__tools .toolbar__search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.limits-list__tools .toolbar__search svg {
+  position: absolute;
+  left: 9px;
+  width: 15px;
+  height: 15px;
+  color: var(--color-muted);
+  pointer-events: none;
+}
+.limits-list__tools .toolbar__search .input {
+  padding-left: 30px;
+  width: 13rem;
+}
+.limits-grid td,
+.limits-grid th,
+.act-grid td,
+.act-grid th {
+  vertical-align: middle;
+}
+.limits-grid__bar {
+  width: 22%;
+}
+.limits-grid__domain > * {
+  background: var(--color-paper-2);
+}
+.limits-grid__domain th,
+.limits-grid__mailbox th {
+  min-width: 15rem;
+}
+.limits-grid__mailbox th {
+  padding-left: calc(var(--space-sm) + 22px);
+}
+.limits-grid__mailbox th .badges {
+  margin-left: var(--space-xs);
+}
+.limits-grid__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--color-ink);
+  font: inherit;
+  cursor: pointer;
+}
+.limits-grid__toggle svg {
+  width: 16px;
+  height: 16px;
+  color: var(--color-muted);
+}
+.limits-grid__toggle:focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 2px;
+  border-radius: var(--radius-small);
+}
+.limits-grid__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.limits-grid__mailbox .limits-grid__name {
+  font-weight: 500;
+}
+.limits-zone {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.limits-zone > div {
+  display: grid;
+  gap: var(--space-2xs);
+  max-width: 64ch;
+}
+.limits-savebar {
+  position: sticky;
+  bottom: var(--space-sm);
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--rule-hair) solid color-mix(in oklab, var(--color-accent) 40%, var(--color-rule));
+  border-radius: var(--radius-card);
+  background: var(--color-raised);
+  box-shadow: var(--shadow-card);
+}
+.limits-savebar .notice {
+  flex-basis: 100%;
+  order: 3;
+}
+.bulk {
+  display: grid;
+  gap: var(--space-sm);
+}
+.bulk__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-sm);
+}
+.bulk__keep {
+  align-self: center;
+}
+.bulk__preview {
+  display: grid;
+  gap: 4px;
+  max-height: 260px;
+  margin: var(--space-xs) 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.bulk__preview li {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 4px 0;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+  overflow-wrap: anywhere;
+}
+
+/* ---------------------------------------------------------------- Sending Activity */
+.act-tab {
+  gap: var(--space-md);
+}
+.act-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.4fr);
+  gap: var(--space-sm);
+}
+.act-stat {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+  padding: var(--space-sm) var(--space-md);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+  background: var(--color-raised);
+  box-shadow: var(--shadow-card);
+}
+.act-stat__label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  color: var(--color-ink-2);
+  font: 500 var(--text-sm) / 1.3 var(--font-display);
+}
+.act-stat__tip {
+  display: inline-grid;
+  place-items: center;
+  color: var(--color-muted);
+}
+.act-stat__tip svg {
+  width: 14px;
+  height: 14px;
+}
+.act-stat__value {
+  font: 650 var(--text-2xl) / 1.1 var(--font-display);
+}
+.act-stat__unit {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+.act-stat__sub {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.act-note {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+.act-section {
+  display: grid;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+.act-section__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs);
+}
+.act-used {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.act-reason {
+  max-width: 36ch;
+  margin-top: 4px;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+.act-records {
+  display: grid;
+  gap: var(--space-sm);
+}
+.act-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+}
+.act-filters__selects {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+.act-filters__selects .select {
+  max-width: 14rem;
+}
+.act-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.act-range .segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+.act-range__custom {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+}
+.act-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: var(--space-md);
+}
+.act-section,
+.act-records {
+  align-content: start;
+}
+/* Figures line up under their headings. */
+.act-grid td.num,
+.limits-grid td.num {
+  text-align: left;
+}
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-sm);
+}
+.empty-state--inline {
+  padding: var(--space-md);
+  border: var(--rule-hair) dashed var(--color-rule);
+  border-radius: var(--radius-card);
+  color: var(--color-muted);
+  text-align: center;
+}
+
+/* Hour chart: plain bars, the planned part outlined so estimates never read as sends. */
+.hours {
+  display: grid;
+  gap: var(--space-2xs);
+  margin: 0;
+}
+.hours__bars {
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: end;
+  gap: 3px;
+  height: 140px;
+  padding-bottom: 2px;
+  border-bottom: var(--rule-hair) solid var(--color-rule);
+}
+.hours__col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 100%;
+  border-radius: 3px 3px 0 0;
+}
+.hours__col[data-now]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-accent-wash);
+}
+.hours__sent,
+.hours__planned {
+  position: relative;
+  display: block;
+  height: calc(var(--h, 0) * 100%);
+}
+.hours__sent {
+  background: var(--tone-accepted);
+  border-radius: 3px 3px 0 0;
+}
+.hours__planned {
+  border: 1px dashed color-mix(in oklab, var(--color-accent) 70%, transparent);
+  border-bottom: 0;
+  background: color-mix(in oklab, var(--color-accent) 10%, transparent);
+  border-radius: 3px 3px 0 0;
+}
+.hours__axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+.hours__legend {
+  display: flex;
+  gap: var(--space-sm);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+}
+.hours__legend span::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  vertical-align: -1px;
+  border-radius: 2px;
+}
+.hours__legend [data-key='sent']::before {
+  background: var(--tone-accepted);
+}
+.hours__legend [data-key='planned']::before {
+  border: 1px dashed var(--color-accent);
+  background: color-mix(in oklab, var(--color-accent) 10%, transparent);
+}
+
+@media (max-width: 75rem) {
+  .act-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .act-stat--wide {
+    grid-column: 1 / -1;
+  }
+  .act-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 48rem) {
+  .limits-ws__figures dd {
+    font-size: var(--text-lg);
+  }
+  .limits-list__tools .toolbar__search .input {
+    width: 100%;
+  }
+  .hours__bars {
+    gap: 1px;
+    height: 110px;
+  }
+}
+@media (max-width: 34rem) {
+  .act-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .limits-ws__figures {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .act-range__custom .input {
+    width: 9.5rem;
+  }
+}
+
+/* Campaign scheduling: a stricter global limit, said once. */
+.sched-global {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-xs);
+}
+.sched-global > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--color-accent-text);
+}
+.sched-global > div {
+  display: grid;
+  gap: 4px;
+}
+
+/* On phones these tables keep their columns and scroll inside their own frame, never the page. */
+@media (max-width: 48rem) {
+  .act-grid,
+  .limits-grid {
+    min-width: 36rem;
+  }
+}
+
+/* Platform maximum: said as a ceiling, quieter than a chosen value. */
+.limit-input__hint,
+.act-max {
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+.act-max {
+  display: block;
+  margin-top: 2px;
+}
+
+/* Custom limits configured, against what is connected. */
+.limits-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-2xs);
+  justify-self: start;
+  width: fit-content;
+  margin-top: var(--space-2xs);
+  padding: 3px var(--space-xs);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-small);
+  background: var(--color-paper-2);
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+}
+.limits-summary strong {
+  color: var(--color-ink);
+  font-weight: 650;
+}
+.limits-summary[data-complete] {
+  border-color: color-mix(in oklab, var(--color-success) 30%, var(--color-rule));
+  background: var(--color-success-wash);
+}
+
+/* Separately labelled counts in one card. */
+.act-counts {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--space-xs);
+  margin: 0;
+}
+.act-count {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: var(--radius-small);
+  background: var(--color-paper-2);
+}
+.act-count dt {
+  overflow: hidden;
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.act-count dd {
+  margin: 0;
+  color: var(--color-ink);
+  font: 650 var(--text-lg) / 1.2 var(--font-display);
+}
+.act-count[data-tone='down'] {
+  background: var(--color-error-wash);
+}
+.act-count[data-tone='down'] dd,
+.act-count[data-tone='down'] dt {
+  color: var(--color-error);
+}
+.act-count[data-tone='warn'] {
+  background: var(--color-warn-wash);
+}
+.act-count[data-tone='warn'] dd,
+.act-count[data-tone='warn'] dt {
+  color: var(--color-warn);
+}
+
+/* Today's chart: the current hour is named, and an empty day says so. */
+.hours__col[data-now] {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 45%, transparent);
+}
+.hours__now {
+  position: absolute;
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--color-accent-text);
+  font: 600 var(--text-xs) / 1 var(--font-display);
+  white-space: nowrap;
+}
+.hours__bars {
+  margin-top: 18px;
+}
+.hours__legend [data-key='now']::before {
+  border: 1px solid color-mix(in oklab, var(--color-accent) 45%, transparent);
+  background: var(--color-accent-wash);
+}
+.hours-empty {
+  display: grid;
+  place-items: center;
+  gap: 4px;
+  min-height: 140px;
+  padding: var(--space-md);
+  border: var(--rule-hair) dashed var(--color-rule);
+  border-radius: var(--radius-card);
+  text-align: center;
+}
+.hours-empty__title {
+  font: 600 var(--text-base) / 1.3 var(--font-display);
+}
+.hours-empty__text {
+  max-width: 48ch;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+.zone-suggest {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-xs) var(--space-sm);
+  flex-basis: 100%;
+}
+.zone-suggest > p {
+  max-width: 72ch;
+}
