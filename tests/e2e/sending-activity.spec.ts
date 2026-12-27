@@ -13,8 +13,14 @@ import { connectThroughUi, openMailboxes } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 const SHOTS = 'test-results/sending-activity';
-const DOMAINS = ['alpha.test', 'bravo.test', 'charlie.test'];
+// A provider account belongs to one workspace, and other specs in the same run connect addresses such as
+// one@alpha.test in their own workspaces. This run's own domains keep the nine mailboxes unique to this test.
+const RUN = randomUUID().slice(0, 8);
+const DOMAINS = [`alpha-${RUN}.test`, `bravo-${RUN}.test`, `charlie-${RUN}.test`] as const;
+const [ALPHA, BRAVO, CHARLIE] = DOMAINS;
 const LOCALS = ['one', 'two', 'three'];
+const FIRST = `one@${ALPHA}`;
+const escape = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 async function sql(text: string, values: unknown[] = []) {
   const admin = process.env.DATABASE_ADMIN_URL ?? process.env.TEST_DATABASE_ADMIN_URL ?? '';
@@ -126,13 +132,13 @@ test('global limits and sending activity @desktop-only', async ({ page, google }
   // Individual and bulk limits, saved together.
   await settle(page);
   await page.reload();
-  const domainRow = page.locator('.limits-grid__domain', { hasText: 'alpha.test' });
-  await domainRow.getByRole('button', { name: /alpha\.test/ }).click();
+  const domainRow = page.locator('.limits-grid__domain', { hasText: ALPHA });
+  await domainRow.getByRole('button', { name: new RegExp(escape(ALPHA)) }).click();
   await expect(page.locator('.limits-grid__mailbox')).toHaveCount(3);
-  await page.getByLabel('Limit for one@alpha.test').fill('999');
+  await page.getByLabel(`Limit for ${FIRST}`).fill('999');
   await expect(page.getByText('At most 200 (the platform ceiling).')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
-  await page.getByLabel('Limit for one@alpha.test').fill('25');
+  await page.getByLabel(`Limit for ${FIRST}`).fill('25');
   await page.getByRole('button', { name: 'Set many at once' }).click();
   await page.getByLabel('Apply to', { exact: true }).selectOption('mailboxes');
   await page.getByLabel('Limit per mailbox').fill('20');
@@ -161,23 +167,23 @@ test('global limits and sending activity @desktop-only', async ({ page, google }
   await page.getByRole('button', { name: 'Close' }).click();
   await page.getByLabel('Workspace limit').fill('180');
   // One domain below what it used: capacity reached, never negative.
-  await page.getByLabel('Limit for charlie.test').fill('40');
+  await page.getByLabel(`Limit for ${CHARLIE}`).fill('40');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect(page.getByText(/unsaved change/)).toHaveCount(0);
   await settle(page);
   await page.reload();
   await expect(page.getByLabel('Workspace limit')).toHaveValue('180');
-  await expect(page.getByLabel('Limit for charlie.test')).toHaveValue('40');
+  await expect(page.getByLabel(`Limit for ${CHARLIE}`)).toHaveValue('40');
   await expect(page.locator('.limits-summary')).toHaveText('3/3 domains · 9/9 mailboxes configured');
-  await page.locator('.limits-grid__domain', { hasText: 'alpha.test' }).getByRole('button').click();
-  await expect(page.getByLabel('Limit for one@alpha.test')).toHaveValue('20');
+  await page.locator('.limits-grid__domain', { hasText: ALPHA }).getByRole('button').click();
+  await expect(page.getByLabel(`Limit for ${FIRST}`)).toHaveValue('20');
   await settle(page);
   await page.screenshot({ path: `${SHOTS}/02-global-limits.png`, fullPage: true });
-  await page.locator('.limits-grid__domain', { hasText: 'charlie.test' }).getByRole('button').click();
-  await expect(page.locator('.limits-grid__domain', { hasText: 'charlie.test' })).toContainText('Limit reached');
+  await page.locator('.limits-grid__domain', { hasText: CHARLIE }).getByRole('button').click();
+  await expect(page.locator('.limits-grid__domain', { hasText: CHARLIE })).toContainText('Limit reached');
   await page.screenshot({ path: `${SHOTS}/03-expanded-limits.png`, fullPage: true });
   await page
-    .locator('.limits-grid__domain', { hasText: 'charlie.test' })
+    .locator('.limits-grid__domain', { hasText: CHARLIE })
     .screenshot({ path: `${SHOTS}/08-capacity-reached.png` });
   await expectAccessible(page);
 
@@ -197,15 +203,15 @@ test('global limits and sending activity @desktop-only', async ({ page, google }
   ).toBeVisible();
   const sentToday = (await todayStats.locator('.act-stat').first().locator('.act-stat__value').textContent())?.trim();
   await expect(counter).toContainText(sentToday ?? 'x');
-  await page.locator('.act-grid .limits-grid__domain', { hasText: 'bravo.test' }).getByRole('button').click();
+  await page.locator('.act-grid .limits-grid__domain', { hasText: BRAVO }).getByRole('button').click();
   await expect(page.locator('.act-grid .limits-grid__mailbox')).toHaveCount(3);
   await settle(page);
   await page.screenshot({ path: `${SHOTS}/05-activity-today.png`, fullPage: true });
   await expectAccessible(page);
 
   // The timeline narrows to one domain.
-  await page.getByLabel('Show').selectOption('domain:alpha.test');
-  await expect(page.getByLabel('Show')).toHaveValue('domain:alpha.test');
+  await page.getByLabel('Show').selectOption(`domain:${ALPHA}`);
+  await expect(page.getByLabel('Show')).toHaveValue(`domain:${ALPHA}`);
 
   // History and Upcoming keep their own address, so refresh and Back work.
   await page.getByRole('tab', { name: 'History' }).click();
@@ -244,12 +250,12 @@ test('global limits and sending activity @desktop-only', async ({ page, google }
     .id;
   await settle(page);
   await page.goto(`/w/${ws}/campaigns/${id}?step=senders`);
-  await page.getByRole('checkbox', { name: /one@alpha\.test/ }).check();
+  await page.getByRole('checkbox', { name: new RegExp(escape(FIRST)) }).check();
   await page.getByRole('button', { name: /Schedule and limits/ }).click();
   const single = page.locator('[data-form="single"]');
   await single.getByLabel('Emails per day from this mailbox').fill('40');
   await expect(page.locator('.sched-global')).toContainText(
-    'Your campaign allows 40 emails per mailbox, but one@alpha.test has a global limit of 20.',
+    `Your campaign allows 40 emails per mailbox, but ${FIRST} has a global limit of 20.`,
   );
   await expect(page.locator('.sched-global').getByRole('link', { name: 'View global limits' })).toBeVisible();
   await page.locator('.sched-global').scrollIntoViewIfNeeded();
@@ -298,7 +304,7 @@ test.describe('on a phone in India', () => {
     await signInAs(page, google, syntheticIdentity('limits-phone'));
     const ws = await activeWorkspace(page);
     await openMailboxes(page);
-    await connectThroughUi(page, 'google', 'one@phone.test');
+    await connectThroughUi(page, 'google', `one@phone-${RUN}.test`);
     const header = page.locator('.topbar');
     await expect(header.getByRole('link', { name: 'Global Limits' })).toBeVisible();
     await expect(header.getByRole('link', { name: /sent today/ })).toBeVisible();
