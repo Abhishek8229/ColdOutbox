@@ -4,6 +4,14 @@ S08 adds hosted AI drafts paid with ColdOutbox drafting units, the free trial (T
 
 **Everything here is off by default.** Writing by hand, editing, pasting text from another tool and using the workspace's own Wiro key never need a trial, a unit or a payment. Nothing in S08 was tested against a live Wiro account, a live Razorpay account or real money.
 
+**Superseded in part (final revamp, after S10).** The owner is discontinuing the hosted AI monetization model, and the purchasing interface was removed on purpose together with the standalone **Writing and AI** page. In the browser:
+
+- Removed: the **Credits and purchases** screen, buying packs, orders and receipts, claiming the free trial, the usage history and **Close and return the unit**.
+- Kept: the drafting-unit balance beside the avatar in the top bar for people who may see credits, and the payer choice shown before a Built-in AI draft.
+- Unchanged on the server (legacy backend): the trial, ledger, budget, checkout, order and payment-notice endpoints, the worker's accounting and the `HOSTED_AI`, `TRIAL_GRANTS` and `PAYMENTS` settings, all still off by default.
+
+Billing has not been removed, and no provider-independent replacement for hosted AI has been built; both are future decisions. The rest of this guide describes S08 as it was built.
+
 ## Who pays
 
 Before an AI draft is written, the draft panel (and the batch dialog in **Approvals**) shows each way to pay, what one draft costs and what information leaves ColdOutbox:
@@ -25,7 +33,7 @@ A request names one payer and never moves to another. A refused or removed key f
 - An unknown outcome (a crash or lost answer after the request may have reached the provider) keeps the unit reserved and is never sent again. **Read the result again** asks the provider for the saved task's result only. An owner can **Close and return the unit**; the reserved maximum cost then counts as spent on the operator's budget.
 - Balances can never go negative: every change is one entry in an append-only ledger with a unique key (`reserve:<task>`, `consume:<task>`, `release:<task>`, `purchase:<order>`, `refund:<refund>`, …), under a row lock.
 
-**Credits and purchases** (under **Writing and AI**) shows the trial and purchased balances (left, in progress, used, held in a dispute), hosted requests in progress and the usage history. Owners and operators see balances and spend units; reviewers and viewers never spend. Only owners claim the trial, buy packs, see receipts and close held requests.
+**Credits and purchases** (under **Writing and AI**, both removed in the final revamp) showed the trial and purchased balances (left, in progress, used, held in a dispute), hosted requests in progress and the usage history. Owners and operators see balances and spend units; reviewers and viewers never spend. Only owners claim the trial, buy packs, see receipts and close held requests.
 
 ## The free trial
 
@@ -52,7 +60,7 @@ The operator's Wiro balance is personal and limited. Hosted spending is capped i
 
 ## One-time purchases
 
-Owners buy a pack under **Credits and purchases**. The server fixes the pack, units, amount (integer minor units) and currency from `CREDIT_PACKS`; the browser only names a pack. No pack or price is built in. The values in `.env.example` are simulator placeholders.
+Owners bought a pack under **Credits and purchases** (removed in the final revamp; the checkout endpoints remain). The server fixes the pack, units, amount (integer minor units) and currency from `CREDIT_PACKS`; the browser only names a pack. No pack or price is built in. The values in `.env.example` are simulator placeholders.
 
 1. **Checkout**: one order per request (repeated clicks reuse it), a hosted payment page at the provider (Razorpay Payment Links, or the local simulator), and the disclosure of payer, beneficiary workspace, terms and refunds. No card or bank details reach ColdOutbox.
 2. **Confirmation**: units are added only after ColdOutbox reads the checkout from the provider, server to server, and finds one captured payment whose amount, currency, merchant, environment and reference match the order. The return page only asks the server to check. Anything that does not match is held for review and adds nothing.

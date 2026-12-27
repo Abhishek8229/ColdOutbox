@@ -1,6 +1,6 @@
 # Domain health, protection, recipient history and Postmaster Tools (S04, S10)
 
-This guide covers the S04 screens and settings: **Deliverability**, **Protection**, **Companies** and **Recycle bin**, plus the holds and recipient history shown in each lead's panel. Requirement IDs are from [PRD.md](../PRD.md): 1.03, 1.08, 1.09, 1.14, 1.17, 1.31, 1.37, 1.54, 2.05 and 2.07.
+This guide covers the S04 screens and settings: **Deliverability**, **Protection**, **Companies** and **Recycle Bin**, plus the holds and recipient history shown in each lead's panel. Requirement IDs are from [PRD.md](../PRD.md): 1.03, 1.08, 1.09, 1.14, 1.17, 1.31, 1.37, 1.54, 2.05 and 2.07.
 
 **Status.** Everything here was checked with synthetic data, the local mailbox provider double, fixed DNS answers and simulated HetrixTools results. No real DNS record, mailbox, delivery report or HetrixTools account has been used. Nothing in S04 sends mail, changes DNS or creates monitors.
 
@@ -75,9 +75,11 @@ Confirming a stop request replaces a weaker active entry with the person's own r
 
 **Companies** groups leads by the registrable company domain, else the domain of a work address, else the company name for public mail addresses. A profile shows each person, their stage, outreach recorded before ColdOutbox, conversations from the mailboxes you may read, the holds that apply and recipient history. **Hold this company** stops contact with everyone there, including people added later. **Open in the lead tracker** filters the leads table to the company.
 
-## Recycle bin (1.37)
+## Recycle Bin (1.37)
 
-**Recycle bin** lists archived leads with the protection that stays with them. Restore one lead or a selection; the server counts the change first and applies it only to exactly those leads. Restoring brings a lead back as it was and never clears a block, hold or history entry. ColdOutbox does not delete leads permanently in S04.
+**Recycle Bin** lists deleted leads with the protection that stays with them. Archive is separate: archived leads are in the lead tracker's **Archived** view. Deleting previews and then stops what has not been sent (campaign steps cancelled, confirmed manual emails held); the worker rechecks the lead immediately before handing any message to the provider. Restore one lead or a selection; the server counts the change first and applies it only to exactly those leads. Restoring brings a lead back as it was (archived again if it was archived before) and never clears a block, hold or history entry or restarts a cancelled message. An import or **Add a lead** with a deleted address never creates a duplicate; restore the lead instead. ColdOutbox does not delete leads permanently.
+
+**Resuming outreach after a restore (optional).** Restoring one lead offers two choices: **Restore lead only** (recommended and the default), and **Restore and review pending outreach**. The second restores the lead and then opens a review that lists, for each campaign, the campaign and its status, the original mailbox, how many emails reached the person and when, and each step deleting the lead cancelled, with the earliest time it could go out or the reasons it cannot. Nothing is chosen in advance. Only steps cancelled because the lead was deleted, and never handed to the provider, can be resumed; a sent, accepted, submitting or uncertain message is never sent again. Each chosen step becomes a new message linked to the cancelled one, which stays in the history, so asking twice or two people asking at once resumes it once. A step resumes only in a running campaign, with no emergency stop, while the person is still eligible (no do-not-contact entry, bounce, reply, hold or expired permission), with a current approval, the same mailbox and a place in the schedule before the end date. Follow-up 2 can be chosen only with or after Follow-up 1, and a follow-up is never planned before its delay after the previous email. Resumed steps are planned by the campaign's pattern, count against every limit and pass every worker check again before sending. A paused, stopped or finished campaign is never restarted by this. Emails written in **Compose** stay on hold and are confirmed again in Compose. Restoring several leads at once only restores them. Resuming needs the right to launch campaigns.
 
 ## Blocklist monitoring with HetrixTools Free (2.05)
 
@@ -161,7 +163,7 @@ Each mailbox lists its evidence item by item: connection, reply monitoring (sync
 2. In `.env`, add `BLOCKLIST_MONITOR=simulated` and `DOMAIN_CHECKS=fixture`. The fixture DNS answers are accepted outside tests only with `APP_ENV=development` and `MAILBOX_PROVIDERS=simulated`.
 3. Run `pnpm db:migrate`, start `pnpm mail:simulator` and `pnpm dev`, sign in and import `test-results/s03-demo-leads.csv`.
 4. Connect `ben@alpha.test` (it holds a bounce, a delay, an absence reply and a stop request), `outreach@nodmarc-demo.test` (a sending-limit report and no DMARC record) and `team@listed-demo.test` (a simulated blocklist listing).
-5. Open **Deliverability**, **Protection**, **Companies**, **Recycle bin** and the lead panels.
+5. Open **Deliverability**, **Protection**, **Companies**, **Recycle Bin** and the lead panels.
 
 The simulator script prints the exact mailbox names. Remove the added lines from `.env` to go back.
 

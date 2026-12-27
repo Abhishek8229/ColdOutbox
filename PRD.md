@@ -17,7 +17,7 @@ This is the product contract for the public service and the self-hosted edition.
 | Rejected | 32 | Excluded practices and promises the product cannot make. |
 | Undecided | 0 | The original feature review is complete. |
 
-**Reading guide.** Start with sections 1–4 for the user experience. Section 5 is the build checklist. Sections 6–8 explain what stays out, how to test success and what must be proven before launch.
+**Reading guide.** Start with sections 1–4 for the user experience. Section 5 is the build checklist. Sections 6–8 explain what stays out, how to test success and what must be proven before launch. Section 9 lists the final revamp requirements added after S10.
 
 ## 1. Who this serves
 
@@ -92,6 +92,8 @@ These requirements apply alongside the original register. They do not reopen sub
 
 **Where these ship.** PUB starts in S01. OWN spans S00 through S09. KEY starts in S07. TRY, PAY and BUD are S08. Each applies to the public release tests in S09.
 
+**Superseded in part (owner decision, final revamp after S10).** The hosted AI monetization model behind TRY and PAY is being discontinued. The browser's purchasing interface (Credits and purchases, packs, orders, receipts and claiming the trial) and the standalone Writing and AI page were removed on purpose. The S08 trial, ledger, budget and payment backend remains as built, off by default, until a later decision. Billing has not been removed and no provider-independent replacement for hosted AI exists yet. The requirements above stay as the record of what S08 built. The KEY rules about payers still apply to every AI request.
+
 **Counting AI use.** One usable new email draft costs one draft unit. Show the count before starting a batch. An explicit regeneration counts again, an edit does not. A failed or empty result costs the user zero. Reserve a unit while an outcome is uncertain. Show pending status and a support route. Company research and reply labels must not silently consume draft units. Offer them using a supported personal key or a separately approved allowance with clear terms.
 
 The proposed trial is a product target. Enable it only after funding, usage rights and privacy checks. [Wiro’s terms](https://wiro.ai/agreement/terms-of-service) restrict spam and certain promotional uses. Its [service credits](https://wiro.ai/agreement/service-credit-terms/) cannot be sold or transferred. Do not promise a funded trial, take payments or resell provider credits before clearing the model, provider and payment arrangements. The tagline describes the free software and manual tier. Users may still pay for mailboxes, hosting and optional services.
@@ -123,7 +125,7 @@ Each row describes a product requirement. The last column identifies its first [
 | 1.02 | Domain management | Group three mailboxes under each test domain and show combined activity. | S03 |
 | 1.03 | Domain health checks | Explain SPF, DKIM, DMARC and receiving checks. Separate a published record from a passing message test. | S04 |
 | 1.04 | Connection monitoring | Revoked access marks the mailbox disconnected and stops its work. | S03 |
-| 1.05 | Daily limits | Concurrent work respects the mailbox, domain, campaign and workspace budgets together. | S06 |
+| 1.05 | Daily limits | Concurrent work respects the mailbox, domain, campaign and workspace budgets together. *Final revamp:* workspace-wide limits shared by every kind of message (5.05). | S06 |
 | 1.06 | Mailbox activity | Show accepted messages, failures and human replies for the selected sender and period. | S07 |
 | 1.07 | Emergency stop | Stop all new outbound work in the workspace, including scheduled sends and test sends. Show any already in progress. | S06 |
 | 1.08 | Bounce detection | A matched delivery failure stops that contact’s remaining sequence. | S04 |
@@ -133,7 +135,7 @@ Each row describes a product requirement. The last column identifies its first [
 | 1.12 | Company limits | Count staff across mailboxes and campaigns. Unrelated users of a public mail service are separate. | S06 |
 | 1.13 | Stop on reply | A reply observed before handoff cancels outstanding automatic follow-ups. | S06 |
 | 1.14 | Global opt-out list | A stop request survives deletion, restoration, another import and a sender change across the whole workspace. | S04 |
-| 1.15 | Plain-text email | The outgoing message has direct links and no embedded tracking, including in signatures or follow-ups. | S05 |
+| 1.15 | Plain-text email | The outgoing message has direct links and no embedded tracking, including in signatures or follow-ups. *Final revamp:* a static, mailbox-level website link is allowed as a narrow exception (5.20); messages stay plain text. | S05 |
 | 1.16 | Pre-launch checks | Show who is eligible, held, blocked and awaiting approval with reasons and counts. | S05 |
 | 1.17 | Provider warnings | A provider restriction pauses the affected sender or domain and never routes work around the restriction. | S04 |
 
@@ -160,19 +162,19 @@ Each row describes a product requirement. The last column identifies its first [
 | 1.34 | Custom statuses | Add stages such as Referred or Interview without overriding a safety state. | S02 |
 | 1.35 | Import history | Trace each contact to one or more source files, batches and import dates. | S02 |
 | 1.36 | CSV export | Export a selection or list with safe spreadsheet values and correct characters. | S02 |
-| 1.37 | Recycle bin | Restore archived contacts without reviving stopped work or opt-outs. | S04 |
+| 1.37 | Recycle Bin | Restore deleted contacts (separate from Archive) without reviving stopped work or opt-outs. Restoring one contact may then open a review where the person chooses, step by step, which steps the deletion cancelled may go out again (never a sent or uncertain message, never in a paused, stopped or finished campaign). | S04 |
 
 ### Campaigns, inbox and operations
 
 | ID | Feature | What must be demonstrably true | Stage |
 |---|---|---|---|
 | 1.38 | Campaign builder | Save separate audiences and sequences without scheduling a draft. | S05 |
-| 1.39 | Sender assignment | Show and enforce the chosen mailbox set. Never use the login account implicitly. | S05 |
+| 1.39 | Sender assignment | Show and enforce the chosen mailbox set. Never use the login account implicitly. *Superseded in part:* the S05 rendezvous assignment was replaced by the stable equal assignment (5.10). | S05 |
 | 1.40 | Scheduling | Show a time-zone-aware preview including quiet days, time changes and the next eligible time. | S05 |
 | 1.41 | Follow-ups | Each campaign offers zero, one or two follow-ups. Follow-up 2 never precedes Follow-up 1. A reply, failure or stop cancels remaining automation. | S06 |
 | 1.42 | Same-thread follow-up | Use the original sender and thread. If the thread cannot be established, hold for review. | S06 |
 | 1.43 | AI email writer | Use permitted facts to produce an editable draft. The manual path works with AI disabled. | S07 |
-| 1.44 | Writing samples | Add, inspect and remove examples supplied by the user. No automatic inbox training. | S07 |
+| 1.44 | Writing samples | Add, inspect and remove examples supplied by the user. No automatic inbox training. *Final revamp:* the browser screen for adding and removing samples was removed with Writing and AI; existing samples are still used and the server endpoints remain. | S07 |
 | 1.45 | Individual approval | A new campaign defaults to reviewing each exact draft. | S05 |
 | 1.46 | Batch approval | Approve only the selected versions and see a count of items left out. | S05 |
 | 1.47 | Campaign approval | Confirm the plan before automation. A changed audience or writing policy invalidates it. | S05 |
@@ -209,7 +211,9 @@ Each row describes a product requirement. The last column identifies its first [
 
 ## 6. Guardrails and exclusions
 
-**No email engagement tracking.** No pixels, images used as beacons, link rewriting, recipient tags, analytics query parameters, read receipts or hidden campaign markers. Use direct links and plain text. Normal provider threading and a functional unsubscribe mechanism must never become analytics. Portfolio analytics are a separate later website decision. Never attribute site visits back to contacts.
+**No email engagement tracking.** No pixels, images used as beacons, link rewriting, recipient tags, analytics query parameters, read receipts or hidden campaign markers. Use direct links and plain text. Normal provider threading and a functional unsubscribe mechanism must never become analytics. Never attribute site visits back to contacts.
+
+**Exception: mailbox-level website attribution** (owner decision, 27 December 2026). Optional and off at two levels. Under Mailboxes an owner may give a sending mailbox one direct HTTPS link to the workspace's own website with exactly one static reference code (`https://portfolio.example/?ref=m1`); codes are unique in the workspace. A campaign separately chooses "Use mailbox-specific website attribution" (Step 4, above the structure cards), only when every chosen mailbox has its own link. Its drafts then use `{{portfolio_link}}`, which ColdOutbox fills with the link of the mailbox actually assigned to each person (the stable equal assignment) before approval, so the approved text contains the exact link. Every structure gets wording for its purpose; follow-ups do not repeat the link automatically. Writers (External AI, Built-in AI) only see the placeholder. Messages stay plain text. Visits are counted in aggregate by Simple Analytics per code; they are an indirect signal and never proof of inbox placement or of a person's engagement. Still prohibited: per-recipient identifiers, email addresses, lead IDs or tokens in links, open tracking, pixels, click redirects, shorteners, hidden content and any other analytics parameter.
 
 **Keep the tracker honest.** The legacy export has 34 columns. Reproduce its shape with generated people and reserved test domains. A fixture with 6,225 rows must yield 6,224 distinct addresses. Its 1,365 remote-friendly contacts belong within the 3,317 GetLeads rows. The other source groups are 708 Instantly and 2,200 other. Preserve 5,839 VALID, 292 good, 88 blank and six Verifying labels as imported evidence. The 2,900 MX_VALID notes do not confirm that individual mailboxes exist or that any company is hiring. Flag 360 domain differences in the matching fixture. Ignore stale hiring signals. A fresh list is still user-supplied and requires review.
 
@@ -233,7 +237,7 @@ Each row describes a product requirement. The last column identifies its first [
 | 4.05, 4.06, 4.14 | No private prediction model, AI auto-replies or automatic forwarding. Remember actual failures and honor opt-outs. |
 | 4.07, 4.08, 4.09 | No lead finder, scraping or built-in prospect database. Optional company research must stay within that boundary. |
 | 4.10, 4.11, 4.12, 4.13 | No mailbox purchasing, domain purchasing, pre-warmed accounts or switching accounts to bypass a restriction. |
-| 4.15, 4.16, 4.17 | No recurring subscriptions, marketing suite for the operator or agency management. One-time AI usage purchases and normal team roles remain in scope. |
+| 4.15, 4.16, 4.17 | No recurring subscriptions, marketing suite for the operator or agency management. One-time AI usage purchases and normal team roles remain in scope. *Superseded in part:* the one-time purchase interface was removed in the final revamp (see TRY and PAY above). |
 
 ## 7. How to judge success
 
@@ -252,3 +256,31 @@ These are release criteria. Use them for the release rehearsal. During ordinary 
 A confirmed feature is a commitment to build and test. It does not authorize spending, deployment, provider access or sending. Before public release, the owner must clear provider eligibility, applicable recipient and privacy obligations, the AI data path, trial funding, payment terms, infrastructure capacity and the open-source license. Unavailable capabilities must explain why and leave independent workflows usable. Record the result of each check with the release.
 
 For real campaigns, determine the sender, recipient location, purpose, source and permission before enabling a route. Do not assume that a job inquiry is always commercial or always exempt. Cross-border review starts with applicable official guidance, including [India’s commencement timeline](https://www.meity.gov.in/documents/act-and-policies/enforcement-timeline-for-the-dpdp-act-2025-gDOxUjMtQWa?pageTitle=Enforcement-Timeline-for-the-DPDP-Act-2025.pdf) and the [US FTC guide for commercial email](https://www.ftc.gov/business-guidance/resources/can-spam-act-compliance-guide-business). These are starting points, not clearance for the whole list.
+
+## 9. Final revamp requirements (after S10)
+
+Owner decisions after S10, built locally on the final revamp branch (see [PROGRESS.md](PROGRESS.md#final-revamp-after-s10) for status and evidence). They are kept outside the section 5 register so the original 110 decisions (72 confirmed) stay traceable, like the later decisions in section 3. They do not renumber or remove any original decision. Built-in AI keeps the S07 and S08 provider paths: no provider-independent replacement for hosted AI exists yet.
+
+| ID | Feature | What must be demonstrably true | Stage |
+|---|---|---|---|
+| 5.01 | Compose and manual scheduling | One email to one person without a campaign: a private draft, the exact preview, then Send now or Schedule send. It goes through the same worker checks as a campaign step (limits, stops, do-not-contact, mailbox holds). It can be edited, rescheduled or cancelled before submission. A lost or interrupted submission is held as uncertain and never resent. | Revamp |
+| 5.02 | Manual recipient history | Compose shows earlier emails, replies, scheduled emails and campaign membership for the address. It warns without blocking, and a warning never overrides do-not-contact. | Revamp |
+| 5.03 | Manual reply handling | A reply to a Compose email is kept through that email's own thread, Message-ID and reply headers, never because an address matches. It notifies once, with sender, mailbox and subject, only people who may read the mailbox. Automatic replies and delivery reports never notify. | Revamp |
+| 5.04 | Manually Saved Leads | Each accepted Compose recipient appears once, linked to an existing lead when there is one. Nobody is added to Leads unless a person chooses to. | Revamp |
+| 5.05 | Global sending limits | Daily limits per workspace, domain and mailbox are shared by every campaign step, manual email, reply and test, and are checked under the reservation lock. Where a global limit is stricter, it applies; the campaign's own saved limits do not change. | Revamp |
+| 5.06 | Sending Activity | Show today, earlier days and what is planned, in the workspace's reporting time zone, with the rolling 24-hour capacity the worker enforces. No opens, clicks or recipient tracking. | Revamp |
+| 5.07 | Simple and Advanced scheduling | One chosen mailbox shows the Simple schedule; several show the Advanced schedule with limits by level and capacity per domain. Switching keeps every value and unsaved change. | Revamp |
+| 5.08 | Sending patterns | New campaigns use randomized intervals; fixed and custom intervals are available. Campaigns saved before patterns keep their original fixed pace, so their schedules and approvals do not change. The worker enforces each pattern's minimum gap. | Revamp |
+| 5.09 | Scheduling recovery | After downtime, a mailbox's overdue messages are re-planned once, in bounded chunks, instead of being sent together. Uncertain messages are never touched, and a claim token keeps concurrent workers from acting on a stale decision. | Revamp |
+| 5.10 | Stable equal mailbox distribution | People are shared equally between a campaign's chosen mailboxes (counts differ by at most one; 71 over two mailboxes gives 36 and 35), deterministically and independent of list order. A person with a campaign message keeps that mailbox, so launched campaigns keep their assignments and follow-ups their mailbox. A changed sender returns that person's drafts for approval. | Revamp |
+| 5.11 | Recipient distribution visibility | Senders, Messages and follow-ups (every tab) and Schedule and limits (both modes, with each mailbox's daily limit) show recipients per mailbox from the server's actual assignment for the current, possibly unsaved, choice. Never a client-side estimate. | Revamp |
+| 5.12 | Campaign writing methods | Each campaign chooses Manual, External AI or Built-in AI, at creation and changeable later. Every method produces one draft per person and step, approved under the usual rules; a person without a draft is incomplete and never gets a shared template. Manual works with AI off. Campaigns made before methods existed keep their shared template. | Revamp |
+| 5.13 | External AI batches | A prepared prompt names people by opaque references and never includes addresses; only the fields chosen for the campaign are shared, and the server refuses contact details, notes, identifiers, history, opt-out state and hiring signals. The answer is imported by reference: unknown and duplicate references are refused, and a repeated import writes nothing new. ColdOutbox makes no AI request and uses no credits. | Revamp |
+| 5.14 | Frozen batches | A batch keeps a snapshot of exactly what it shared. A value blocked by the privacy rules later is not shared again. Batches made before snapshots keep working without one. | Revamp |
+| 5.15 | Extra Information | Unmatched import columns are kept by default as Extra Information; an earlier remembered "Leave out" asks for a decision. A lead panel section edits them. | Revamp |
+| 5.16 | Safe reimports | A reimport enriches existing leads without duplicating them or overwriting hand edits. An export re-imports unchanged. A deleted address is never duplicated. | Revamp |
+| 5.17 | Lead deletion effects | Extends 1.37. Deleting a lead cancels its unsent campaign steps and holds confirmed manual emails; restoring it restarts nothing unless a person reviews and chooses steps, as 1.37 describes. Opt-outs and sent history stay. | Revamp |
+| 5.18 | Campaign deletion | Deleting needs a typed confirmation and cancels pending steps. Leads, sent history and do-not-contact entries stay. | Revamp |
+| 5.19 | Removed screens | The standalone Writing and AI page and the purchasing interface are not offered (see the superseded note in section 3): their addresses redirect to Campaigns, the credit balance stays in the top bar, and the server endpoints remain, off by default. | Revamp |
+| 5.20 | Mailbox website attribution | Off for every mailbox. An owner may give a mailbox one direct HTTPS link to the workspace's own website with exactly one static `ref` code, checked in the browser and on the server: no credentials, port, redirect, shortener, per-person value or other parameter, and a code unique in the workspace. It can be edited or disabled without disconnecting the mailbox. Saving it never turns attribution on for a campaign. | Revamp |
+| 5.21 | Campaign attribution and dynamic structures | Off for every campaign; offered above the structure cards when a chosen mailbox has a link, and turned on only when every chosen mailbox has one. Then every structure shows `{{portfolio_link}}` in wording that fits it (initial email only), turning it off restores the structure without losing edits, and the library is never changed. Each person's placeholder is filled with the link of the mailbox assigned to them before approval, the distribution tables show each link, and the worker holds a message whose link is missing, repeated or another mailbox's. External and Built-in AI see only the placeholder. | Revamp |
