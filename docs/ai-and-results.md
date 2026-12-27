@@ -1,8 +1,10 @@
 # Results, A/B tests and optional AI (S07)
 
-This guide covers the S07 screens and settings: **Results**, A/B tests in the campaign builder, **Writing and AI**, the campaign step **Writing help and research**, AI drafts in the review panel, reply labels in the inbox, and a lead's outcomes and timeline. Requirement IDs are from [PRD.md](../PRD.md): 1.06, 1.32, 1.43, 1.44, 1.49, 1.55, 2.10, 2.11, 2.12 and the S07 part of KEY.
+This guide covers the S07 screens and settings: **Results**, A/B tests in the campaign builder, the campaign writing methods, the campaign step **Writing help and research**, AI drafts in the review panel, reply labels in the inbox, and a lead's outcomes and timeline. Requirement IDs are from [PRD.md](../PRD.md): 1.06, 1.32, 1.43, 1.44, 1.49, 1.55, 2.10, 2.11, 2.12 and the S07 part of KEY.
 
 **Status.** Everything was checked with synthetic leads, the mailbox double, the local simulated AI writer and simulated research pages. No live AI request, live page read, real mailbox or real email was used. `AI_DRAFTS` and `COMPANY_RESEARCH` are `off` by default, and the whole manual path works without them.
+
+**Final revamp (after S10).** The standalone **Writing and AI** page was removed. Each campaign now chooses its writing method: **Manual** (written by hand, from a template or from a saved structure), **External AI** (a batch prepared here, answered in another tool and imported back) or **Built-in AI** (the AI drafts described below; the **Writing help and research** step is shown only for this method). Manual and External AI work without any AI setting. The browser no longer has a screen to add or remove writing samples, save or remove the workspace's Wiro key, or turn reply suggestions on; the server endpoints behind them remain unchanged, and what replaces them has not been decided. Passages below that name **Writing and AI** describe S07 as it was built and are marked as superseded.
 
 ## Results (1.55, 1.06)
 
@@ -15,7 +17,7 @@ Every number comes from recorded events in the workspace: send intents and their
 - **Filters.** Campaign, sending mailbox and a date range. The dates choose a cohort: people whose initial email was handed to the provider in the range. Their follow-ups, replies and outcomes count whenever they happened.
 - **Steps.** Initial email, Follow-up 1 and Follow-up 2 each show planned, upcoming, on hold, accepted, in the Sent folder, uncertain, refused and cancelled. The totals are checked against the send records and handover attempts they come from.
 - **People behind the numbers** (needs lead access) lists each person with their step states and evidence, and opens their history.
-- **Mailbox activity** shows, per mailbox and period, what it handed to its provider (campaign steps, manual replies, placement tests), what was refused or uncertain, and the human replies, automatic replies and delivery reports that came back. Counts only, no message text.
+- **Mailboxes and domains** (called **Mailbox activity** before the final revamp) shows, per mailbox and period, what it handed to its provider (campaign steps, manual replies, placement tests), what was refused or uncertain, and the human replies, automatic replies and delivery reports that came back. Counts only, no message text.
 
 Viewers see campaign results; contact lists also need lead access, and the mailbox breakdown needs sending access.
 
@@ -33,13 +35,13 @@ Under **Messages and follow-ups**, _Compare a second version of the messages_ ad
 
 AI help is off unless the operator sets `AI_DRAFTS`, and off for each campaign until someone turns it on under **Writing help and research**. AI never approves, schedules or sends anything.
 
-| `AI_DRAFTS`     | What it does                                                                                                                                                                                           |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `off` (default) | No AI. Write drafts by hand or paste them from another tool.                                                                                                                                           |
-| `simulated`     | A local writer on this server, for demonstrations and tests. Same inputs and checks, no network call, no cost. Refused in production.                                                                  |
-| `live`          | A workspace owner saves the workspace's own Wiro key under **Writing and AI**; requests go to Wiro (`WIRO_MODEL`, as `owner-slug/model-slug`) with that key only. Needs the sealing keys of mailboxes. |
+| `AI_DRAFTS`     | What it does                                                                                                                                                                                                                                     |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `off` (default) | No AI. Write drafts by hand or paste them from another tool.                                                                                                                                                                                     |
+| `simulated`     | A local writer on this server, for demonstrations and tests. Same inputs and checks, no network call, no cost. Refused in production.                                                                                                            |
+| `live`          | A workspace owner saves the workspace's own Wiro key (S07: under **Writing and AI**, a screen the final revamp removed); requests go to Wiro (`WIRO_MODEL`, as `owner-slug/model-slug`) with that key only. Needs the sealing keys of mailboxes. |
 
-**What a draft may use.** The campaign's purpose, the person's own brief (_About you and your offer_), the lead fields the campaign allows (by default first name, company and job title), approved research facts of the person's company with their sources, and up to three writing samples for tone. Nothing else about a person leaves the app: no address, notes, history, custom fields, credentials or inbox content. The review panel shows this list before anyone confirms, together with who pays and whether the request leaves the server.
+**What a draft may use.** The campaign's purpose, the person's own brief (_About you and your offer_), the lead fields and Extra Information the campaign allows (by default the essential fields: first name, last name, job title, company, company domain, website and industry), approved research facts of the person's company with their sources, and up to three writing samples for tone. The same field picker and server checks serve External AI: email addresses, phone numbers, personal addresses, sensitive attributes, notes, IDs, verification evidence, history, opt-out state and secrets are never shared, contact details are removed from every shared value, and hiring signals are kept but never shared. External AI batches freeze exactly what they shared when prepared. Nothing else about a person leaves the app: no address, credentials or inbox content. The review panel shows this list before anyone confirms, together with who pays and whether the request leaves the server.
 
 **Checks on the answer.** The prompt marks every value as untrusted data. The answer must be JSON with a subject and a body; it is refused if it contains HTML or images, unfilled placeholders, a link nobody wrote into the campaign, or a claim the inputs do not support (a job opening, a meeting, a referral, funding, congratulations). A refused answer saves nothing.
 
@@ -47,13 +49,13 @@ AI help is off unless the operator sets `AI_DRAFTS`, and off for each campaign u
 
 **Pasted text.** _Edit for this person_ has _I pasted this text from another tool_; the version is recorded as pasted and reviewed like any edit. No key is needed.
 
-**Who pays (KEY).** S07 offers the local simulation and the workspace's own Wiro key. A request names its payer and never falls back to another payer, key, account or provider; a refused key fails the request and marks the key. The hosted trial, purchased drafting units, credit accounting and top-ups (S08) are described in [credits-and-payments.md](credits-and-payments.md).
+**Who pays (KEY).** S07 offers the local simulation and the workspace's own Wiro key. A request names its payer and never falls back to another payer, key, account or provider; a refused key fails the request and marks the key. The hosted trial, purchased drafting units, credit accounting and top-ups (S08) are described in [credits-and-payments.md](credits-and-payments.md); the final revamp removed their purchase screen.
 
 **Uncertain requests.** The request is committed as _running_ before the provider is called. A worker that finds a request already running (a crash or lost answer) marks it _Outcome unknown_ and never calls again. Wiro's task ID is saved as soon as it is known; later jobs only read that task's result, with backoff, and give up as unknown after an hour. _Check the provider again_ reads the result again; it never asks for a new draft.
 
-**Writing samples.** Added by a person under **Writing and AI** (up to 30 per workspace, 6,000 characters each), read and removed there. Removing a sample deletes its text. Samples are never collected from an inbox.
+**Writing samples.** Added by a person under **Writing and AI** (up to 30 per workspace, 6,000 characters each), read and removed there. Removing a sample deletes its text. Samples are never collected from an inbox. _Superseded in the final revamp:_ the screen for adding and removing samples was removed; a campaign's Built-in AI settings still list and use existing samples, and the server endpoints remain.
 
-**Keys.** The key is sealed on the server (AES-256-GCM, bound to the workspace and provider), never returned to a browser and never logged; only its last four characters are shown. Only an owner saves or removes it.
+**Keys.** The key is sealed on the server (AES-256-GCM, bound to the workspace and provider), never returned to a browser and never logged; only its last four characters are shown. Only an owner saves or removes it (since the final revamp, only through the server endpoint; the screen was removed).
 
 ## Optional company research (2.10)
 
@@ -68,7 +70,7 @@ Chosen per campaign under **Writing help and research** and off unless the opera
 
 - In the inbox, each human reply can be labelled _Interested_, _Not interested_, _Referral_ or _Unclear_ by anyone allowed to record outcomes who can read that mailbox. Corrections are kept in the history; the latest label counts.
 - Delivery reports and automatic replies are never labelled; the fixed S04 rules handle them, and stop requests and opt-outs work as before.
-- **AI suggestions** are off for every workspace until an owner turns them on under **Writing and AI**. A suggestion is shown until a person confirms it; only a person's label counts. With `AI_DRAFTS=live`, reply text is never sent to an external model unless the operator also sets `AI_EXTERNAL_MAILBOX_CONTENT=true` after clearing Google's restricted-data rules, consent and the provider's terms. The local simulation never sends anything anywhere.
+- **AI suggestions** are off for every workspace until an owner turns them on (S07: under **Writing and AI**; since the final revamp only through the server endpoint, as the screen was removed). A suggestion is shown until a person confirms it; only a person's label counts. With `AI_DRAFTS=live`, reply text is never sent to an external model unless the operator also sets `AI_EXTERNAL_MAILBOX_CONTENT=true` after clearing Google's restricted-data rules, consent and the provider's terms. The local simulation never sends anything anywhere.
 - A label never sends a reply, schedules anything or restarts a stopped sequence.
 - A lead's panel records **outcomes** (interested, referral, meeting or call, interview, offer, not interested, other), optionally tied to a campaign, and shows its **Activity timeline**: imports, campaigns, draft versions, approvals, every step handed over or held, replies, delivery reports, do-not-contact entries, labels, handoffs and outcomes, in order. No message text is shown, and mail from mailboxes the reader may not open is left out.
 
@@ -84,9 +86,9 @@ With the local stack and the mailbox simulator running as in [docs/sending.md](s
 $env:AI_DRAFTS = 'simulated'; $env:COMPANY_RESEARCH = 'simulated'; pnpm dev
 ```
 
-1. Under **Writing and AI**, add a writing sample.
-2. In a campaign, open **Writing help and research**, allow AI drafts, choose the fields and the sample, write your brief, turn research on and save.
+1. Optional, S07 only: under **Writing and AI**, add a writing sample. The final revamp removed this screen, so skip this step there.
+2. In a campaign, choose **Built-in AI** as the writing method, open **Writing help and research**, allow AI drafts, choose the fields and the sample, write your brief, turn research on and save.
 3. Still there, give a company the page `https://<name>.example/about`, read it, and approve or reject the sentences found.
 4. Open a person's draft under **Checks and approval** or **Approvals** and choose _Write with AI_: check the information used, confirm _Local simulation_, then review, edit or approve the new version.
 5. Under **Messages and follow-ups**, turn on the A/B test and write variant B; each person's panel shows their variant.
-6. Launch with the simulator as in [docs/sending.md](sending.md), let some people reply through the simulator controls, label the replies in the inbox and record outcomes on a lead. **Results** then shows the counts, the A/B comparison and mailbox activity.
+6. Launch with the simulator as in [docs/sending.md](sending.md), let some people reply through the simulator controls, label the replies in the inbox and record outcomes on a lead. **Results** then shows the counts, the A/B comparison and **Mailboxes and domains**.

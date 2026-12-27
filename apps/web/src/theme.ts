@@ -34,7 +34,9 @@ function apply(pref: ThemePreference) {
 
 const listeners = new Set<(pref: ThemePreference) => void>();
 
-type ViewTransitionDocument = Document & { startViewTransition?: (update: () => void) => { finished: Promise<void> } };
+type ViewTransitionDocument = Document & {
+  startViewTransition?: (update: () => void) => { ready: Promise<void>; finished: Promise<void> };
+};
 
 /**
  * Switches the colours with a short transition: where the browser supports view transitions, the new theme
@@ -63,6 +65,9 @@ function applyWithTransition(pref: ThemePreference, origin?: { x: number; y: num
     const t = doc.startViewTransition(() => {
       apply(pref);
     });
+    // The browser skips the animation when the page resizes or another transition starts (for example a phone
+    // rotated mid-switch); the theme is already applied then, so that is not an error.
+    t.ready.catch(() => undefined);
     void t.finished.finally(() => {
       delete root.dataset.themeSwitch;
     });

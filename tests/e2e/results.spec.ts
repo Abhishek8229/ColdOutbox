@@ -1,9 +1,8 @@
 /**
  * S07 screens in the browser against the production build, with every AI and
  * research setting at its default (off): Results shows its empty state,
- * Writing and AI says AI is off and keeps writing samples (add, read,
- * remove), a lead's panel shows its timeline and records an outcome, and the
- * campaign builder's writing step, the A/B test editor and the draft panel
+ * the removed Writing and AI page redirects to Campaigns, a lead's panel
+ * shows its timeline and records an outcome, and the campaign builder's writing step, the A/B test editor and the draft panel
  * work with manual and pasted text only. Synthetic accounts only.
  */
 import { expectAccessible } from './a11y.ts';
@@ -17,24 +16,21 @@ test.describe('results, writing and AI with AI off', () => {
     await openSection(page, 'Results');
     await expect(page.getByRole('heading', { level: 1, name: 'Results' })).toBeVisible();
     await expect(page.getByRole('heading', { level: 2, name: 'No results yet.' })).toBeVisible();
-    await expect(page.getByRole('heading', { level: 2, name: 'Mailbox activity' })).toBeVisible();
+    // Mailbox activity became the per-mailbox and per-domain performance section in the revamp.
+    const senders = page.getByRole('region', { name: 'Mailboxes and domains' });
+    await expect(senders.getByRole('heading', { level: 2, name: 'Mailboxes and domains' })).toBeVisible();
+    await expect(senders.getByRole('radiogroup', { name: 'Group by' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Mailboxes and domains' })).toHaveAttribute(
+      'href',
+      '#mailbox-activity-title',
+    );
     await expectAccessible(page);
 
-    await openSection(page, 'Writing and AI');
-    await expect(page.getByRole('heading', { level: 1, name: 'Writing and AI' })).toBeVisible();
-    await expect(page.getByText('AI writing is turned off on this server').first()).toBeVisible();
-    await page.getByLabel('Title').fill('My usual tone');
-    await page
-      .getByLabel('Text', { exact: true })
-      .fill('Hi there,\n\nA short, friendly note from me. Thanks for reading.');
-    await page.getByRole('button', { name: 'Add sample' }).click();
-    await expect(page.getByText('My usual tone')).toBeVisible();
-    await page.getByRole('button', { name: 'Read', exact: true }).click();
-    await expect(page.getByText('A short, friendly note from me.')).toBeVisible();
-    await expectAccessible(page);
-    await page.getByRole('button', { name: 'Remove', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Remove', exact: true }).click();
-    await expect(page.getByText('No samples yet.')).toBeVisible();
+    // The standalone Writing and AI page was removed: it is gone from the sidebar and its old URL lands on Campaigns.
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Writing and AI' })).toHaveCount(0);
+    const wsId = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
+    await page.goto(`/w/${wsId}/writing/credits`);
+    await expect(page).toHaveURL(new RegExp(`/w/${wsId}/campaigns$`));
 
     // A lead's panel: outcomes and the timeline.
     await openSection(page, 'Leads');
@@ -47,11 +43,20 @@ test.describe('results, writing and AI with AI off', () => {
     await expectAccessible(page);
     await page.keyboard.press('Escape');
 
-    // The campaign builder's writing step, the A/B editor and the draft panel.
+    // The campaign builder's writing step, the A/B editor and the draft panel, on a campaign with one shared
+    // template (the API default without a writing method; the creation dialog's own choices are in writing.spec.ts).
     await openSection(page, 'Campaigns');
-    await page.getByRole('button', { name: 'Create campaign' }).first().click();
-    await page.getByLabel(/Campaign name/).fill('Results check');
-    await page.getByRole('button', { name: 'Create draft' }).click();
+    const ws = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
+    const id = await page.evaluate(async (workspaceId) => {
+      const status = (await (await fetch('/api/v1/session')).json()) as { session: { csrfToken: string } };
+      const res = await fetch(`/api/v1/workspaces/${workspaceId}/campaigns`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-csrf-token': status.session.csrfToken },
+        body: JSON.stringify({ name: 'Results check' }),
+      });
+      return ((await res.json()) as { id: string }).id;
+    }, ws);
+    await page.goto(`/w/${ws}/campaigns/${id}?step=audience`);
     await page
       .getByRole('button', { name: /Audience/ })
       .first()
@@ -63,7 +68,7 @@ test.describe('results, writing and AI with AI off', () => {
     await page.getByRole('button', { name: /Writing help and research/ }).click();
     await expect(page.getByText('AI writing is turned off on this server').first()).toBeVisible();
     await page.getByLabel('Allow AI-written drafts for this campaign').check();
-    await expect(page.getByText('Lead fields the AI writer may use')).toBeVisible();
+    await expect(page.getByText('Information the AI writer may use')).toBeVisible();
     await page.getByLabel('Research the companies in this audience').check();
     await page.getByRole('button', { name: 'Save draft' }).click();
     await expect(page.getByText('Unsaved changes')).toBeHidden();

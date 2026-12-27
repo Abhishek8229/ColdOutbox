@@ -21,6 +21,7 @@ import {
   resumeRequest,
   resumeResult,
   runActionRequest,
+  scheduleLoad,
   sendingOverview,
   stopRequest,
   stopResult,
@@ -42,14 +43,19 @@ import {
   cleanNote,
   domainOf,
   gradualDailyLimit,
+  reportingDay,
   isPersonalGoogleAddress,
   nextSendTime,
+  planLaunchTimes,
   plannedSteps,
   replySubject,
   settingsProblems,
+  sharedByDate,
   spreadDueTimes,
   todayIn,
+  isValidTimeZone,
   type AuthResult,
+  type BusyPoint,
   type IntentStatus,
   type PlacementFolder,
 } from '@coldoutbox/core';
@@ -87,7 +93,10 @@ import {
   listTestAddresses,
   loadContext,
   dismissNotifications,
+  mailboxBusyPoints,
   mailboxForSending,
+  placeMessage,
+  sharedScheduleLoad,
   markIntentSent,
   readableMailboxIds,
   rearmScheduled,
@@ -106,7 +115,11 @@ import {
   resumeWorkspaceSending,
   setIntentState,
   setRunState,
-  setWorkspaceDailyLimit,
+  globalLimitsForMailboxes,
+  loadGlobalLimits,
+  reportingTimeZone,
+  saveGlobalLimits,
+  sentCount,
   stopWorkspaceSending,
   unfreezeGradual,
   useOptOutToken,
@@ -166,7 +179,7 @@ const stopped = () =>
     409,
   );
 
-function reasonText(reason: string | null): string | null {
+export function reasonText(reason: string | null): string | null {
   if (!reason) return null;
   if (reason in DISPATCH_REASON_TEXT) return DISPATCH_REASON_TEXT[reason as keyof typeof DISPATCH_REASON_TEXT];
   if (reason.startsWith('limit_')) {
@@ -174,6 +187,10 @@ function reasonText(reason: string | null): string | null {
     return `${text ?? 'A limit was reached.'} It goes out at the next allowed time.`;
   }
   if (reason === 'spacing') return 'Spaced out from the mailbox’s previous message.';
+  if (reason === 'replan_pending')
+    return 'Part of a long backlog after a delay: its new time is planned at this opening, in its original order.';
+  if (reason === 'replanned')
+    return 'Re-planned after a delay (for example the server was down), so the backlog is spread out instead of sent at once.';
   if (reason === 'waiting_for_sync') return 'Waiting for the mailbox to be refreshed, so replies are seen first.';
   if (reason === 'waiting_for_sent_folder') return 'Waiting for the previous step to appear in the Sent folder.';
   if (reason === 'no_outcome_recorded')
@@ -459,6 +476,7 @@ export function registerSendingRoutes(
       dailyLimit: state.dailyLimit,
       ceiling: WORKSPACE_DAILY_CEILING,
       reserved24h: await reservedLastDay(tx, access.workspaceId),
+      ...(await sentTodayFigures(tx, access.workspaceId)),
       counts,
       notifications: { open: notes.open, urgent: notes.urgent },
       can: {
@@ -573,18 +591,103 @@ export function registerSendingRoutes(
     async (request) => {
       const input = limitRequest.parse(request.body);
       return tools.inWorkspace(request, request.params.workspaceId, 'sending.limits', async (tx, access) => {
-        await setWorkspaceDailyLimit(tx, access.workspaceId, Math.min(input.dailyLimit, WORKSPACE_DAILY_CEILING));
-        await activity(tx, request, access, 'sending.limit_changed', activityReason.limitChanged(input.dailyLimit), {
-          type: 'workspace',
-          id: access.workspaceId,
-          label: 'Sending limit',
+        // The same single source and lock as the Global Limits page: one workspace limit, never two.
+        const current = await loadGlobalLimits(tx, access.workspaceId);
+        const saved = await saveGlobalLimits(tx, {
+          workspaceId: access.workspaceId,
+          userId: access.userId,
+          expectedVersion: current.limitsVersion,
+          workspace: Math.min(input.dailyLimit, WORKSPACE_DAILY_CEILING),
+          domains: [],
+          mailboxes: [],
         });
+        if (saved.changes.length > 0)
+          await activity(tx, request, access, 'sending.limit_changed', activityReason.limitChanged(input.dailyLimit), {
+            type: 'workspace',
+            id: access.workspaceId,
+            label: 'Sending limit',
+          });
         return overview(tx, access);
       });
     },
   );
 
   // ----- Campaign run --------------------------------------------------------
+
+  // What the schedule preview plans from: eligible people not launched yet, by mailbox and company,
+  // and the work other campaigns (and, once running, this one) already hold in the shared ceilings.
+  app.get<{ Params: CampaignParams }>(
+    `${one}/schedule-load`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: campaignParams, response: { 200: json(scheduleLoad), ...errors } },
+    },
+    async (request) =>
+      tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        const ctx = await loadContext(tx, campaign);
+        const evaluated = await evaluate(tx, ctx);
+        const launched = new Set(
+          (
+            await listIntents(tx, access.workspaceId, {
+              campaignId: campaign.id,
+              kind: 'campaign',
+              limit: 100_000,
+              offset: 0,
+            })
+          ).rows.map((i) => i.leadId),
+        );
+        const waiting = evaluated.filter(
+          (r) => r.eligibility.status === 'eligible' && r.senderIndex >= 0 && !launched.has(r.row.leadId),
+        );
+        const companies = new Map<string, number>();
+        const company = waiting.map((r) => {
+          if (r.row.personal || !r.row.companyGroup) return null;
+          const k = companies.get(r.row.companyGroup);
+          if (k !== undefined) return k;
+          companies.set(r.row.companyGroup, companies.size);
+          return companies.size - 1;
+        });
+        const ids = ctx.settings.senders.mailboxIds;
+        // Counts per local date in the zone on screen (it may not be saved yet); anything else falls back to the saved one.
+        const asked = (request.query as { timeZone?: unknown } | undefined)?.timeZone;
+        const timeZone = typeof asked === 'string' && isValidTimeZone(asked) ? asked : ctx.settings.schedule.timeZone;
+        const shared = await sharedScheduleLoad(tx, {
+          workspaceId: access.workspaceId,
+          campaignId: campaign.id,
+          mailboxIds: ids,
+          timeZone,
+        });
+        const state = await getSendingState(tx, access.workspaceId);
+        const own =
+          campaign.runState === 'not_launched'
+            ? { mailboxes: [], domains: [], workspace: [] }
+            : await sharedScheduleLoad(tx, {
+                workspaceId: access.workspaceId,
+                campaignId: campaign.id,
+                mailboxIds: ids,
+                timeZone,
+                which: 'own',
+              });
+        const mailboxes = ids.map((id, i) => ({
+          id,
+          email: ctx.senders[i]?.email ?? 'Removed mailbox',
+          domain: ctx.senders[i]?.domain ?? 'unknown',
+        }));
+        return {
+          generatedAt: new Date().toISOString(),
+          timeZone,
+          mailboxes,
+          globalLimits: await globalLimitsForMailboxes(tx, access.workspaceId, mailboxes),
+          recipients: { mailbox: waiting.map((r) => r.senderIndex), company },
+          notEligible: evaluated.filter((r) => r.eligibility.status !== 'eligible').length,
+          workspaceDaily: state.dailyLimit,
+          launchedAt: campaign.launchedAt ? new Date(campaign.launchedAt).toISOString() : null,
+          shared,
+          own,
+        };
+      }),
+  );
 
   app.get<{ Params: CampaignParams }>(
     `${one}/sending`,
@@ -656,9 +759,77 @@ export function registerSendingRoutes(
           );
         let added = 0;
         const toArm: { id: string; at: Date }[] = [];
+        // Sending patterns: the shared planner decides each person's day (every limit, the hours left, other
+        // campaigns' use of shared ceilings, room for follow-ups) and time (the pattern). Campaigns saved before
+        // patterns existed keep the original fixed pacing below, unchanged.
+        let plannedAt: Map<string, number | null> | null = null;
+        if (ctx.settings.pacing) {
+          const ids = ctx.settings.senders.mailboxIds;
+          const index = new Map(ids.map((id, i) => [id, i]));
+          const tz = ctx.settings.schedule.timeZone;
+          const load = (which: 'others' | 'own') =>
+            sharedScheduleLoad(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: campaign.id,
+              mailboxIds: ids,
+              timeZone: tz,
+              which,
+            });
+          const others = await load('others');
+          const own = campaign.runState === 'not_launched' ? undefined : await load('own');
+          const input = {
+            settings: ctx.settings,
+            mailboxes: ids.map((id, i) => ({
+              id,
+              email: ctx.senders[i]?.email ?? '',
+              domain: ctx.senders[i]?.domain ?? '',
+            })),
+            recipients: plan.ready.map((r) => ({
+              mailbox: index.get(r.sender?.id ?? '') ?? -1,
+              company: r.row.personal ? null : r.row.companyGroup,
+            })),
+            now,
+            seed: campaign.id,
+            shared: sharedByDate(others),
+            own: own ? sharedByDate(own) : undefined,
+            workspaceDaily: state.dailyLimit,
+            globalLimits: await globalLimitsForMailboxes(
+              tx,
+              access.workspaceId,
+              ids.map((id, i) => ({ id, email: ctx.senders[i]?.email ?? '', domain: ctx.senders[i]?.domain ?? '' })),
+            ),
+            launchedAt: campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+          };
+          let laid = planLaunchTimes(input);
+          // Exact times other campaigns (or this one, already running) hold in the same mailboxes, over the
+          // whole span this plan covers, however long: one date-range query per mailbox in use, then the plan
+          // is laid again clear of them. Skipped when nothing else uses these mailboxes.
+          const span = laid.times.filter((t): t is number => t !== null);
+          const busyIds = ids.filter(
+            (id) =>
+              (others.mailboxes.find((m) => m.id === id)?.days.length ?? 0) > 0 ||
+              (own?.mailboxes.find((m) => m.id === id)?.days.length ?? 0) > 0,
+          );
+          if (span.length > 0 && busyIds.length > 0) {
+            const from = span.reduce((a, t) => Math.min(a, t), Infinity) - 86_400_000;
+            const to = span.reduce((a, t) => Math.max(a, t), -Infinity) + 86_400_000;
+            const busy: Record<string, BusyPoint[]> = {};
+            for (const id of busyIds)
+              busy[id] = await mailboxBusyPoints(tx, {
+                workspaceId: access.workspaceId,
+                mailboxId: id,
+                campaignId: campaign.id,
+                settings: ctx.settings,
+                from,
+                to,
+              });
+            laid = planLaunchTimes({ ...input, busy });
+          }
+          plannedAt = new Map(plan.ready.map((r, i) => [r.row.leadId, laid.times[i] ?? null]));
+        }
         for (const [mailboxId, people] of byMailbox) {
           const domain = people[0]?.sender?.domain ?? '';
-          const times = spreadDueTimes(ctx.settings, now, people.length, perMailbox(domain));
+          const times = plannedAt ? [] : spreadDueTimes(ctx.settings, now, people.length, perMailbox(domain));
           for (const [k, r] of people.entries()) {
             const m = r.sender;
             if (!m) continue;
@@ -671,7 +842,8 @@ export function registerSendingRoutes(
               }))
             )
               continue;
-            const due = times[k];
+            const planned = plannedAt ? plannedAt.get(r.row.leadId) : times[k];
+            const due = planned ?? undefined;
             // S07: write the person's A/B variant down once; every step below carries it.
             const experiment = ctx.settings.experiment ?? null;
             let variant: 'a' | 'b' | null = null;
@@ -730,12 +902,31 @@ export function registerSendingRoutes(
                   (i) =>
                     i.step === (x.intent.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
                 );
-          const due =
+          let due =
             x.intent.step === 'initial'
               ? new Date(nextSendTime(ctx.settings, now) ?? now)
               : previousSent
                 ? new Date(now)
                 : null;
+          // With a sending pattern, a message approved again joins its mailbox's day in a free place
+          // instead of everyone re-approved at once leaving together.
+          if (due && ctx.settings.pacing) {
+            const placed = await placeMessage(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: campaign.id,
+              intentId: x.intent.id,
+              mailboxId: x.intent.mailboxId,
+              settings: ctx.settings,
+              notBefore: due.getTime(),
+              campaignAllowance: gradualDailyLimit(
+                ctx.settings,
+                campaign.launchedAt ? Date.parse(campaign.launchedAt) : now,
+                campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
+                now,
+              ),
+            });
+            if (placed !== null) due = new Date(placed.at);
+          }
           if (
             await refreshHeldIntent(tx, {
               workspaceId: access.workspaceId,
@@ -991,7 +1182,20 @@ export function registerSendingRoutes(
           includeDismissed: request.query.all === '1',
           limit: 100,
         });
-        return { notifications: list.rows, open: list.open, urgent: list.urgent };
+        // A reply's details are read at request time, from a mailbox this person may read (the list filters
+        // on it); nothing about the message is stored in the notification itself.
+        const notifications = list.rows.map((n) => {
+          if (!n.reply) return n;
+          const who = n.reply.senderName ?? n.reply.senderAddress ?? 'Someone';
+          const from = n.reply.senderName && n.reply.senderAddress ? `${who} <${n.reply.senderAddress}>` : who;
+          return {
+            ...n,
+            title: n.title === 'New reply from a lead' ? `New reply from ${who} (lead)` : `New reply from ${who}`,
+            body: `${from} wrote to ${n.reply.mailbox}: “${n.reply.subject}”.`,
+            createdAt: n.reply.receivedAt || n.createdAt,
+          };
+        });
+        return { notifications, open: list.open, urgent: list.urgent };
       }),
   );
 
@@ -1570,6 +1774,19 @@ export function registerSendingRoutes(
 }
 
 const reservedLastDay = (tx: Transaction, workspaceId: string) => reservationTotal(tx, workspaceId);
+
+/** "Sent today" for the header: confirmed sends since midnight in the workspace's reporting time zone. */
+async function sentTodayFigures(tx: Transaction, workspaceId: string) {
+  const chosen = await reportingTimeZone(tx, workspaceId);
+  const zone = chosen && isValidTimeZone(chosen) ? chosen : 'UTC';
+  const day = reportingDay(zone, Date.now());
+  return {
+    sentToday: await sentCount(tx, workspaceId, day.from, day.to),
+    reportingDate: day.date,
+    reportingTimeZone: zone,
+    reportingTimeZoneChosen: zone === chosen,
+  };
+}
 const listCampaignsRunning = (tx: Transaction, workspaceId: string) => runningCampaignIds(tx, workspaceId);
 
 /** The address a reply goes to: the last person who wrote, or the conversation's lead. */

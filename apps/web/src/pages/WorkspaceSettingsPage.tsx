@@ -5,6 +5,7 @@ import { RenameWorkspace } from '../components/RenameWorkspace.tsx';
 import { formatDate, useDocumentTitle } from '../components/common.tsx';
 import { ArrowRightIcon } from '../components/icons.ts';
 import { plural } from '../components/leads.tsx';
+import { WebsiteSettings } from '../components/website-settings.tsx';
 
 /** One place for the workspace's own settings, linking to the screens that own the rest. */
 export function WorkspaceSettingsPage() {
@@ -21,13 +22,6 @@ export function WorkspaceSettingsPage() {
       can.has('leads.edit'),
     ],
     ['Mailboxes', 'Connected senders, their permissions and health.', `${base}/mailboxes`, can.has('mailboxes.view')],
-    ['Writing and AI', 'Writing samples, AI drafting and your own key.', `${base}/writing`, can.has('samples.manage')],
-    [
-      'Credits and purchases',
-      'Trial drafts, purchased units and receipts.',
-      `${base}/writing/credits`,
-      can.has('credits.view'),
-    ],
     ['Protection', 'Do-not-contact list, holds and bounces.', `${base}/protection`, can.has('leads.view')],
   ];
   return (
@@ -83,6 +77,14 @@ export function WorkspaceSettingsPage() {
           </div>
         </section>
       </div>
+      {can.has('results.view') ? (
+        <section id="website" className="sec-website" aria-labelledby="ws-website">
+          <h2 id="ws-website" className="sec-links__title">
+            Website attribution and analytics
+          </h2>
+          <WebsiteSettings workspaceId={workspace.id} />
+        </section>
+      ) : null}
       <section className="sec-links" aria-labelledby="ws-more">
         <h2 id="ws-more" className="sec-links__title">
           More settings

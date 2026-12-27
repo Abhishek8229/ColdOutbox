@@ -3,7 +3,6 @@ import {
   QUALITY_TEXT,
   TEMPLATE_ISSUE_TEXT,
   approvalBlocker,
-  assignSender,
   assignVariant,
   blockingFindings,
   checkMessage,
@@ -19,6 +18,7 @@ import {
   stepTemplateFor,
   templateIssues,
   variantDiffers,
+  websiteLinkProblems,
   withoutPlaceholders,
   type ApprovalContext,
   type CampaignSettings,
@@ -30,6 +30,7 @@ import {
   type SequenceStep,
   type TemplateIssue,
   type Variant,
+  type WebsiteLinkProblem,
 } from '@coldoutbox/core';
 import {
   acknowledgments,
@@ -38,6 +39,7 @@ import {
   latestEdits,
   latestMessageDecisions,
   latestPlanDecision,
+  senderAssignment,
   senderMailboxes,
   variantAssignments,
   type CampaignMarks,
@@ -48,6 +50,7 @@ import {
   type SenderMailboxRow,
 } from './campaigns.ts';
 import type { Transaction } from './client.ts';
+import { mailboxWebsiteLinks } from './website.ts';
 
 /**
  * One evaluation of a campaign: every person's eligibility, the exact draft of
@@ -85,6 +88,11 @@ export interface CampaignContext {
   approval: ApprovalContext;
   planFingerprint: string;
   latestPlan: DecisionRow | null;
+  /**
+   * Mailbox-specific website attribution: whether this campaign uses it, each turned-on mailbox's own
+   * link (by mailbox, never by position) and the websites those links point to.
+   */
+  attribution: { on: boolean; links: Map<string, string>; hosts: Set<string> };
 }
 
 export interface EvaluatedStep {
@@ -102,6 +110,13 @@ export interface EvaluatedStep {
   state: DraftApprovalState;
   latest: DecisionRow | null;
   changedSeq: number;
+  /**
+   * Website attribution of this exact message: the sending mailbox's own link when the campaign uses
+   * mailbox links (null otherwise or when the mailbox has none), whether the message contains it, and
+   * link problems (repeated, another mailbox's). The link is part of the body, so the fingerprint
+   * and every approval cover it.
+   */
+  attribution: { url: string | null; used: boolean; problems: WebsiteLinkProblem[] };
 }
 
 export interface EvaluatedRecipient {
@@ -179,6 +194,7 @@ export async function loadContext(tx: Transaction, campaign: CampaignRow): Promi
   const mailboxes = await senderMailboxes(tx, campaign.workspaceId);
   const acks = await acknowledgments(tx, campaign.workspaceId, campaign.id);
   const latestPlan = await latestPlanDecision(tx, campaign.workspaceId, campaign.id);
+  const websiteLinks = await mailboxWebsiteLinks(tx, campaign.workspaceId);
   const digest = await audienceDigestSource(tx, campaign.workspaceId, campaign.id);
   const ackKeys = new Set(acks.map((a) => ackKey(a.step, a.leadId, a.fingerprint, a.code)));
   const byId = new Map(mailboxes.map((m) => [m.id, m]));
@@ -218,6 +234,7 @@ export async function loadContext(tx: Transaction, campaign: CampaignRow): Promi
     approval: { mode: campaign.approvalMode, resetSeq: marks.reset ?? 0, planApproved },
     planFingerprint,
     latestPlan,
+    attribution: { on: settings.attribution?.enabled === true, ...websiteLinks },
   };
 }
 
@@ -239,8 +256,15 @@ const facts = (r: RecipientRow): RecipientFacts => ({
   custom: r.customFields,
 });
 
-const senderFacts = (m: SenderMailboxRow | null): SenderFacts | null =>
-  m ? { email: m.email, name: m.displayName } : null;
+/** The sender's facts; its website link only when the campaign uses mailbox links, and only its own. */
+const senderFacts = (m: SenderMailboxRow | null, ctx: CampaignContext): SenderFacts | null =>
+  m
+    ? {
+        email: m.email,
+        name: m.displayName,
+        websiteLink: ctx.attribution.on ? (ctx.attribution.links.get(m.id) ?? null) : null,
+      }
+    : null;
 
 /** People in the same audience with the same LinkedIn profile, or the same name at the same company. */
 function duplicateSet(rows: RecipientRow[]): Set<string> {
@@ -286,8 +310,13 @@ export async function evaluate(
   const editMap = new Map(edits.map((e) => [`${e.leadId}|${e.step}`, e]));
   const decisionMap = new Map(decisions.map((d) => [`${d.leadId ?? ''}|${d.step ?? ''}`, d]));
   const marks = c.marks;
+  // Who sends to whom: people with a campaign message keep its mailbox; the rest get the stable equal
+  // assignment over the whole audience, so one person evaluated alone gets the same mailbox as in the checks.
+  const assigned = await senderAssignment(tx, c.workspaceId, c.id, ctx.senderIds, {
+    ...(options.only ? { wanted: rows.map((r) => r.leadId) } : { audience: all.map((r) => r.leadId) }),
+  });
   return rows.map((r) => {
-    const senderIndex = assignSender(c.id, r.leadId, ctx.senderIds);
+    const senderIndex = assigned.get(r.leadId) ?? -1;
     const sender = senderIndex >= 0 ? (ctx.senders[senderIndex] ?? null) : null;
     const eligibility = decideEligibility(
       {
@@ -319,12 +348,28 @@ export async function evaluate(
     const variant: Variant | null = experiment
       ? (ctx.assignments.get(r.leadId) ?? assignVariant(experiment.id, r.leadId))
       : null;
+    // With a writing method, each person's own draft only; a follow-up without a subject replies under theirs.
+    const personal = ctx.settings.writing !== undefined;
+    let threadSubject = '';
     const steps = ctx.steps.map((step): EvaluatedStep => {
       const rawEdit = editMap.get(`${r.leadId}|${step}`) ?? null;
       const edit = rawEdit && !rawEdit.reverted ? rawEdit : null;
-      const draft = renderDraft(ctx.settings, step, facts(r), senderFacts(sender), edit, variant ?? 'a');
+      const draft = renderDraft(ctx.settings, step, facts(r), senderFacts(sender, ctx), edit, variant ?? 'a', {
+        threadSubject,
+      });
+      if (step === 'initial') threadSubject = draft.subject;
       const template = templateFor(ctx, step, variant);
       const delayDays = stepDelay(ctx.settings, step);
+      // The link belongs to the mailbox that sends this message (its stable assignment), never the one
+      // on screen or the first one found. Another mailbox's link in the text is a problem, never swapped.
+      const ownLink = sender ? (ctx.attribution.links.get(sender.id) ?? null) : null;
+      const url = ctx.attribution.on ? ownLink : null;
+      const linkProblems = websiteLinkProblems(draft.body, ownLink, ctx.attribution.hosts);
+      const attribution = {
+        url,
+        used: url !== null && draft.body.includes(url),
+        problems: linkProblems,
+      };
       const fp = sha256(
         draftFingerprintSource({
           step,
@@ -338,11 +383,20 @@ export async function evaluate(
       let findings: EvaluatedStep['findings'];
       let issues: TemplateIssue[];
       if (edit) {
-        issues = templateIssues({ subject: edit.subject, body: edit.body, signature: '' });
+        // A personalised draft gets the campaign signature at render time, so its placeholders and notes are checked too.
+        issues = templateIssues({
+          subject: edit.subject,
+          body: edit.body,
+          signature: personal ? ctx.settings.sequence.signature : '',
+        });
         findings = checkMessage(draft.subject, draft.body).map((f) => ({
           ...f,
           acknowledged: !f.blocking && ctx.ackKeys.has(ackKey(step, r.leadId, fp, f.code)),
         }));
+      } else if (personal) {
+        // No draft yet: nothing to check, and the step stays incomplete ("Personalised draft" missing).
+        issues = [];
+        findings = [];
       } else {
         issues = template?.issues ?? [];
         const extra = blockingFindings(draft.subject, draft.body).filter(
@@ -354,7 +408,7 @@ export async function evaluate(
       const openWarnings = findings.filter((f) => !f.blocking && !f.acknowledged).length;
       const changedSeq = Math.max(marks[step] ?? 0, r.addedSeq, rawEdit?.seq ?? 0, marks.reset ?? 0);
       const latest = decisionMap.get(`${r.leadId}|${step}`) ?? null;
-      const complete = draft.missing.length === 0 && issues.length === 0;
+      const complete = draft.missing.length === 0 && issues.length === 0 && linkProblems.length === 0;
       const state = draftApprovalState(
         { step, fingerprint: fp, changedSeq, edited: edit !== null, complete, blocked, openWarnings },
         latest
@@ -369,7 +423,7 @@ export async function evaluate(
         subject: draft.subject,
         body: draft.body,
         links: draft.links,
-        missing: [...draft.missing, ...(issues.length > 0 ? ['placeholder'] : [])],
+        missing: [...draft.missing, ...(issues.length > 0 ? ['placeholder'] : []), ...linkProblems],
         edited: edit !== null,
         edit: rawEdit,
         findings,
@@ -377,6 +431,7 @@ export async function evaluate(
         state,
         latest,
         changedSeq,
+        attribution,
       };
     });
     return { row: r, variant, senderIndex, sender, eligibility, steps };

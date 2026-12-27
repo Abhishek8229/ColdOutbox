@@ -21,7 +21,9 @@ import {
 import { EventList, HoldItem, HoldList, RequiredNote, SUPPRESSION_REASON_TEXT } from '../components/protection.tsx';
 import { workspaceKey } from '../components/AppShell.tsx';
 import { ErrorNotice, LeadAvatar, SkeletonRows, errorText, formatDateTime } from '../components/common.tsx';
-import { CheckIcon, CloseIcon, CopyIcon } from '../components/icons.ts';
+import { CheckIcon, CloseIcon, CopyIcon, TrashIcon } from '../components/icons.ts';
+import { ExtraInformation } from '../components/extra-information.tsx';
+import { useDeleteLeads } from '../components/lead-delete.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
 import {
@@ -35,6 +37,9 @@ import {
   supplierTone,
 } from '../components/leads.tsx';
 import { Outcomes, Timeline } from '../components/timeline.tsx';
+import { getLeadOutreach } from '../api.ts';
+import { campaignStateText } from '../components/audience-review.tsx';
+import { OUTREACH_TEXT } from '@coldoutbox/core';
 
 export const leadKey = (workspaceId: string, leadId: string) => [...workspaceKey(workspaceId), 'lead', leadId] as const;
 
@@ -138,6 +143,12 @@ export function LeadDrawer({
     if (!leadId && dialog.open) dialog.close();
   }, [leadId]);
 
+  const client = useQueryClient();
+  // Deleting from the panel closes it: the lead leaves the active list it was opened from.
+  const remove = useDeleteLeads(workspaceId, () => {
+    onChanged?.();
+    onClose();
+  });
   const d = lead.data;
   return (
     <dialog
@@ -188,11 +199,31 @@ export function LeadDrawer({
               }}
             />
           </div>
-          {d.archived ? (
+          {d.deleted ? (
+            <p className="notice notice--warn">
+              In the Recycle Bin{d.deletedAt ? ` since ${formatDateTime(d.deletedAt)}` : ''}. It is out of your active
+              leads, lists and campaigns. Restore it from the Recycle Bin to use or edit it again.
+            </p>
+          ) : d.archived ? (
             <p className="notice">
               Archived{d.archivedAt ? ` on ${formatDateTime(d.archivedAt)}` : ''}. It stays out of lists and counts
               until restored.
             </p>
+          ) : null}
+          {permissions.includes('leads.edit') && !d.deleted ? (
+            <div className="actions lead-delete">
+              <button
+                type="button"
+                className="btn btn--ghost btn--small btn--danger-text"
+                aria-busy={remove.starting}
+                onClick={() => {
+                  remove.start({ ids: [d.id], one: { name: d.fields.fullName, email: d.email } });
+                }}
+              >
+                <TrashIcon aria-hidden /> Delete
+              </button>
+              {remove.previewError ? <span className="notice notice--error">{remove.previewError}</span> : null}
+            </div>
           ) : null}
           {d.suppressed ? (
             <p className="notice notice--error">
@@ -203,6 +234,15 @@ export function LeadDrawer({
           <LeadProtection lead={d} workspaceId={workspaceId} permissions={permissions} onChanged={onChanged} />
           {extras.renderActions?.(d)}
           {extras.renderLists?.(d)}
+          <ExtraInformation
+            workspaceId={workspaceId}
+            lead={d}
+            canEdit={permissions.includes('leads.edit')}
+            onSaved={(next) => {
+              client.setQueryData(leadKey(workspaceId, next.id), next);
+              onChanged?.();
+            }}
+          />
 
           {extras.renderEditor ? (
             extras.renderEditor(d)
@@ -213,7 +253,6 @@ export function LeadDrawer({
                   ...LEAD_TEXT_FIELDS.map((f) => [FIELD_LABELS[f], d.fields[f]] as [string, ReactNode]),
                   ['Priority', d.priority > 0 ? priorityLabel(d.priority) : null],
                   ['Lists', d.lists.length > 0 ? d.lists.map((l) => l.name).join(', ') : null],
-                  ...Object.entries(d.customFields).map(([k, v]) => [k, v] as [string, ReactNode]),
                 ]}
               />
               {d.tags.length > 0 ? (
@@ -281,8 +320,9 @@ export function LeadDrawer({
                 <li key={s.id} className="sources__item">
                   <p>
                     <strong>{s.sourceName ?? 'Unnamed source'}</strong>{' '}
+                    {s.importDestination ? <span className="faint">via {s.importDestination} · </span> : null}
                     {s.importId ? (
-                      <Link to={`../imports/${s.importId}`} relative="path" className="faint">
+                      <Link to={`/w/${workspaceId}/imports/${s.importId}`} className="faint">
                         {s.importFileName ?? 'import'}
                         {s.rowNumber ? `, row ${String(s.rowNumber)}` : ''}
                       </Link>
@@ -324,6 +364,10 @@ export function LeadDrawer({
                 </li>
               ))}
             </ol>
+          </Section>
+
+          <Section title="Campaigns and outreach">
+            <LeadOutreach workspaceId={workspaceId} leadId={d.id} />
           </Section>
 
           <Section title="Outreach before ColdOutbox">
@@ -388,6 +432,7 @@ export function LeadDrawer({
           </p>
         </div>
       ) : null}
+      {remove.dialog}
     </dialog>
   );
 }
@@ -708,5 +753,49 @@ function LeadProtection({
         )}
       </ConfirmDialog>
     </Section>
+  );
+}
+
+/** The lead's campaigns (membership) and what ColdOutbox actually sent, kept apart. */
+function LeadOutreach({ workspaceId, leadId }: { workspaceId: string; leadId: string }) {
+  const outreach = useQuery({
+    queryKey: [...workspaceKey(workspaceId), 'leads', leadId, 'outreach'],
+    queryFn: () => getLeadOutreach(workspaceId, leadId),
+  });
+  if (outreach.isPending) return <SkeletonRows rows={2} label="Loading campaigns" />;
+  if (outreach.isError) return <ErrorNotice error={outreach.error} onRetry={() => void outreach.refetch()} />;
+  const o = outreach.data;
+  return (
+    <div className="stack stack--tight">
+      <p>
+        {OUTREACH_TEXT[o.category].label}.{' '}
+        <span className="faint">
+          {o.sentCount > 0
+            ? `ColdOutbox handed over ${String(o.sentCount)} email${o.sentCount === 1 ? '' : 's'} to this address.`
+            : 'ColdOutbox has not emailed this address.'}
+        </span>
+      </p>
+      {o.lastContact ? (
+        <p className="faint">
+          Last email {formatDateTime(o.lastContact.at)} from {o.lastContact.mailboxEmail}
+          {o.lastContact.campaignName ? `, ${o.lastContact.campaignName}` : ''}
+          {o.lastContact.status === 'unknown' ? ' (outcome unclear)' : ''}.
+        </p>
+      ) : null}
+      {o.campaigns.length > 0 ? (
+        <ul className="sources">
+          {o.campaigns.map((c) => (
+            <li key={c.id} className="sources__item">
+              <Link to={`/w/${workspaceId}/campaigns/${c.id}?step=audience`}>{c.name}</Link>{' '}
+              <span className="faint">
+                · {campaignStateText(c)} · {c.sent > 0 ? `${String(c.sent)} sent` : 'nothing sent'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="faint">Not in any campaign.</p>
+      )}
+    </div>
   );
 }

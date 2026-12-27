@@ -1,4 +1,4 @@
-import { useMutation, useQueries, useQuery } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   useEffect,
   useId,
@@ -14,8 +14,8 @@ import {
 import { createPortal } from 'react-dom';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import type { CampaignSummary } from '@coldoutbox/contracts';
-import { APPROVAL_MODE_TEXT } from '@coldoutbox/core';
-import { createCampaign, getResults, listCampaigns } from '../api.ts';
+import { APPROVAL_MODE_TEXT, DEFAULT_WRITING_METHOD, type ApprovalMode, type WritingMethod } from '@coldoutbox/core';
+import { createCampaign, deleteCampaign, getResults, listCampaigns } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
@@ -25,6 +25,7 @@ import {
   ArrowRightIcon,
   ColumnsIcon,
   EditIcon,
+  TrashIcon,
   FilterIcon,
   InfoIcon,
   LeadsIcon,
@@ -37,6 +38,7 @@ import {
   ThumbsUpIcon,
 } from '../components/icons.ts';
 import { formatDay, n, plural } from '../components/leads.tsx';
+import { SupervisionPicker, WritingMethodPicker } from '../components/writing-method.tsx';
 
 const RUN_LABELS: Record<CampaignSummary['runState'], string> = {
   not_launched: 'Not launched',
@@ -314,6 +316,7 @@ export function CampaignsPage() {
           rows={rows}
           hidden={hidden}
           canResults={workspace.permissions.includes('results.view')}
+          canDelete={list.data.canCreate}
           empty={
             list.data.campaigns.length === 0 && tab === 'all' ? (
               <section className="empty-state campaigns-empty" aria-labelledby="no-campaigns">
@@ -368,16 +371,24 @@ export function CampaignsPage() {
 
 function NewCampaign({ workspaceId, open, onClose }: { workspaceId: string; open: boolean; onClose: () => void }) {
   const navigate = useNavigate();
+  const client = useQueryClient();
   const nameId = useId();
   const errorId = useId();
   const formId = useId();
   const [name, setName] = useState('');
   const [touched, setTouched] = useState(false);
+  const [mode, setMode] = useState<ApprovalMode>('individual');
+  const [method, setMethod] = useState<WritingMethod>(DEFAULT_WRITING_METHOD);
   const missing = touched && !isFilled(name);
   const create = useMutation({
     mutationFn: () =>
-      createCampaign(workspaceId, name.trim(), Intl.DateTimeFormat().resolvedOptions().timeZone || undefined),
+      createCampaign(workspaceId, name.trim(), Intl.DateTimeFormat().resolvedOptions().timeZone || undefined, {
+        approvalMode: mode,
+        writingMethod: method,
+      }),
     onSuccess: (c) => {
+      // The list must show the new campaign when the person comes back to it.
+      void client.invalidateQueries({ queryKey: campaignsKey(workspaceId) });
       void navigate(`/w/${workspaceId}/campaigns/${c.id}?step=audience`);
     },
   });
@@ -387,6 +398,7 @@ function NewCampaign({ workspaceId, open, onClose }: { workspaceId: string; open
       title="New campaign"
       confirmLabel="Create draft"
       tone="primary"
+      wide
       busy={create.isPending}
       confirmDisabled={!isFilled(name)}
       formId={formId}
@@ -399,7 +411,7 @@ function NewCampaign({ workspaceId, open, onClose }: { workspaceId: string; open
     >
       <form
         id={formId}
-        className="stack stack--tight"
+        className="new-campaign"
         onSubmit={(e) => {
           e.preventDefault();
           setTouched(true);
@@ -413,7 +425,7 @@ function NewCampaign({ workspaceId, open, onClose }: { workspaceId: string; open
             className="input"
             value={name}
             maxLength={120}
-            placeholder="For example: Platform roles, January"
+            placeholder="For example: Backend roles, spring outreach"
             onChange={(e) => {
               setName(e.target.value);
             }}
@@ -424,8 +436,15 @@ function NewCampaign({ workspaceId, open, onClose }: { workspaceId: string; open
           />
           <FieldError id={errorId} message={missing ? 'Give the campaign a name.' : null} />
         </div>
+        <SupervisionPicker value={mode} onChange={setMode} disabled={create.isPending} />
+        <WritingMethodPicker
+          workspaceId={workspaceId}
+          value={method}
+          onChange={setMethod}
+          disabled={create.isPending}
+        />
         <p className="field__hint">
-          A new campaign starts with individual approval, no audience and no sending mailbox. Nothing is chosen for you.
+          You can change both later. Audience, senders and schedule come next; nothing is sent from here.
         </p>
       </form>
     </ConfirmDialog>
@@ -470,13 +489,16 @@ function CampaignTable({
   empty,
   hidden,
   canResults,
+  canDelete,
 }: {
   workspaceId: string;
   rows: CampaignSummary[];
   empty: ReactNode;
   hidden: Set<OptionalColumn>;
   canResults: boolean;
+  canDelete: boolean;
 }) {
+  const [deleting, setDeleting] = useState<CampaignSummary | null>(null);
   // Results for campaigns that have handed messages over; drafts have none to show.
   const launched = rows.filter((c) => c.runState !== 'not_launched');
   const results = useQueries({
@@ -658,6 +680,18 @@ function CampaignTable({
                           Results
                         </Link>
                       ) : null}
+                      {canDelete ? (
+                        <button
+                          type="button"
+                          className="row-menu__item row-menu__item--danger"
+                          onClick={() => {
+                            setDeleting(c);
+                          }}
+                        >
+                          <TrashIcon aria-hidden />
+                          Delete campaign
+                        </button>
+                      ) : null}
                     </RowMenu>
                   </div>
                 </td>
@@ -666,7 +700,89 @@ function CampaignTable({
           })}
         </tbody>
       </table>
+      {deleting ? (
+        <DeleteCampaign
+          workspaceId={workspaceId}
+          campaign={deleting}
+          onClose={() => {
+            setDeleting(null);
+          }}
+        />
+      ) : null}
     </div>
+  );
+}
+
+/**
+ * Delete one campaign after the person types "delete". Pending sends are cancelled on the server
+ * first; leads, lists, sent messages, outreach history and do-not-contact entries are kept.
+ */
+function DeleteCampaign({
+  workspaceId,
+  campaign,
+  onClose,
+}: {
+  workspaceId: string;
+  campaign: CampaignSummary;
+  onClose: () => void;
+}) {
+  const client = useQueryClient();
+  const inputId = useId();
+  const [typed, setTyped] = useState('');
+  const sending = campaign.runState === 'running' || campaign.runState === 'paused';
+  const remove = useMutation({
+    mutationFn: () => deleteCampaign(workspaceId, campaign.id, campaign.revision),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: campaignsKey(workspaceId) });
+      void client.invalidateQueries({ queryKey: ['workspace', workspaceId, 'approvals'] });
+      onClose();
+    },
+  });
+  const confirmed = typed.trim().toLowerCase() === 'delete';
+  return (
+    <ConfirmDialog
+      open
+      title={`Delete “${campaign.name}”?`}
+      confirmLabel="Confirm deletion"
+      tone="danger"
+      busy={remove.isPending}
+      confirmDisabled={!confirmed}
+      error={remove.error ? errorText(remove.error) : null}
+      onConfirm={() => {
+        if (confirmed) remove.mutate();
+      }}
+      onClose={onClose}
+    >
+      <div className="stack stack--tight">
+        <p>
+          The campaign, its drafts and approvals disappear from ColdOutbox.{' '}
+          {sending
+            ? 'It is sending now: every message not yet handed to a provider is cancelled and never sent.'
+            : 'Nothing will be sent from it.'}
+        </p>
+        <p className="faint">
+          Your leads, lists, messages already sent, replies, outreach history and do-not-contact entries are kept.
+        </p>
+        <div className="field">
+          <label htmlFor={inputId}>
+            Type <strong>delete</strong> to confirm
+          </label>
+          <input
+            id={inputId}
+            className="input"
+            value={typed}
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(e) => {
+              setTyped(e.target.value);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && confirmed && !remove.isPending) remove.mutate();
+            }}
+          />
+        </div>
+      </div>
+    </ConfirmDialog>
   );
 }
 

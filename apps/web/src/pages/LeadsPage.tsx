@@ -41,6 +41,7 @@ import {
 } from '../components/common.tsx';
 import {
   ArchiveIcon,
+  TrashIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   BadgeCheckIcon,
@@ -62,6 +63,7 @@ import {
   LeadsIcon,
   ListIcon,
   MapPinIcon,
+  MailIcon,
   MoreIcon,
   RefreshIcon,
   SettingsIcon,
@@ -82,6 +84,8 @@ import {
   priorityLabel,
 } from '../components/leads.tsx';
 import { LeadDrawer, type DrawerExtras } from './LeadDrawer.tsx';
+import { useDeleteLeads } from '../components/lead-delete.tsx';
+import { RemoveFromList } from '../components/list-tools.tsx';
 
 export const leadsKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'leads'] as const;
 
@@ -124,6 +128,8 @@ export function queryFromParams(params: URLSearchParams): LeadQueryInput {
   if (stageIds.length) q.stageIds = stageIds;
   if (stages.includes('none')) q.noStage = true;
   if (ids('list').length) q.listIds = ids('list');
+  if (ids('origin').length) q.originListIds = ids('origin');
+  if (ids('campaign').length) q.campaignIds = ids('campaign');
   for (const key of ['title', 'company', 'location'] as const) {
     const v = params.get(key);
     if (v) q[key] = v.slice(0, 200);
@@ -156,6 +162,8 @@ export function paramsFromQuery(q: LeadQueryInput): URLSearchParams {
   set('priority', q.priorities?.join(','));
   set('stage', [...(q.stageIds ?? []), ...(q.noStage ? ['none'] : [])].join(','));
   set('list', q.listIds?.join(','));
+  set('origin', q.originListIds?.join(','));
+  set('campaign', q.campaignIds?.join(','));
   set('title', q.title);
   set('company', q.company);
   set('location', q.location);
@@ -219,6 +227,17 @@ interface Column {
 }
 
 const none = <span className="faint">—</span>;
+
+/** "List: Mailbox 1", "Campaign: February", a file name, or "Added by hand". */
+export function originText(l: LeadListItem): string | null {
+  if (l.origin.kind === 'manual') return 'Added by hand';
+  if (!l.origin.label) return null;
+  return l.origin.kind === 'list'
+    ? `List: ${l.origin.label}`
+    : l.origin.kind === 'campaign'
+      ? `Campaign: ${l.origin.label}`
+      : l.origin.label;
+}
 
 export const COLUMNS: Column[] = [
   {
@@ -350,6 +369,30 @@ export const COLUMNS: Column[] = [
       ),
   },
   {
+    // The original source: the list or campaign the first import was started from, else the file.
+    key: 'origin',
+    label: 'Imported through',
+    icon: ImportIcon,
+    title: (l) => originText(l) ?? undefined,
+    render: (l) => originText(l) ?? none,
+  },
+  {
+    // Membership only: being in a campaign is not the same as having been emailed.
+    key: 'campaigns',
+    label: 'Campaigns',
+    icon: LayersIcon,
+    title: (l) => (l.campaigns.length > 0 ? l.campaigns.join(', ') : undefined),
+    render: (l) =>
+      l.campaigns.length > 0 ? (
+        <span className="badges">
+          <span className="tag">{l.campaigns[0]}</span>
+          {l.campaigns.length > 1 ? <span className="faint">+{l.campaigns.length - 1}</span> : null}
+        </span>
+      ) : (
+        none
+      ),
+  },
+  {
     key: 'priority',
     label: 'Priority',
     icon: FlagIcon,
@@ -423,6 +466,8 @@ const CLEAR_FILTERS: Record<string, null> = {
   location: null,
   stage: null,
   list: null,
+  origin: null,
+  campaign: null,
 };
 
 /** The keys a filter (not paging, sorting or the open lead) puts in the address. */
@@ -434,12 +479,15 @@ function Facet({
   onClick,
   children,
   title,
+  context,
 }: {
   active: boolean;
   count?: number;
   onClick: () => void;
   children: ReactNode;
   title?: string;
+  /** Read before the label by screen readers, when the same name appears in another group (a list and its origin). */
+  context?: string;
 }) {
   return (
     <li>
@@ -447,7 +495,10 @@ function Facet({
         <span className="facet__box" aria-hidden="true">
           <CheckIcon />
         </span>
-        <span className="facet__label">{children}</span>
+        <span className="facet__label">
+          {context ? <span className="visually-hidden">{context} </span> : null}
+          {children}
+        </span>
         {count !== undefined ? <span className="facet__count num">{n(count)}</span> : null}
       </button>
     </li>
@@ -514,6 +565,7 @@ function FilterFacets({
   const on = (key: string) => new Set(list(params.get(key)));
   const stagesOn = on('stage');
   const listsOn = on('list');
+  const originOn = on('origin');
   const attention = on('attention');
   const sources = on('source');
   const tags = on('tag');
@@ -561,6 +613,23 @@ function FilterFacets({
                 No lists yet. Tick leads in the table to add them to a new list.
               </li>
             ) : null}
+          </FacetGroup>
+        ) : null}
+        {settings && settings.lists.length > 0 ? (
+          <FacetGroup title="Imported through">
+            {settings.lists.map((l) => (
+              <Facet
+                key={l.id}
+                active={originOn.has(l.id)}
+                title={`First imported into ${l.name}; kept when they join other lists`}
+                context="Imported through"
+                onClick={() => {
+                  toggle('origin', l.id);
+                }}
+              >
+                {l.name}
+              </Facet>
+            ))}
           </FacetGroup>
         ) : null}
         <FacetGroup title="Needs attention">
@@ -824,6 +893,22 @@ function filterChips(
       label: `List: ${settings?.lists.find((l) => l.id === id)?.name ?? 'Unknown'}`,
       remove: () => {
         toggle('list', id);
+      },
+    });
+  for (const id of query.originListIds ?? [])
+    chips.push({
+      key: `o-${id}`,
+      label: `Imported through: ${settings?.lists.find((l) => l.id === id)?.name ?? 'Unknown'}`,
+      remove: () => {
+        toggle('origin', id);
+      },
+    });
+  for (const id of query.campaignIds ?? [])
+    chips.push({
+      key: `c-${id}`,
+      label: 'Campaign member',
+      remove: () => {
+        toggle('campaign', id);
       },
     });
   for (const key of ['title', 'company', 'location'] as const) {
@@ -1091,12 +1176,26 @@ export interface LeadsPageExtras {
   filters?: (ctx: ReturnType<typeof useLeadParams>) => ReactNode;
 }
 
-export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
+/**
+ * One list's members inside the Lists section: the same table, filters and drawer, always limited to
+ * the list, with the list's own header and empty state. Leads stay in the workspace table.
+ */
+export interface ListScope {
+  listId: string;
+  listName: string;
+  header: ReactNode;
+  empty: ReactNode;
+  onChanged?: () => void;
+}
+
+export function LeadsPage({ extras = {}, scope }: { extras?: LeadsPageExtras; scope?: ListScope }) {
   const { workspace } = useWorkspaceOutlet();
   useDocumentTitle(`Leads · ${workspace.name}`);
   const lp = useLeadParams();
   const { params, update } = lp;
-  const query = useMemo(() => queryFromParams(params), [params]);
+  const baseQuery = useMemo(() => queryFromParams(params), [params]);
+  const scopeId = scope?.listId;
+  const query = useMemo(() => (scopeId ? { ...baseQuery, listIds: [scopeId] } : baseQuery), [baseQuery, scopeId]);
   const [columnKeys, setColumnKeys] = useColumns();
   const searchId = useId();
   const baseId = useId();
@@ -1128,7 +1227,16 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const refreshAll = () => {
     refreshLeads();
     void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
+    scope?.onChanged?.();
   };
+  // Delete from a row: the same preview and confirmation as Delete selected.
+  const remove = useDeleteLeads(workspace.id, (result) => {
+    setDone(
+      `${plural(result.willChange, 'lead')} moved to the Recycle Bin.${result.stopped && result.stopped.cancelled + result.stopped.held > 0 ? ` ${plural(result.stopped.cancelled + result.stopped.held, 'unsent message')} stopped.` : ''}`,
+    );
+    setFocusDone((x) => x + 1);
+    refreshAll();
+  });
   // A different filter is a different selection: never carry 'all matching' across.
   const filterKey = JSON.stringify(filterOnly(query));
   const [selectionFilter, setSelectionFilter] = useState(filterKey);
@@ -1205,10 +1313,10 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
   const data = page.data;
   const selection = canSelect ? { selected, setSelected } : extras.selection;
   const allOnPage = data ? data.rows.every((r) => selection?.selected.has(r.id)) && data.rows.length > 0 : false;
-  const chips = filterChips(query, facets.data, settings.data, update, lp.toggle);
+  const chips = filterChips(baseQuery, facets.data, settings.data, update, lp.toggle);
   const filterCount = chips.filter((c) => c.key !== 'q' && c.key !== 'view').length;
   const filtered = chips.length > 0;
-  const empty = facets.data ? facets.data.active + facets.data.archived === 0 : false;
+  const empty = !scope && (facets.data ? facets.data.active + facets.data.archived === 0 : false);
   const selecting = canSelect && (allMatching || selected.size > 0);
 
   const domainDue = facets.data?.domains.enabled && canEdit && facets.data.domains.dueDomains > 0;
@@ -1220,79 +1328,86 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
       <p className="visually-hidden" role="status" aria-live="polite">
         {announce}
       </p>
-      <header className="tool-head">
-        <div>
-          <h1 className="tool-head__title">Leads</h1>
-          <p className="tool-head__lead lead-meta">
-            <span>
-              {facets.data ? `${plural(facets.data.active, 'lead')} in this workspace` : 'Loading…'}
-              {data && filtered ? `, ${plural(data.total, 'match', 'matches')}` : ''}
-            </span>
-            {facets.data ? <DomainStatus facets={facets.data} /> : null}
-          </p>
-          {checks.isSuccess ? (
-            <p className="tool-head__lead" role="status">
-              {checks.data.dueDomains > 0
-                ? `Checking ${plural(checks.data.dueDomains, 'domain')} in the background.`
-                : 'Every domain already has a current result.'}
+      {scope ? (
+        scope.header
+      ) : (
+        <header className="tool-head">
+          <div>
+            <h1 className="tool-head__title">Leads</h1>
+            <p className="tool-head__lead lead-meta">
+              <span>
+                {facets.data ? `${plural(facets.data.active, 'lead')} in this workspace` : 'Loading…'}
+                {data && filtered ? `, ${plural(data.total, 'match', 'matches')}` : ''}
+              </span>
+              {facets.data ? <DomainStatus facets={facets.data} /> : null}
             </p>
-          ) : null}
-          {checks.isError ? <ErrorNotice error={checks.error} /> : null}
-        </div>
-        <div className="actions">
-          {extras.headActions}
-          {moreItems ? (
-            <MoreActions>
-              {canEdit ? (
-                <Link className="popover__item" to={`/w/${workspace.id}/leads/settings`}>
-                  <SettingsIcon aria-hidden />
-                  Stages and lists
-                </Link>
-              ) : null}
-              {canExport ? (
-                <ExportButton
-                  className="popover__item"
-                  workspaceId={workspace.id}
-                  filter={filterOnly(query)}
-                  total={data.total}
-                  onExported={(message) => {
-                    setDone(message);
-                  }}
-                />
-              ) : null}
-              {domainDue ? (
-                <button
-                  type="button"
-                  className="popover__item"
-                  disabled={checks.isPending}
-                  onClick={() => {
-                    checks.mutate();
-                  }}
-                >
-                  <RefreshIcon aria-hidden />
-                  Check domains
-                </button>
-              ) : null}
-            </MoreActions>
-          ) : null}
-          {canEdit ? (
-            <AddLeadButton
-              workspaceId={workspace.id}
-              onAdded={(id) => {
-                refreshAll();
-                setDone('Lead added.');
-                update({ lead: id }, { keepPage: true });
-              }}
-            />
-          ) : null}
-          {canImport ? (
-            <Link className="btn btn--primary" to={`/w/${workspace.id}/imports/new`}>
-              <ImportIcon aria-hidden />
-              Import a file
+            {checks.isSuccess ? (
+              <p className="tool-head__lead" role="status">
+                {checks.data.dueDomains > 0
+                  ? `Checking ${plural(checks.data.dueDomains, 'domain')} in the background.`
+                  : 'Every domain already has a current result.'}
+              </p>
+            ) : null}
+            {checks.isError ? <ErrorNotice error={checks.error} /> : null}
+          </div>
+          <div className="actions">
+            {extras.headActions}
+            <Link className="btn btn--secondary btn--small" to={`/w/${workspace.id}/leads/manual`}>
+              <MailIcon aria-hidden /> Manually saved leads
             </Link>
-          ) : null}
-        </div>
-      </header>
+            {moreItems ? (
+              <MoreActions>
+                {canEdit ? (
+                  <Link className="popover__item" to={`/w/${workspace.id}/leads/settings`}>
+                    <SettingsIcon aria-hidden />
+                    Stages and lists
+                  </Link>
+                ) : null}
+                {canExport ? (
+                  <ExportButton
+                    className="popover__item"
+                    workspaceId={workspace.id}
+                    filter={filterOnly(query)}
+                    total={data.total}
+                    onExported={(message) => {
+                      setDone(message);
+                    }}
+                  />
+                ) : null}
+                {domainDue ? (
+                  <button
+                    type="button"
+                    className="popover__item"
+                    disabled={checks.isPending}
+                    onClick={() => {
+                      checks.mutate();
+                    }}
+                  >
+                    <RefreshIcon aria-hidden />
+                    Check domains
+                  </button>
+                ) : null}
+              </MoreActions>
+            ) : null}
+            {canEdit ? (
+              <AddLeadButton
+                workspaceId={workspace.id}
+                onAdded={(id) => {
+                  refreshAll();
+                  setDone('Lead added.');
+                  update({ lead: id }, { keepPage: true });
+                }}
+              />
+            ) : null}
+            {canImport ? (
+              <Link className="btn btn--primary" to={`/w/${workspace.id}/imports/new`}>
+                <ImportIcon aria-hidden />
+                Import a file
+              </Link>
+            ) : null}
+          </div>
+        </header>
+      )}
 
       {empty ? (
         <section className="empty-state leads-empty" aria-labelledby="no-leads">
@@ -1315,26 +1430,28 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
         </section>
       ) : (
         <>
-          <ViewTabs
-            facets={facets.data}
-            settings={settings.data}
-            canSave={canEdit}
-            saveButton={
-              <SaveViewButton
-                workspaceId={workspace.id}
-                query={{
-                  ...filterOnly(query),
-                  ...(query.sort ? { sort: query.sort } : {}),
-                  ...(query.direction ? { direction: query.direction } : {}),
-                }}
-                onSaved={() => {
-                  void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
-                  setDone('View saved.');
-                }}
-              />
-            }
-            {...lp}
-          />
+          {scope ? null : (
+            <ViewTabs
+              facets={facets.data}
+              settings={settings.data}
+              canSave={canEdit}
+              saveButton={
+                <SaveViewButton
+                  workspaceId={workspace.id}
+                  query={{
+                    ...filterOnly(query),
+                    ...(query.sort ? { sort: query.sort } : {}),
+                    ...(query.direction ? { direction: query.direction } : {}),
+                  }}
+                  onSaved={() => {
+                    void client.invalidateQueries({ queryKey: settingsKey(workspace.id) });
+                    setDone('View saved.');
+                  }}
+                />
+              }
+              {...lp}
+            />
+          )}
           <section className="leads__main" aria-label="Lead table">
             <div className="toolbar leads__toolbar">
               <div className="toolbar__search">
@@ -1466,11 +1583,27 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                 }}
               />
             ) : null}
+            {scope && canEdit && selected.size > 0 ? (
+              <RemoveFromList
+                workspaceId={workspace.id}
+                listId={scope.listId}
+                listName={scope.listName}
+                ids={[...selected]}
+                onDone={(message) => {
+                  setSelected(new Set());
+                  setDone(message);
+                  setFocusDone((x) => x + 1);
+                  refreshAll();
+                }}
+              />
+            ) : null}
             {data ? extras.toolbar?.({ query, total: data.total, rows: data.rows }) : null}
             {page.isPending ? (
               <SkeletonRows rows={10} label="Loading leads" />
             ) : page.isError && !data ? (
               <ErrorNotice error={page.error} onRetry={() => void page.refetch()} />
+            ) : data && data.total === 0 && scope && chips.length === 0 ? (
+              scope.empty
             ) : data && data.total === 0 ? (
               <div className="empty-state empty-state--inline leads-empty">
                 <span className="empty-tile" aria-hidden="true">
@@ -1548,6 +1681,11 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                             </th>
                           );
                         })}
+                        {canEdit ? (
+                          <th scope="col" className="cell-actions">
+                            <span className="visually-hidden">Actions</span>
+                          </th>
+                        ) : null}
                       </tr>
                     </thead>
                     <tbody data-enter={entering || undefined}>
@@ -1599,6 +1737,23 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
                               {c.render(lead)}
                             </td>
                           ))}
+                          {canEdit ? (
+                            <td className="cell-actions">
+                              {lead.deleted ? null : (
+                                <button
+                                  type="button"
+                                  className="btn btn--ghost btn--icon btn--small row-delete"
+                                  aria-label={`Delete ${lead.name ?? lead.email}`}
+                                  title="Delete"
+                                  onClick={() => {
+                                    remove.start({ ids: [lead.id], one: { name: lead.name, email: lead.email } });
+                                  }}
+                                >
+                                  <TrashIcon aria-hidden />
+                                </button>
+                              )}
+                            </td>
+                          ) : null}
                         </tr>
                       ))}
                     </tbody>
@@ -1622,6 +1777,8 @@ export function LeadsPage({ extras = {} }: { extras?: LeadsPageExtras }) {
           </section>
         </>
       )}
+      {remove.dialog}
+      {remove.previewError ? <p className="notice notice--error">{remove.previewError}</p> : null}
       <LeadDrawer
         workspaceId={workspace.id}
         leadId={leadId}

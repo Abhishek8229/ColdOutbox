@@ -14,6 +14,7 @@ import {
 } from '../api.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
+import { MailboxAttribution } from '../components/mailbox-attribution.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import {
   AlertIcon,
@@ -416,7 +417,8 @@ function ConnectAndConfirmDialogs({
         <ul className="plain-list mail-disclosure">
           <li>
             ColdOutbox looks at the last {n(lookbackDays)} days and keeps only conversations with leads in this
-            workspace. Personal and other mail is left in the mailbox and never stored.
+            workspace, and replies to emails you send from Compose. Personal and other mail is left in the mailbox and
+            never stored.
           </li>
           <li>Message text it keeps is stored encrypted and shown as plain text. Images and links are never loaded.</li>
           {pending.sending ? (
@@ -496,7 +498,7 @@ function DomainCard({
             <span>{n(domain.connected)} connected</span>
             {readable ? (
               <>
-                <span>{plural(a.conversations, 'conversation')} with leads</span>
+                <span>{plural(a.conversations, 'conversation')} kept</span>
                 <span>
                   Last 30 days: {n(a.inbound30)} received, {n(a.outbound30)} sent
                 </span>
@@ -709,6 +711,7 @@ function MailboxRow({
           </button>
         ) : null}
       </div>
+      <MailboxAttribution workspaceId={workspaceId} mailboxId={m.id} email={m.email} />
       {m.access ? <AccessPanel mailbox={m} workspaceId={workspaceId} onChanged={onChanged} /> : null}
     </li>
   );

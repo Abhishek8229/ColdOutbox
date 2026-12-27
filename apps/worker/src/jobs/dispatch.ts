@@ -13,14 +13,20 @@ import {
   gradualDailyLimit,
   insideWindow,
   isPersonalGoogleAddress,
+  MIN_GAP_MS,
   isRole,
   limitReached,
+  campaignGapMs,
   normalizeSettings,
+  sharedGapMs,
   nextSendTime,
   safetyVerdict,
+  scopeLimit,
   sealingContext,
   spacingMinutes,
   withOptOutFooter,
+  websiteLinkHold,
+  type AttributionSite,
   type EligibilityReason,
   type LimitPolicy,
   type SequenceStep,
@@ -29,7 +35,10 @@ import {
   addSentIdentifiers,
   armIntent,
   cancelOpenSteps,
-  claimDueIntent,
+  leadRemovedBeforeSubmit,
+  RECOVERY_LATE_MS,
+  claimDueIntentToken,
+  claimStillHeld,
   completeIfDone,
   dueIntents,
   getInstallationHold,
@@ -40,6 +49,7 @@ import {
   getCampaign,
   getIntent,
   getSendingState,
+  globalLimitsFor,
   gradualWarning,
   hasReplySince,
   holdLaterSteps,
@@ -49,11 +59,17 @@ import {
   isTestAddress,
   leadAddressExists,
   leadIntents,
+  limitFreesAt,
+  linkManualConversations,
   loadContext,
   loadCredential,
   lockCampaignForDispatch,
   lockReservations,
   mailboxForSending,
+  manualAttribution,
+  manualFingerprint,
+  recipientRestriction,
+  renderManual,
   mailboxSyncFreshness,
   markIntentSent,
   markSubmitting,
@@ -62,9 +78,11 @@ import {
   newLeadReplies,
   notify,
   parkIntent,
+  placeMessage,
   recordAccepted,
   recordActivity,
   recordNotAccepted,
+  recoverMailboxSchedule,
   releaseClaims,
   releaseFinishedClaims,
   repliedOpenSteps,
@@ -169,6 +187,8 @@ type Decision =
       threadId: string | null;
       inReplyTo: string | null;
       references: string[];
+      /** Compose only: website attribution of the confirmed manual email, or null. */
+      attribution: { site: AttributionSite; code: string } | null;
     };
 
 async function activity(
@@ -243,7 +263,7 @@ async function settle(
 }
 
 /** Step 2: every check, then either nothing or a committed "submitting". */
-async function decide(deps: DispatchDeps, workspaceId: string, intentId: string): Promise<Decision> {
+async function decide(deps: DispatchDeps, workspaceId: string, intentId: string, claim?: string): Promise<Decision> {
   const now = deps.now?.() ?? Date.now();
   const outbound = deps.settings.outbound;
   return withDbContext(deps.db, { workspaceId }, async (tx) => {
@@ -251,6 +271,12 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
     const state = await getSendingState(tx, workspaceId, 'share');
     const intent = await getIntent(tx, workspaceId, intentId, { lock: true });
     if (!intent) return { kind: 'done', outcome: 'skipped' };
+    // A claim is only good while it is still the intent's schedule entry. If another worker re-planned the
+    // mailbox, a resume re-armed it, or the lease expired and someone else claimed it, this decision is stale:
+    // change nothing and let the current entry decide at its own time. Checked under the reservation lock
+    // with the entry locked, so it cannot move again before this transaction commits.
+    if (claim !== undefined && !(await claimStillHeld(tx, workspaceId, intent.id, claim)))
+      return { kind: 'done', outcome: 'skipped' };
 
     // Watchdogs: an in-flight submission without an outcome, or an accepted message awaiting the Sent folder.
     if (intent.status === 'submitting') {
@@ -267,6 +293,8 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
       await enqueueMailboxSync(tx, deps.boss, workspaceId, intent.mailboxId, { startAfterSeconds: 1 });
       const age = now - Date.parse(intent.acceptedAt ?? intent.updatedAt);
       if (age < 86_400_000) await armIntent(tx, workspaceId, intent.id, new Date(now + minutes(15)));
+      // A manual email to someone who is not a lead is not kept by mailbox sync: it stays "accepted", honestly.
+      else if (intent.kind === 'manual') await parkIntent(tx, workspaceId, intent.id);
       else {
         await parkIntent(tx, workspaceId, intent.id);
         await notify(tx, workspaceId, {
@@ -312,13 +340,23 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
             : await settle(tx, intent, { kind: 'hold', reason: 'do_not_contact' }),
       };
 
-    let policy: LimitPolicy = { workspaceDaily: state.dailyLimit, campaign: null };
+    // Global limits, read fresh under the reservation lock (a change to them takes the same lock), for
+    // every kind of message: campaign steps, manual replies and inbox tests alike.
+    const global = await globalLimitsFor(tx, workspaceId, intent.senderEmail, intent.senderDomain);
+    let policy: LimitPolicy = {
+      workspaceDaily: state.dailyLimit,
+      mailboxDaily: global.mailbox,
+      domainDaily: global.domain,
+      campaign: null,
+    };
     let spacing = 0;
+    let ownSpacing = 0;
     let threadId: string | null = intent.providerThreadId;
     let inReplyTo: string | null = intent.inReplyTo;
     let references: string[] = intent.referenceIds;
     let replyTo: string | null = intent.replyToProviderMessageId;
     let calendar: ReturnType<typeof normalizeSettings> | null = null;
+    let attribution: { site: AttributionSite; code: string } | null = null;
 
     if (intent.kind === 'campaign' && intent.campaignId && intent.leadId && intent.step) {
       const runState = await lockCampaignForDispatch(tx, workspaceId, intent.campaignId);
@@ -332,6 +370,48 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
       if (!campaign) return { kind: 'done', outcome: 'skipped' };
       const ctx = await loadContext(tx, campaign);
       calendar = ctx.settings;
+      const allowanceToday = gradualDailyLimit(
+        ctx.settings,
+        campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+        campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
+        now,
+      );
+      // Sending patterns: a message found well past its planned time means the worker, the server or the
+      // campaign was stopped for a while. Re-plan the rest of this mailbox's schedule once, by the pattern,
+      // instead of releasing the backlog together. Under the reservation lock, so it never runs twice at once;
+      // afterwards nothing is overdue, so it does not repeat on the next tick.
+      // A message carried past an earlier re-plan's chunk ('replan_pending') continues the re-plan here, at
+      // the opening it was parked at, so a long backlog keeps moving one bounded chunk at a time.
+      const late = intent.dueAt !== null && now - Date.parse(intent.dueAt) > RECOVERY_LATE_MS;
+      const continues = intent.reason === 'replan_pending' && intent.dueAt !== null && Date.parse(intent.dueAt) <= now;
+      if (ctx.settings.pacing && (late || continues)) {
+        const result = await recoverMailboxSchedule(tx, {
+          workspaceId,
+          campaignId: intent.campaignId,
+          mailboxId: intent.mailboxId,
+          settings: ctx.settings,
+          now,
+          campaignAllowance: allowanceToday,
+          armed: true,
+        });
+        const fresh = result.moved + result.ended > 0 ? await getIntent(tx, workspaceId, intent.id) : null;
+        if (result.moved + result.ended > 0)
+          deps.logger.info({ campaignId: intent.campaignId, ...result }, 'sending schedule re-planned after a delay');
+        if (fresh?.status === 'held') return { kind: 'done', outcome: 'held' };
+        if (fresh?.status === 'scheduled' && fresh.dueAt && Date.parse(fresh.dueAt) > now)
+          return { kind: 'done', outcome: 'rescheduled' };
+      }
+      // A direct call for a message a re-plan has moved later (the dispatcher's claim check covers its own
+      // workers): keep the new time.
+      if (
+        ctx.settings.pacing &&
+        (intent.reason === 'replanned' || intent.reason === 'replan_pending') &&
+        intent.dueAt &&
+        Date.parse(intent.dueAt) > now + 1000
+      ) {
+        await armIntent(tx, workspaceId, intent.id, new Date(intent.dueAt));
+        return { kind: 'done', outcome: 'rescheduled' };
+      }
       const [r] = await evaluate(tx, ctx, { leadIds: [intent.leadId], only: true });
       if (!r)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'cancel', reason: 'removed_from_campaign' }) };
@@ -352,6 +432,13 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
       const step = r.steps.find((s) => s.step === intent.step);
       if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'approval_changed' }) };
+      // Mailbox website attribution: the approved text is sent as written (plain text, no rewriting). The
+      // fingerprint covers the resolved link; this checks it once more against the mailbox that actually
+      // sends: no placeholder left, its own link at most once, no other mailbox's link. Never swapped.
+      const ownLink = ctx.attribution.links.get(intent.mailboxId) ?? null;
+      const linkHold = websiteLinkHold(intent.body, ownLink, ctx.attribution.hosts);
+      if (linkHold)
+        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'website_link_changed' }) };
 
       const all = await leadIntents(tx, workspaceId, intent.campaignId, intent.leadId);
       const first = all.find((i) => i.step === 'initial');
@@ -421,23 +508,45 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
         const next = nextSendTime(ctx.settings, now);
         if (next === null)
           return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'schedule_ended' }) };
-        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'later', at: new Date(next) }) };
+        // With a sending pattern, a message outside the hours (the hours were changed, or it was deferred)
+        // takes a free place in the next period instead of everyone waiting for the same opening minute.
+        const placed = ctx.settings.pacing
+          ? await placeMessage(tx, {
+              workspaceId,
+              campaignId: intent.campaignId,
+              intentId: intent.id,
+              mailboxId: intent.mailboxId,
+              settings: ctx.settings,
+              notBefore: next,
+              campaignAllowance: allowanceToday,
+            })
+          : null;
+        return {
+          kind: 'done',
+          outcome: await settle(tx, intent, {
+            kind: 'later',
+            at: new Date(placed?.at ?? next),
+            ...(placed?.pending ? { reason: 'replan_pending' } : {}),
+          }),
+        };
       }
       policy = {
         workspaceDaily: state.dailyLimit,
+        mailboxDaily: global.mailbox,
+        domainDaily: global.domain,
         campaign: {
           mailboxDaily: ctx.settings.limits.mailboxDaily,
           domainDaily: ctx.settings.limits.domainDaily,
-          campaignDaily: gradualDailyLimit(
-            ctx.settings,
-            campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
-            campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
-            now,
-          ),
+          campaignDaily: allowanceToday,
           companyDaily: intent.companyKey ? ctx.settings.limits.companyDaily : null,
         },
       };
-      spacing = spacingMinutes(ctx.settings);
+      // A sending pattern plans its own times. Here the mailbox keeps the shared two-minute gap after any
+      // campaign's message, and a custom interval also keeps its own minimum after this campaign's previous
+      // message from the mailbox (not after other campaigns'). Campaigns saved before patterns keep the
+      // original fixed pace, measured after any campaign's message as before.
+      spacing = ctx.settings.pacing ? sharedGapMs(ctx.settings) / 60_000 : spacingMinutes(ctx.settings);
+      ownSpacing = campaignGapMs(ctx.settings) / 60_000;
     } else if (intent.kind === 'reply' || intent.kind === 'placement_test') {
       // The person who confirmed it must still be allowed to send it now.
       const member = intent.requestedBy
@@ -460,6 +569,38 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
         if (!member || !isRole(member.role) || !can(member.role, 'placement.test'))
           return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'not_authorized' }) };
       }
+    } else if (intent.kind === 'manual') {
+      // Never earlier than the time the person chose, whatever armed it (a resume, recovery or a direct call).
+      if (intent.dueAt && Date.parse(intent.dueAt) > now + 1000) {
+        await armIntent(tx, workspaceId, intent.id, new Date(intent.dueAt));
+        return { kind: 'done', outcome: 'rescheduled' };
+      }
+      // The person who confirmed it must still be allowed to send from this mailbox now.
+      const member = intent.requestedBy
+        ? await memberMaySend(tx, workspaceId, intent.requestedBy, intent.mailboxId)
+        : null;
+      if (!member || !isRole(member.role) || !can(member.role, 'compose.send'))
+        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'not_authorized' }) };
+      // Bounce protection and holds on the person (do-not-contact was checked above).
+      const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash);
+      if (restriction)
+        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: restriction }) };
+      // Exactly what was confirmed: the sender, its display name, the text and the website links as previewed.
+      const attr = await manualAttribution(tx, workspaceId, intent.mailboxId);
+      const rendered = renderManual(intent.body, attr);
+      const fingerprint = manualFingerprint({
+        senderEmail: intent.senderEmail,
+        fromName: mailbox.displayName,
+        recipient: intent.recipientEmail,
+        subject: intent.subject,
+        rendered,
+      });
+      if (fingerprint !== intent.fingerprint)
+        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'confirmation_changed' }) };
+      attribution = attr && rendered.links.length > 0 ? attr : null;
+      // Global limits, plus one message per person per rolling day and the shared mailbox gap, as campaigns keep.
+      policy = { ...policy, contactLimit: true };
+      spacing = MIN_GAP_MS / 60_000;
     } else {
       return { kind: 'done', outcome: 'skipped' };
     }
@@ -468,6 +609,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
       workspaceId,
       intentId: intent.id,
       mailboxId: intent.mailboxId,
+      senderEmail: intent.senderEmail,
       senderDomain: intent.senderDomain,
       campaignId: intent.campaignId,
       companyKey: intent.companyKey,
@@ -475,16 +617,36 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
     });
     const limited = limitReached(counts, policy);
     if (limited) {
-      // Delay to a later allowed time; never move it to another mailbox.
-      const later = now + minutes(30);
+      // Delay to a later allowed time; never move it to another mailbox. With a sending pattern, wait exactly
+      // until the rolling 24-hour window has room again (not a fixed half hour), so deferred messages keep
+      // their place in the day instead of bunching up.
+      let later = now + minutes(30);
+      if (calendar?.pacing || intent.kind === 'manual') {
+        const frees = await limitFreesAt(tx, {
+          workspaceId,
+          intentId: intent.id,
+          scope: limited,
+          limit: scopeLimit(limited, policy),
+          mailboxId: intent.mailboxId,
+          senderEmail: intent.senderEmail,
+          senderDomain: intent.senderDomain,
+          campaignId: intent.campaignId,
+          companyKey: intent.companyKey,
+          emailHash: intent.emailHash,
+        });
+        if (frees !== null) later = Math.max(now + 1000, frees + 1000);
+      }
       const at = calendar ? (nextSendTime(calendar, later) ?? later) : later;
       return {
         kind: 'done',
         outcome: await settle(tx, intent, { kind: 'later', at: new Date(at), reason: `limit_${limited}` }),
       };
     }
-    if (spacing > 0 && counts.lastMailboxAt && now - counts.lastMailboxAt.getTime() < minutes(spacing)) {
-      const at = counts.lastMailboxAt.getTime() + minutes(spacing);
+    const sharedFree = spacing > 0 && counts.lastMailboxAt ? counts.lastMailboxAt.getTime() + minutes(spacing) : 0;
+    const ownFree =
+      ownSpacing > 0 && counts.lastCampaignMailboxAt ? counts.lastCampaignMailboxAt.getTime() + minutes(ownSpacing) : 0;
+    if (now < sharedFree || now < ownFree) {
+      const at = Math.max(sharedFree, ownFree);
       return {
         kind: 'done',
         outcome: await settle(tx, intent, { kind: 'later', at: new Date(at), reason: 'spacing' }),
@@ -510,6 +672,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string)
       threadId,
       inReplyTo,
       references,
+      attribution,
     };
   });
 }
@@ -530,7 +693,9 @@ async function uncertainEffects(tx: Transaction, intent: IntentRow, kind: string
     body: 'The provider did not answer clearly. ColdOutbox will not send it again. Check the mailbox’s Sent folder and record what you find.',
     link: intent.campaignId
       ? `/w/${intent.workspaceId}/campaigns/${intent.campaignId}/sending?status=unknown`
-      : `/w/${intent.workspaceId}/notifications`,
+      : intent.kind === 'manual'
+        ? `/w/${intent.workspaceId}/compose?tab=scheduled`
+        : `/w/${intent.workspaceId}/notifications`,
     dedupeKey: `uncertain:${intent.id}`,
   });
   await activity(
@@ -594,6 +759,8 @@ export async function dispatchIntent(
   deps: DispatchDeps,
   workspaceId: string,
   intentId: string,
+  /** The token from claimDueIntentToken; the dispatcher always passes it. Direct calls (tests) may omit it. */
+  claim?: string,
 ): Promise<DispatchOutcome> {
   const { db, logger } = deps;
   const log = logger.child({ intentId });
@@ -612,7 +779,7 @@ export async function dispatchIntent(
     }
   }
 
-  const decision = await decide(deps, workspaceId, intentId);
+  const decision = await decide(deps, workspaceId, intentId, claim);
   if (decision.kind === 'done') return decision.outcome;
   const { intent, attemptId } = decision;
 
@@ -629,13 +796,15 @@ export async function dispatchIntent(
     );
 
   // 3. The stop, re-read immediately before the call. Load the credential and an opt-out token.
-  const token = intent.kind === 'campaign' ? randomBytes(24).toString('base64url') : null;
+  const token = intent.kind === 'campaign' || intent.kind === 'manual' ? randomBytes(24).toString('base64url') : null;
   // A standard, random Message-ID for this message (kept across a retry before submission).
   const messageId = intent.internetMessageId ?? `<${randomUUID()}@${intent.senderDomain}>`;
   const ready = await withDbContext(db, { workspaceId }, async (tx) => {
     const state = await getSendingState(tx, workspaceId);
     const runState = intent.campaignId ? await lockCampaignForDispatch(tx, workspaceId, intent.campaignId) : 'running';
     if (state.stoppedAt || state.stopVersion !== decision.stopVersion || runState !== 'running') return null;
+    // A lead moved to the Recycle Bin (or archived) since the decision: nothing is handed over.
+    if (await leadRemovedBeforeSubmit(tx, intent)) return 'lead_removed' as const;
     await setIntentMessageId(tx, workspaceId, intentId, messageId);
     if (token)
       await insertOptOutToken(tx, {
@@ -646,6 +815,34 @@ export async function dispatchIntent(
       });
     return loadCredential(tx, workspaceId, intent.mailboxId);
   });
+  if (ready === 'lead_removed') {
+    await withDbContext(db, { workspaceId }, async (tx) => {
+      const reverted = await revertSubmitting(tx, {
+        workspaceId,
+        intentId,
+        attemptId,
+        errorKind: 'lead_deleted',
+        next: { status: 'held', reason: 'lead_deleted' },
+      });
+      // A campaign sequence ends here, like any blocked person's; a manual email waits on hold.
+      if (reverted && intent.kind === 'campaign' && intent.campaignId && intent.leadId) {
+        await cancelOpenSteps(tx, {
+          workspaceId,
+          campaignId: intent.campaignId,
+          leadId: intent.leadId,
+          reason: 'lead_deleted',
+        });
+        await releaseClaims(tx, {
+          workspaceId,
+          campaignId: intent.campaignId,
+          leadId: intent.leadId,
+          reason: 'lead_deleted',
+        });
+      }
+    });
+    log.info('the lead was removed before submission; nothing was sent');
+    return intent.kind === 'campaign' ? 'cancelled' : 'held';
+  }
   if (!ready || !keyring) {
     await back('stopped_before_submit', { status: 'scheduled', dueAt: null });
     log.info('stop or pause arrived before submission; nothing was sent');
@@ -731,11 +928,16 @@ export async function dispatchIntent(
   }
 
   const listUnsubscribe = token ? optOutUrl(deps.publicOrigin, token) : null;
+  const plain = intent.kind === 'campaign' ? withOptOutFooter(intent.body) : intent.body;
+  // A campaign message is the approved plain text exactly (with any mailbox website link already in it).
+  // A manual email: the text confirmed in its preview (checked against its fingerprint in the decision).
+  const manual = intent.kind === 'manual' ? renderManual(intent.body, decision.attribution) : null;
   const message: OutboundMessage = {
     from: { address: intent.senderEmail, name: decision.fromName },
     to: intent.recipientEmail,
     subject: intent.subject,
-    body: intent.kind === 'campaign' ? withOptOutFooter(intent.body) : intent.body,
+    body: manual?.text ?? plain,
+    html: manual ? manual.html : null,
     threadId: decision.threadId,
     inReplyTo: decision.inReplyTo,
     references: decision.references,
@@ -773,7 +975,11 @@ export async function dispatchIntent(
           severity: 'warning',
           title: 'The provider refused a message',
           body: `Nothing was sent (${kind.replace(/_/g, ' ')}). ${kind === 'rate_limited' ? 'The mailbox is on hold for a provider restriction; work is never moved to another mailbox.' : 'Check the recipient and the mailbox.'}`,
-          link: intent.campaignId ? `/w/${workspaceId}/campaigns/${intent.campaignId}/sending?status=failed` : null,
+          link: intent.campaignId
+            ? `/w/${workspaceId}/campaigns/${intent.campaignId}/sending?status=failed`
+            : intent.kind === 'manual'
+              ? `/w/${workspaceId}/compose?tab=scheduled`
+              : null,
           dedupeKey: `refused:${intentId}`,
         });
         await activity(
@@ -811,15 +1017,27 @@ export async function dispatchIntent(
   try {
     const seen = await sender.check({ providerMessageId: result.providerMessageId, internetMessageId: messageId });
     if (seen?.inSent && seen.to.includes(intent.recipientEmail.toLowerCase())) {
-      await withDbContext(db, { workspaceId }, (tx) =>
-        addSentIdentifiers(tx, {
+      await withDbContext(db, { workspaceId }, async (tx) => {
+        await addSentIdentifiers(tx, {
           workspaceId,
           intentId,
           providerMessageId: seen.providerMessageId,
           providerThreadId: seen.providerThreadId,
           internetMessageId: seen.internetMessageId,
-        }),
-      );
+        });
+        // A manual email has no follow-ups waiting for its conversation: the mailbox's own Sent folder,
+        // read back by its Message-ID, confirms it. (Mailbox sync keeps only conversations with leads.)
+        if (intent.kind === 'manual')
+          await markIntentSent(tx, {
+            workspaceId,
+            intentId,
+            conversationId: null,
+            providerThreadId: seen.providerThreadId,
+            providerMessageId: seen.providerMessageId,
+            internetMessageId: seen.internetMessageId,
+            sentAt: new Date(now()),
+          });
+      });
     }
   } catch {
     // Reading back is evidence gathering only; mailbox sync confirms it later.
@@ -868,14 +1086,43 @@ export async function afterMailboxSync(
       if (!next) continue;
       const campaign = await getCampaign(tx, workspaceId, sent.campaignId);
       if (!campaign) continue;
-      const due = followUpDueAt(normalizeSettings(campaign.settings), nextStep, e.sentAt.getTime());
+      const settings = normalizeSettings(campaign.settings);
+      let due = followUpDueAt(settings, nextStep, e.sentAt.getTime());
       if (due === null) {
         await setIntentState(tx, workspaceId, next.id, { status: 'held', reason: 'schedule_ended' });
         continue;
       }
-      await setIntentState(tx, workspaceId, next.id, { status: 'scheduled', reason: null, dueAt: new Date(due) });
+      // With a sending pattern the follow-up joins its mailbox's day in a free place at or after the time it
+      // becomes eligible (never earlier), within the day's share and counted with the initial emails.
+      let reason: string | null = null;
+      if (settings.pacing) {
+        const now = deps.now?.() ?? Date.now();
+        const placed = await placeMessage(tx, {
+          workspaceId,
+          campaignId: sent.campaignId,
+          intentId: next.id,
+          mailboxId: next.mailboxId,
+          settings,
+          notBefore: due,
+          campaignAllowance: gradualDailyLimit(
+            settings,
+            campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+            campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
+            Math.max(now, due),
+          ),
+        });
+        if (placed) {
+          due = placed.at;
+          // Every day for a month ahead was full: it waits at the next opening and is re-planned there.
+          if (placed.pending) reason = 'replan_pending';
+        }
+      }
+      await setIntentState(tx, workspaceId, next.id, { status: 'scheduled', reason, dueAt: new Date(due) });
       if (!state.stoppedAt && campaign.runState === 'running') await armIntent(tx, workspaceId, next.id, new Date(due));
     }
+
+    // Compose: a manual email confirmed by read-back is linked to the conversation its sent copy was kept in.
+    await linkManualConversations(tx, workspaceId, mailboxId);
 
     // A reply observed before handoff cancels every remaining automatic step (1.13).
     const replied = await repliedOpenSteps(tx, workspaceId);
@@ -890,8 +1137,10 @@ export async function afterMailboxSync(
       await notify(tx, workspaceId, {
         kind: 'reply',
         severity: 'info',
-        title: 'New reply from a lead',
-        body: 'A lead answered in a conversation. Remaining automatic follow-ups to them are cancelled.',
+        title: reply.fromLead ? 'New reply from a lead' : 'New reply to your email',
+        body: reply.fromLead
+          ? 'A lead answered in a conversation. Remaining automatic follow-ups to them are cancelled.'
+          : 'Someone you emailed from Compose replied. Open the conversation to read it and answer.',
         link: `/w/${workspaceId}/inbox?c=${reply.conversationId}`,
         mailboxId,
         dedupeKey: `reply:${reply.messageId}`,
@@ -937,12 +1186,12 @@ export function startDispatcher(deps: DispatchDeps, intervalSeconds: number) {
       const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, 25));
       for (const d of due) {
         if (!running) return;
-        const claimed = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
-          claimDueIntent(tx, d.workspaceId, d.intentId, 120),
+        const claim = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
+          claimDueIntentToken(tx, d.workspaceId, d.intentId, 120),
         );
-        if (!claimed) continue;
+        if (claim === null) continue;
         try {
-          const outcome = await dispatchIntent(deps, d.workspaceId, d.intentId);
+          const outcome = await dispatchIntent(deps, d.workspaceId, d.intentId, claim);
           deps.logger.debug({ intentId: d.intentId, outcome }, 'dispatch decision');
         } catch (err) {
           // A database failure before submission: the claim expires and the intent is tried again;

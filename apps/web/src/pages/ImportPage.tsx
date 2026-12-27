@@ -7,6 +7,7 @@ import {
   ROW_FLAG_TEXT,
   ROW_OUTCOME_TEXT,
   TARGETS,
+  summarizeMapping,
   type FieldGroup,
   type ImportTarget,
   type RowFlag,
@@ -40,6 +41,13 @@ import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle 
 import { FieldError, RequiredLabel, isFilled, requiredInputProps } from '../components/fields.tsx';
 import { Badge, agree, n, plural } from '../components/leads.tsx';
 import { IMPORT_STATUS, importsKey } from './ImportsPage.tsx';
+import {
+  DestinationNote,
+  destinationBack,
+  useDestinationNames,
+  useImportDestination,
+} from '../components/import-destination.tsx';
+import { useLeadSettings } from '../components/tracker.tsx';
 
 const MAX_MB = 25;
 const ACCEPT = '.csv,.tsv,.txt,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -74,6 +82,8 @@ export function NewImportPage() {
   const [uploaded, setUploaded] = useState<ImportDetail | null>(null);
   const [sheet, setSheet] = useState('');
   const [dragging, setDragging] = useState(false);
+  const destination = useImportDestination();
+  const back = destinationBack(workspace.id, destination);
 
   const upload = useMutation({
     mutationFn: async ({ chosen, sheetName }: { chosen: File; sheetName?: string }) => {
@@ -88,7 +98,7 @@ export function NewImportPage() {
         setSheet(detail.sheetName ?? '');
         return;
       }
-      await navigate(`/w/${workspace.id}/imports/${detail.id}`);
+      await navigate(`/w/${workspace.id}/imports/${detail.id}${destination.query}`);
     },
     onError: () => {
       setProgress(null);
@@ -139,6 +149,7 @@ export function NewImportPage() {
           </p>
         </div>
       </header>
+      <DestinationNote workspaceId={workspace.id} destination={destination} />
       <ImportSteps current={1} />
 
       <section
@@ -251,7 +262,8 @@ export function NewImportPage() {
               type="button"
               className="btn btn--primary"
               onClick={() => {
-                if (sheet === uploaded.sheetName) void navigate(`/w/${workspace.id}/imports/${uploaded.id}`);
+                if (sheet === uploaded.sheetName)
+                  void navigate(`/w/${workspace.id}/imports/${uploaded.id}${destination.query}`);
                 else if (file) {
                   void cancelImport(workspace.id, uploaded.id).catch(() => undefined);
                   upload.mutate({ chosen: file, sheetName: sheet });
@@ -265,7 +277,7 @@ export function NewImportPage() {
       ) : null}
 
       <footer className="import-foot">
-        <Link className="btn btn--ghost" to={`/w/${workspace.id}/imports`}>
+        <Link className="btn btn--ghost" to={back.to}>
           Cancel
         </Link>
         <p className="faint">Next: match the columns, then review every change before importing.</p>
@@ -302,6 +314,7 @@ export function ImportSteps({ current }: { current: 1 | 2 | 3 | 4 }) {
 export function ImportPage() {
   const { workspace } = useWorkspaceOutlet();
   const { importId = '' } = useParams();
+  const fromUrl = useImportDestination();
   const detail = useQuery({
     queryKey: importKey(workspace.id, importId),
     queryFn: () => getImportDetail(workspace.id, importId),
@@ -358,9 +371,21 @@ export function ImportPage() {
           {note}
         </p>
       ))}
+      <DestinationNote
+        workspaceId={workspace.id}
+        destination={
+          d.options?.destination
+            ? {
+                listId: d.options.destination.listId,
+                campaignId: d.options.destination.campaignId,
+                query: '',
+              }
+            : fromUrl
+        }
+      />
       <ImportSteps current={d.status === 'uploaded' ? 2 : 4} />
       {d.status === 'uploaded' && canImport ? (
-        <ReviewImport detail={d} />
+        <ReviewImport detail={d} destination={fromUrl} />
       ) : d.status === 'uploaded' ? (
         <p className="notice">Waiting for an owner or operator to review and confirm this import.</p>
       ) : d.status === 'queued' || d.status === 'running' ? (
@@ -370,7 +395,12 @@ export function ImportPage() {
       ) : d.status === 'failed' ? (
         <ImportFailed detail={d} canImport={canImport} />
       ) : (
-        <p className="notice">This import was cancelled. Nothing from it was saved to your leads.</p>
+        <div className="notice">
+          <p>This import was cancelled. Nothing from it was saved to your leads, lists or campaigns.</p>
+          <Link className="btn btn--secondary btn--small" to={destinationBack(workspace.id, fromUrl).to}>
+            {destinationBack(workspace.id, fromUrl).label}
+          </Link>
+        </div>
       )}
     </div>
   );
@@ -424,8 +454,8 @@ function TargetSelect({
         onChange(target === 'custom' ? { target, customLabel: value.customLabel ?? '' } : { target });
       }}
     >
-      <option value="ignore">Leave out</option>
-      <option value="custom">Keep as a custom field</option>
+      <option value="custom">Extra Information</option>
+      <option value="ignore">Discard (leave out)</option>
       {groups.map(([group, targets]) => (
         <optgroup key={group} label={GROUP_LABELS[group]}>
           {targets.map((t) => (
@@ -440,7 +470,13 @@ function TargetSelect({
   );
 }
 
-function ReviewImport({ detail }: { detail: ImportDetail }) {
+function ReviewImport({
+  detail,
+  destination,
+}: {
+  detail: ImportDetail;
+  destination: { listId: string | null; campaignId: string | null };
+}) {
   const { workspace } = useWorkspaceOutlet();
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -449,6 +485,10 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   const [policy, setPolicy] = useState<Record<string, 'keep' | 'replace'>>({});
   const [sourceName, setSourceName] = useState(detail.options?.sourceName ?? '');
   const [tags, setTags] = useState('');
+  const [listId, setListId] = useState(destination.listId ?? '');
+  const lists = useLeadSettings(workspace.id).data?.lists ?? [];
+  const names = useDestinationNames(workspace.id, destination);
+  const listFieldId = useId();
   const [cancelOpen, setCancelOpen] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
   const [sourceTouched, setSourceTouched] = useState(false);
@@ -467,6 +507,41 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(detail.mapping) || retain !== detail.retainUnmapped;
   const taken = new Set(draft.map((m) => m.target).filter((t) => t !== 'ignore' && t !== 'custom'));
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [colFilter, setColFilter] = useState<'all' | 'extra' | 'discarded' | 'review'>('all');
+  const summary = summarizeMapping(draft);
+  // Columns to decide on: only until the mapping is saved once (a decision either way).
+  const review = new Set(detail.mappingVersion === 1 ? detail.reviewColumns : []);
+  const extraLabel = (column: number) => detail.suggestions[column]?.customLabel ?? detail.headers[column] ?? '';
+  const asExtra = (mapping: ColumnMappingInput[], columns: number[]) => {
+    const used = new Set(
+      mapping.flatMap((m, i) =>
+        m.target === 'custom' && !columns.includes(i) ? [(m.customLabel ?? '').toLowerCase()] : [],
+      ),
+    );
+    return mapping.map((m, i) => {
+      if (!columns.includes(i) || m.target === 'custom') return m;
+      let label = extraLabel(i).slice(0, 60);
+      for (let k = 2; used.has(label.toLowerCase()); k += 1) label = `${extraLabel(i).slice(0, 55)} (${String(k)})`;
+      used.add(label.toLowerCase());
+      return { target: 'custom' as const, customLabel: label };
+    });
+  };
+  // Discarded columns that match no standard field: the ones "Keep all unmatched" brings back.
+  const unmatchedOut = draft.flatMap((m, i) =>
+    m.target === 'ignore' && detail.suggestions[i]?.target === 'custom' ? [i] : [],
+  );
+  const visible = detail.headers
+    .map((_, i) => i)
+    .filter((i) =>
+      colFilter === 'extra'
+        ? draft[i]?.target === 'custom'
+        : colFilter === 'discarded'
+          ? draft[i]?.target === 'ignore'
+          : colFilter === 'review'
+            ? review.has(i)
+            : true,
+    );
   const customMissing = draft.some((m) => m.target === 'custom' && !isFilled(m.customLabel ?? ''));
 
   const preview = useQuery({
@@ -476,10 +551,10 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   });
 
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (mapping: ColumnMappingInput[]) =>
       saveImportMapping(workspace.id, detail.id, {
         mappingVersion: detail.mappingVersion,
-        mapping: draft,
+        mapping,
         retainUnmapped: retain,
       }),
     onSuccess: (next) => {
@@ -499,6 +574,14 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
           .map((t) => t.trim())
           .filter(Boolean),
         policy,
+        ...(listId || destination.campaignId
+          ? {
+              destination: {
+                ...(listId ? { listId } : {}),
+                ...(destination.campaignId ? { campaignId: destination.campaignId } : {}),
+              },
+            }
+          : {}),
       }),
     onSuccess: async (next) => {
       client.setQueryData(importKey(workspace.id, detail.id), next);
@@ -511,7 +594,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
     onSuccess: async () => {
       setCancelOpen(false);
       await client.invalidateQueries({ queryKey: importsKey(workspace.id) });
-      await navigate(`/w/${workspace.id}/imports`);
+      await navigate(destinationBack(workspace.id, destination).to);
     },
   });
 
@@ -519,7 +602,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
   const counts = p?.counts ?? null;
   const notImported = counts ? counts.invalid_email + counts.missing_email + counts.unreadable : 0;
   const sourceOk = isFilled(sourceName);
-  const ready = !dirty && counts !== null && sourceOk && !preview.isFetching;
+  const ready = !dirty && counts !== null && sourceOk && !preview.isFetching && review.size === 0;
   const nothingChanges = counts !== null && counts.leads > 0 && counts.created === 0 && counts.updated === 0;
 
   return (
@@ -538,20 +621,166 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
           <h2 id="map-title" className="card__title">
             Step 2 of 4: match columns
           </h2>
-          <p className="readout">
-            {detail.rememberedMapping
-              ? 'Using the choices from your last import with these columns.'
-              : `${n(draft.filter((m) => m.target !== 'ignore').length)} of ${plural(detail.headers.length, 'column')} used`}
-          </p>
+          {detail.rememberedMapping ? (
+            <p className="readout">Using the choices from your last import with these columns.</p>
+          ) : null}
         </div>
+        <dl className="map-summary" aria-label="What happens to the columns">
+          <div className="map-summary__item">
+            <dt>Columns detected</dt>
+            <dd className="num">{n(summary.columns)}</dd>
+          </div>
+          <div className="map-summary__item" data-tone="ok">
+            <dt>Mapped to standard fields</dt>
+            <dd className="num">{n(summary.standard + summary.history)}</dd>
+          </div>
+          <div className="map-summary__item" data-tone="info">
+            <dt>Saved as Extra Information</dt>
+            <dd className="num">{n(summary.extra)}</dd>
+          </div>
+          <div className="map-summary__item" data-tone={summary.discarded > 0 ? 'warn' : undefined}>
+            <dt>Discarded</dt>
+            <dd className="num">{n(summary.discarded)}</dd>
+          </div>
+        </dl>
         <p className="tile__text">
-          Choose where each column goes. Saving these choices only updates the preview in step 3. Nothing is imported
-          until you press <strong>Import</strong> in step 4.
+          Columns that match no standard field are kept as Extra Information, so nothing is lost. Discard a column only
+          if you do not want it. Nothing is imported until you press <strong>Import</strong> in step 4.
         </p>
+        {review.size > 0 ? (
+          <div className="notice notice--warn" role="note">
+            <p>
+              <strong>
+                Your last import with these columns left {plural(review.size, 'column')} out. Decide what to do with{' '}
+                {review.size === 1 ? 'it' : 'them'} before importing.
+              </strong>{' '}
+              ColdOutbox now keeps unmatched columns as Extra Information instead of leaving them out.
+            </p>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn btn--primary btn--small"
+                disabled={save.isPending}
+                onClick={() => {
+                  const next = asExtra(draft, [...review]);
+                  setDraft(next);
+                  save.mutate(next);
+                }}
+              >
+                Keep {review.size === 1 ? 'it' : 'them'} as Extra Information
+              </button>
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                disabled={save.isPending}
+                onClick={() => {
+                  save.mutate(draft);
+                }}
+              >
+                Leave {review.size === 1 ? 'it' : 'them'} out again
+              </button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--small"
+                onClick={() => {
+                  setColFilter('review');
+                }}
+              >
+                Show {review.size === 1 ? 'it' : 'them'}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        <div className="map-tools" role="group" aria-label="Column tools">
+          <fieldset className="segmented segmented--small">
+            <legend className="visually-hidden">Show columns</legend>
+            {(
+              [
+                ['all', `All (${String(summary.columns)})`],
+                ['extra', `Extra Information (${String(summary.extra)})`],
+                ['discarded', `Discarded (${String(summary.discarded)})`],
+                ...(review.size > 0 ? [['review', `To review (${String(review.size)})`] as const] : []),
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key}>
+                <input
+                  type="radio"
+                  name="column-filter"
+                  checked={colFilter === key}
+                  onChange={() => {
+                    setColFilter(key);
+                  }}
+                />
+                {label}
+              </label>
+            ))}
+          </fieldset>
+          <span className="toolbar__spacer" />
+          {unmatchedOut.length > 0 ? (
+            <button
+              type="button"
+              className="btn btn--secondary btn--small"
+              onClick={() => {
+                setDraft((d) => asExtra(d, unmatchedOut));
+                setSavedNotice(false);
+              }}
+            >
+              <HashIcon aria-hidden /> Keep all unmatched as Extra Information
+            </button>
+          ) : null}
+          {picked.size > 0 ? (
+            <>
+              <span className="readout">{plural(picked.size, 'column')} selected</span>
+              <button
+                type="button"
+                className="btn btn--secondary btn--small"
+                onClick={() => {
+                  setDraft((d) => asExtra(d, [...picked]));
+                  setPicked(new Set());
+                  setSavedNotice(false);
+                }}
+              >
+                Keep as Extra Information
+              </button>
+              <button
+                type="button"
+                className="btn btn--danger btn--small"
+                onClick={() => {
+                  setDraft((d) => d.map((m, i) => (picked.has(i) ? { target: 'ignore' } : m)));
+                  setPicked(new Set());
+                  setSavedNotice(false);
+                }}
+              >
+                <EyeOffIcon aria-hidden /> Discard selected
+              </button>
+            </>
+          ) : null}
+        </div>
+        {summary.discarded > 0 ? (
+          <p className="field__hint" role="note">
+            {plural(summary.discarded, 'discarded column is', 'discarded columns are')} not imported
+            {retain ? ', except as read-only source evidence (below).' : '. Their values are not saved anywhere.'}
+          </p>
+        ) : null}
         <div className="table-scroll" role="region" aria-label="Column matching" tabIndex={0}>
           <table className="grid grid--mapping">
             <thead>
               <tr>
+                <th scope="col" className="cell-check">
+                  <input
+                    type="checkbox"
+                    aria-label="Select every column shown"
+                    checked={visible.length > 0 && visible.every((i) => picked.has(i))}
+                    onChange={(e) => {
+                      const next = new Set(picked);
+                      for (const i of visible) {
+                        if (e.target.checked) next.add(i);
+                        else next.delete(i);
+                      }
+                      setPicked(next);
+                    }}
+                  />
+                </th>
                 <th scope="col">Column in the file</th>
                 <th scope="col">Goes to</th>
                 <th scope="col">Sample values</th>
@@ -559,7 +788,15 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
               </tr>
             </thead>
             <tbody>
-              {detail.headers.map((header, column) => {
+              {visible.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="faint">
+                    No columns in this view.
+                  </td>
+                </tr>
+              ) : null}
+              {visible.map((column) => {
+                const header = detail.headers[column] ?? '';
                 const value = draft[column] ?? { target: 'ignore' };
                 const suggestion = detail.suggestions[column];
                 const selectId = `map-${String(column)}`;
@@ -572,6 +809,19 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                     data-ignored={value.target === 'ignore' || undefined}
                     data-changed={changed || undefined}
                   >
+                    <td className="cell-check">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select column ${header}`}
+                        checked={picked.has(column)}
+                        onChange={() => {
+                          const next = new Set(picked);
+                          if (next.has(column)) next.delete(column);
+                          else next.add(column);
+                          setPicked(next);
+                        }}
+                      />
+                    </td>
                     <th scope="row" data-label="Column">
                       <label htmlFor={selectId} className="map-column">
                         {header}
@@ -585,7 +835,15 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                           value={value}
                           taken={taken}
                           onChange={(next) => {
-                            setDraft((d) => d.map((m, i) => (i === column ? next : m)));
+                            setDraft((d) =>
+                              d.map((m, i) =>
+                                i === column
+                                  ? next.target === 'custom' && !isFilled(next.customLabel ?? '')
+                                    ? { target: 'custom', customLabel: extraLabel(column) }
+                                    : next
+                                  : m,
+                              ),
+                            );
                             setSavedNotice(false);
                           }}
                         />
@@ -594,7 +852,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                         <>
                           <input
                             className="input input--cell"
-                            aria-label={`Custom field name for ${header} (Required)`}
+                            aria-label={`Extra Information name for ${header} (Required)`}
                             value={value.customLabel ?? ''}
                             placeholder="Field name"
                             maxLength={60}
@@ -612,7 +870,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                           />
                           <FieldError
                             id={`${selectId}-error`}
-                            message={isFilled(value.customLabel ?? '') ? null : 'Name this custom field.'}
+                            message={isFilled(value.customLabel ?? '') ? null : 'Name this Extra Information field.'}
                           />
                         </>
                       ) : null}
@@ -631,17 +889,36 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                       )}
                     </td>
                     <td data-label="Match" className="cell-why">
-                      {suggestion && suggestion.target === value.target && suggestion.confidence !== 'none' ? (
+                      {review.has(column) && value.target === 'ignore' ? (
+                        <span className="match">
+                          <Badge tone="warn">Review</Badge>{' '}
+                          <span className="match__why">Left out in your last import. Keep it or discard it.</span>
+                        </span>
+                      ) : value.target === 'ignore' ? (
+                        <span className="match">
+                          <Badge tone="muted">Discarded</Badge>{' '}
+                          <span className="match__why">
+                            {suggestion?.target === 'ignore' ? suggestion.reason : 'Not imported.'}
+                          </span>
+                        </span>
+                      ) : suggestion && suggestion.target === value.target && suggestion.confidence === 'extra' ? (
+                        <span className="match">
+                          <Badge tone="info">Extra Information</Badge>{' '}
+                          <span className="match__why">{suggestion.reason}</span>
+                        </span>
+                      ) : suggestion && suggestion.target === value.target && suggestion.confidence !== 'none' ? (
                         <span className="match">
                           <Badge tone={suggestion.confidence === 'exact' ? 'ok' : 'warn'}>
                             {suggestion.confidence === 'exact' ? 'Matched' : 'Check'}
                           </Badge>{' '}
                           <span className="match__why">{suggestion.reason}</span>
                         </span>
-                      ) : value.target !== (suggestion?.target ?? 'ignore') ? (
-                        <span className="faint">Your choice</span>
+                      ) : value.target === 'custom' ? (
+                        <span className="match">
+                          <Badge tone="info">Extra Information</Badge> <span className="faint">Your choice</span>
+                        </span>
                       ) : (
-                        <span className="faint">{suggestion?.reason}</span>
+                        <span className="faint">Your choice</span>
                       )}
                     </td>
                   </tr>
@@ -661,11 +938,11 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
                 setSavedNotice(false);
               }}
             />
-            Also save the columns marked “Leave out”
+            Also keep discarded columns with each lead’s source record
           </label>
           <p id={`${sourceId}-retain-hint`} className="field__hint">
-            They are stored with each lead’s source record, so you can still read them in the lead panel. They do not
-            become lead fields and cannot be filtered.
+            Read-only, in the lead panel under “Where this lead came from”. They are not Extra Information and are never
+            shared with AI.
           </p>
         </div>
         <div className="actions">
@@ -674,7 +951,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             className="btn btn--secondary"
             disabled={!dirty || save.isPending || customMissing}
             onClick={() => {
-              save.mutate();
+              save.mutate(draft);
             }}
           >
             {save.isPending ? 'Saving…' : 'Save column choices and update the preview'}
@@ -694,7 +971,7 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
           {dirty ? (
             <span className="faint">
               {customMissing
-                ? 'Name every custom field before saving.'
+                ? 'Name every Extra Information field before saving.'
                 : 'Unsaved column choices. The preview still shows the saved ones.'}
             </span>
           ) : null}
@@ -788,7 +1065,36 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
               Separate tags with commas.
             </p>
           </div>
+          <div className="field">
+            <label htmlFor={listFieldId}>Add every imported lead to a list (optional)</label>
+            <select
+              id={listFieldId}
+              className="select"
+              value={listId}
+              aria-describedby={`${listFieldId}-hint`}
+              onChange={(e) => {
+                setListId(e.target.value);
+              }}
+            >
+              <option value="">No list</option>
+              {lists.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name}
+                </option>
+              ))}
+            </select>
+            <p id={`${listFieldId}-hint`} className="field__hint">
+              Leads already on the list stay; nobody is added twice. Every lead also stays in your workspace leads.
+            </p>
+          </div>
         </div>
+        {destination.campaignId ? (
+          <p className="notice" role="note">
+            After importing, you review who joins <strong>{names.campaignName ?? 'the campaign'}</strong>: new people,
+            people in other campaigns, people contacted before and people who cannot be contacted. Nobody joins before
+            you confirm, and nothing is sent or scheduled.
+          </p>
+        ) : null}
         {counts && nothingChanges ? (
           <p className="notice" role="note">
             Importing this file changes no lead: every row {notImported > 0 ? 'that can be imported ' : ''}matches a
@@ -832,11 +1138,13 @@ function ReviewImport({ detail }: { detail: ImportDetail }) {
             <span className="faint">
               {dirty
                 ? 'Save your column choices in step 2 first.'
-                : !sourceOk
-                  ? 'Enter the lead source first.'
-                  : counts === null
-                    ? 'Fix the column choices first.'
-                    : ''}
+                : review.size > 0
+                  ? 'Decide on the columns left out last time (step 2) first.'
+                  : !sourceOk
+                    ? 'Enter the lead source first.'
+                    : counts === null
+                      ? 'Fix the column choices first.'
+                      : ''}
             </span>
           ) : null}
         </div>
@@ -944,12 +1252,63 @@ function PreviewBody({
         </div>
       ) : null}
 
+      {preview.shortened.length > 0 || preview.skipped.length > 0 ? (
+        <div className="notice notice--warn" role="note">
+          <p>
+            <strong>Some information will be shortened or left out.</strong> Values over ColdOutbox’s limits are cut to
+            fit; nothing else changes.
+          </p>
+          <ul className="plain-list">
+            {preview.shortened.map((s) => (
+              <li key={`s-${s.field}`}>
+                {s.label}: shortened in {plural(s.count, 'row')}
+              </li>
+            ))}
+            {preview.skipped.map((s) => (
+              <li key={`k-${s.field}`}>
+                {s.label}: not added for {plural(s.count, 'lead')} (the lead already holds 100 Extra Information fields
+                or 100,000 characters)
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {preview.repeatConflicts.length > 0 ? (
+        <details className="disclosure">
+          <summary>
+            Repeated rows with different values ({n(preview.repeatConflicts.reduce((a, c) => a + c.count, 0))})
+          </summary>
+          <p className="field__hint">
+            The same address appears more than once in this file. The first row’s values are kept; these differences are
+            not imported.
+          </p>
+          <ul className="plain-list">
+            {preview.repeatConflicts.map((c) => {
+              const s = c.samples[0];
+              return (
+                <li key={c.field}>
+                  <strong>{c.label}</strong> ({plural(c.count, 'row')})
+                  {s ? (
+                    <span className="faint">
+                      {' '}
+                      · line {s.rowNumber}: “{s.existing}” kept, “{s.incoming}” not imported
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </details>
+      ) : null}
+
       {preview.conflicts.length > 0 ? (
         <div>
           <h3 className="subhead">Values that differ from existing leads</h3>
           <p className="tile__text">
-            By default ColdOutbox keeps what your leads already have. Choose per field whether this file’s value should
-            win. Blank cells never erase anything, and notes are added, never replaced.
+            By default ColdOutbox keeps what your leads already have, including values you edited by hand. Choose per
+            field whether this file’s value should win instead. Blank cells never erase anything, and notes are added,
+            never replaced. One choice covers all Extra Information fields.
           </p>
           <div className="table-scroll" role="region" aria-label="Conflicting values" tabIndex={0}>
             <table className="grid">
@@ -1193,10 +1552,38 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
           ))}
         </ul>
       ) : null}
+      {s.list ? (
+        <p className={s.list.missing ? 'notice notice--warn' : 'notice notice--ok'} role="status">
+          {s.list.missing
+            ? `The list “${s.list.name}” was removed before the import ran, so no list membership was added. The leads are in your workspace leads.`
+            : `List “${s.list.name}”: ${plural(s.list.added, 'lead')} added${s.list.alreadyMembers > 0 ? `, ${plural(s.list.alreadyMembers, 'lead')} already on it` : ''}. Earlier members stay.`}
+        </p>
+      ) : null}
       <div className="actions">
-        <Link className="btn btn--primary" to={`/w/${workspace.id}/leads?import=${detail.id}`}>
+        {detail.options?.destination?.campaignId ? (
+          <Link
+            className="btn btn--primary"
+            to={`/w/${workspace.id}/campaigns/${detail.options.destination.campaignId}?step=audience&import=${detail.id}`}
+          >
+            Review who joins {detail.options.destination.campaignName ?? 'the campaign'}
+            <ArrowRightIcon aria-hidden />
+          </Link>
+        ) : null}
+        {s.list && !s.list.missing ? (
+          <Link
+            className={detail.options?.destination?.campaignId ? 'btn btn--secondary' : 'btn btn--primary'}
+            to={`/w/${workspace.id}/lists/${s.list.listId}`}
+          >
+            Open the list
+            <ArrowRightIcon aria-hidden />
+          </Link>
+        ) : null}
+        <Link
+          className={detail.options?.destination ? 'btn btn--secondary' : 'btn btn--primary'}
+          to={`/w/${workspace.id}/leads?import=${detail.id}`}
+        >
           View these leads
-          <ArrowRightIcon aria-hidden />
+          {detail.options?.destination ? null : <ArrowRightIcon aria-hidden />}
         </Link>
         {(notImported > 0 || flags.length > 0) && detail.rowsAvailable && canExport ? (
           <button
@@ -1249,6 +1636,14 @@ function ImportFailed({ detail, canImport }: { detail: ImportDetail; canImport: 
         </button>
       ) : null}
       {retry.isError ? <ErrorNotice error={retry.error} /> : null}
+      {detail.options?.destination ? (
+        <p>
+          <Link to={destinationBack(workspace.id, detail.options.destination).to}>
+            {destinationBack(workspace.id, detail.options.destination).label}
+          </Link>
+          . The list and campaign are unchanged until an import finishes.
+        </p>
+      ) : null}
     </section>
   );
 }

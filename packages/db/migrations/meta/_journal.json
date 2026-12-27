@@ -246,6 +246,90 @@
       "when": 1798035003524,
       "tag": "0034_s10_postmaster_row_security",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798116225903,
+      "tag": "0035_website_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798116243357,
+      "tag": "0036_website_attribution_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798134553644,
+      "tag": "0037_writing_methods",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798134563232,
+      "tag": "0038_writing_methods_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1798139109506,
+      "tag": "0039_campaign_deletion",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798275510379,
+      "tag": "0040_global_sending_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798275522253,
+      "tag": "0041_global_sending_limits_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1798286331763,
+      "tag": "0042_compose_emails",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798286346664,
+      "tag": "0043_compose_emails_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798300366516,
+      "tag": "0044_lead_deletion_and_batch_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798308821307,
+      "tag": "0045_outreach_resume",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1798320779544,
+      "tag": "0046_mailbox_website_links",
+      "breakpoints": true
     }
   ]
 }

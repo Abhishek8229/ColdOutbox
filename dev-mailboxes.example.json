@@ -1,0 +1,5 @@
+{
+  "displayName": "Alex Example",
+  "domains": ["alpha-outreach.test", "beta-outreach.test", "gamma-outreach.test"],
+  "localParts": ["alex", "hello", "contact"]
+}

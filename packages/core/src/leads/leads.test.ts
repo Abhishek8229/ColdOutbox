@@ -270,10 +270,13 @@ describe('column matching (1.27)', () => {
     expect(headerKey('firstName')).toBe('first name');
     expect(headerKey('  E-MAIL  ')).toBe('e mail');
   });
-  it('suggests each field once and explains the rest', () => {
+  it('suggests each field once and keeps the rest as Extra Information', () => {
     const s = suggestMapping(['Email', 'firstName', 'Work Email', 'Hiring Signal', 'email_verification_status']);
-    expect(s.map((x) => x.target)).toEqual(['email', 'firstName', 'ignore', 'ignore', 'supplierVerification']);
-    expect(s[2]?.reason).toContain('already taken');
+    expect(s.map((x) => x.target)).toEqual(['email', 'firstName', 'custom', 'custom', 'supplierVerification']);
+    // A second column for a field already filled is kept, never merged into it and never dropped.
+    expect(s[2]).toMatchObject({ customLabel: 'Work Email', confidence: 'extra' });
+    expect(s[2]?.reason).toContain('already fills');
+    expect(s[3]).toMatchObject({ customLabel: 'Hiring Signal', confidence: 'extra' });
     expect(s[0]?.confidence).toBe('exact');
   });
   it('validates a mapping', () => {
@@ -405,6 +408,7 @@ describe('import plan', () => {
     key: 'old@acme.example',
     record: recordFromCandidate(existingOld ?? candidates[0]!),
     archived: true,
+    deleted: false,
     tagKeys: new Set(),
     stage: null,
     listKeys: new Set(),
@@ -467,6 +471,7 @@ describe('stages and lists in a file', () => {
     key,
     record: recordFromCandidate(readStagedRows(staged([[key, '', '']]), options)[0]!),
     archived: false,
+    deleted: false,
     tagKeys: new Set(),
     stage,
     listKeys: new Set(listKeys),

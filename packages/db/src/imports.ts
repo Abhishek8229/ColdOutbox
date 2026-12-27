@@ -110,7 +110,7 @@ export async function findRememberedMapping(
   tx: Transaction,
   workspaceId: string,
   headers: string[],
-): Promise<StoredMapping | null> {
+): Promise<{ mapping: StoredMapping; version: number } | null> {
   const [row] = await tx
     .select({ mapping: imports.mapping, options: imports.options })
     .from(imports)
@@ -126,10 +126,13 @@ export async function findRememberedMapping(
   if (!row) return null;
   // Imports confirmed before stages and lists could be imported left those columns out because there was
   // nowhere to put them, not because a person chose to; their mappings take the newer suggestions.
+  // Version 3 changed only the default for unmatched columns; which of them are ambiguous is decided by
+  // ambiguousRememberedColumns(), never by changing the remembered choices here.
   const targets = (row.options as { mappingTargets?: number } | null)?.mappingTargets ?? 1;
-  return targets >= MAPPING_TARGETS_VERSION
-    ? row.mapping
-    : refreshRememberedMapping(row.mapping as ColumnMapping[], headers);
+  return {
+    mapping: targets >= 2 ? row.mapping : refreshRememberedMapping(row.mapping as ColumnMapping[], headers),
+    version: Math.min(targets, MAPPING_TARGETS_VERSION),
+  };
 }
 
 export type MappingUpdate =

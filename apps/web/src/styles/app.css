@@ -24,9 +24,13 @@
 @import url('./imports.css');
 @import url('./ai.css');
 @import url('./health.css');
-@import url('./writing.css');
 @import url('./team.css');
 @import url('./secondary.css');
+@import url('./revamp.css');
+@import url('./writing-workspace.css');
+@import url('./send-activity.css');
+@import url('./compose.css');
+@import url('./extra-info.css');
 @import url('./motion.css');
 
 .noscript {

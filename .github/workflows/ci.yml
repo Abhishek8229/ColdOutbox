@@ -1,4 +1,13 @@
-name: CI
+name: ColdOutbox — Continuous Integration
+# Pull requests show their number and title, pushes to main the merged commit, and manual runs the summary
+# given when starting them (or the branch). Job IDs and the required 'gate' check name stay unchanged.
+run-name: >-
+  ${{ github.event_name == 'pull_request'
+  && format('PR #{0} — {1}', github.event.pull_request.number, github.event.pull_request.title)
+  || github.event_name == 'push'
+  && format('Validate main: {0}', github.event.head_commit.message)
+  || inputs.summary
+  || format('Validate {0}', github.ref_name) }}
 
 on:
   push:
@@ -6,6 +15,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      summary:
+        description: What this manual run validates (shown as the run name)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -17,7 +31,7 @@ env:
 
 jobs:
   docs:
-    name: docs
+    name: Documentation Validation
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -33,7 +47,7 @@ jobs:
       - run: pnpm docs:check
 
   quality:
-    name: quality
+    name: Code Quality and Type Checking
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -52,7 +66,7 @@ jobs:
       - run: pnpm db:check
 
   unit:
-    name: unit
+    name: Unit Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -78,7 +92,7 @@ jobs:
           retention-days: 7
 
   integration:
-    name: integration
+    name: Integration Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -113,7 +127,7 @@ jobs:
           retention-days: 7
 
   browser:
-    name: browser
+    name: End-to-End Browser Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -152,7 +166,7 @@ jobs:
           retention-days: 3
 
   build-smoke:
-    name: build-smoke
+    name: Production Build and Smoke Tests
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
