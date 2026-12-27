@@ -113,12 +113,30 @@ describe('upgrade from the S02 release', () => {
        union all select 'memberships', count(*)::int from coldoutbox.memberships`,
     );
     expect(after).toEqual(before);
+    // The tables S03 added (migration 0016), named rather than matched by prefix: later stages add their
+    // own mail-related tables (0035 adds mailbox_attribution_codes), which have their own upgrade tests.
+    const S03_TABLES = [
+      'conversation_leads',
+      'mail_conversations',
+      'mail_dismissed',
+      'mail_match_reviews',
+      'mail_messages',
+      'mailbox_access',
+      'mailbox_aliases',
+      'mailbox_connect_attempts',
+      'mailbox_credentials',
+      'mailbox_folders',
+      'mailbox_sync_schedule',
+      'mailbox_sync_state',
+      'mailboxes',
+    ];
     const secured = await admin<{ relname: string; forced: boolean }>(
       `select c.relname, c.relrowsecurity and c.relforcerowsecurity as forced
          from pg_class c join pg_namespace n on n.oid = c.relnamespace
-        where n.nspname = 'coldoutbox' and c.relkind = 'r' and (c.relname like 'mail%' or c.relname = 'conversation_leads')`,
+        where n.nspname = 'coldoutbox' and c.relkind = 'r' and c.relname = any($1::text[])`,
+      [S03_TABLES],
     );
-    expect(secured.length).toBe(13);
+    expect(secured.map((r) => r.relname).sort()).toEqual([...S03_TABLES].sort());
     expect(secured.every((r) => r.forced)).toBe(true);
 
     // The upgraded installation runs S03 end to end for the existing account, workspace and lead.
