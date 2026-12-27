@@ -33,7 +33,7 @@ GitHub Actions runs the full suite. Local `pnpm verify`, a full audit and a sepa
 - For S04 onward, keep the work on one short-lived branch. You can make several local commits. Push once when the stage is implemented and the focused checks are done. Open one pull request against `main` to start CI.
 - Include the scope, local results and known limits in the PR. The coding agent reports the commit and PR link and stops immediately. The owner monitors CI and requests any correction or merge separately.
 - If the owner requests a fix, address just that failure and check the correction. Push once to the same PR and hand it back to the owner.
-- Merge requires the owner's authorization and successful checks for the current revision. Keep all seven jobs in place — `docs`, `quality`, `unit`, `integration`, `browser`, `build-smoke` and `gate`. The gate rejects skipped or failed jobs and empty required reports. Keep branch protection in force.
+- Merge requires the owner's authorization and successful checks for the current revision. Keep all seven jobs in place — `docs`, `quality`, `unit`, `integration`, `browser`, `build-smoke` and `gate` (job IDs; branch protection requires the check named `gate`). Commit and branch conventions are in [AGENTS.md](AGENTS.md#git-conventions). The gate rejects skipped or failed jobs and empty required reports. Keep branch protection in force.
 
 ## Commit messages
 

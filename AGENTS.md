@@ -29,9 +29,18 @@ After the push, do not poll or watch CI, wait for jobs, start background monitor
 
 ## GitHub checks and branch protection
 
-Keep full CI on pull requests to `main` and on merged `main`. Preserve all seven jobs — `docs`, `quality`, `unit`, `integration`, `browser`, `build-smoke` and `gate`. The final gate must run even when a dependency fails. Missing, empty or failed required reports and skipped, neutral, cancelled or timed-out jobs cannot count as success.
+Keep full CI on pull requests to `main` and on merged `main`. Preserve all seven jobs — `docs`, `quality`, `unit`, `integration`, `browser`, `build-smoke` and `gate` (job IDs; their display names may be descriptive). The required status check is the `gate` job: keep its name `gate` unless branch protection is changed with it. The final gate must run even when a dependency fails. Missing, empty or failed required reports and skipped, neutral, cancelled or timed-out jobs cannot count as success.
 
 Never push directly to `main`, force-push, bypass protection, weaken tests, lower thresholds, remove jobs or hide failures. Preserve least-privilege workflow permissions, immutable action revisions or a reviewed workflow lockfile, and isolation of untrusted PR code from privileged credentials.
+
+## Git conventions
+
+- Use [Conventional Commits](https://www.conventionalcommits.org/) with a meaningful scope: `type(scope): subject`. Types are `feat`, `fix`, `refactor`, `test`, `docs`, `chore` and `ci`; scopes name the area, such as `campaigns`, `compose`, `sending`, `leads`, `analytics`, `db`, `web` or `ci`.
+- Write a concise, descriptive subject in the imperative (about 72 characters at most) that says what changes. No vague subjects ("updates", "misc fixes") and no marketing language. Use the body for why and for anything a reviewer must know.
+- Commit each independent feature or fix separately while it is built, with the tests that cover it. Every commit should build and pass its own checks. Do not split one change artificially, and do not rewrite history afterwards into states that never existed or do not build.
+- Name branches by purpose in lower case with hyphens: `feat/<area>-<topic>`, `fix/<topic>`, `docs/<topic>`, `ci/<topic>`. Give pull requests a plain title describing the change and a description with summary, migrations, safeguards, testing and known limitations.
+- Merge pull requests with a merge commit so their individual commits stay in `main`'s history. Do not squash a multi-commit pull request unless the owner asks.
+- Before merging, confirm that CI passed for the exact current pull request head and its merge result. Results from an older commit never count.
 
 ## Non-negotiable product behavior
 

@@ -76,9 +76,17 @@ Work on `feat/final-revamp` after S10 merged, committed and pushed to that branc
 
 **Pending review items for the independent audits.** Not fixed in this work, recorded so they are not lost:
 
-- Order-dependent tests in `writing-methods.int.test.ts`: "shows a new audience member as not started" and "refuses another workspace everywhere" check independent behaviour but rely on earlier tests' state, and fail when run alone. "keeps approved drafts and returns an edited one for approval", "matches a reordered answer by reference and writes nothing new the second time" and "reports unknown, duplicate and missing references, and replaces a retried batch" are deliberate continuations of earlier steps. "names an invalid signature placeholder exactly and still blocks approval" was made self-contained (its own campaign and lead) and passes alone and with its file (13 of 13).
-- Not verified locally for the revamp: the full unit, integration and browser suites, the phone browser project, and the dispatch and writing-method integration files after the website attribution change. Live mailboxes, live AI, live Simple Analytics and real sending remain unverified.
+- In `writing-methods.int.test.ts`, "keeps approved drafts and returns an edited one for approval", "matches a reordered answer by reference and writes nothing new the second time" and "reports unknown, duplicate and missing references, and replaces a retried batch" are deliberate continuations of earlier steps and still run only with their file. The other three that depended on earlier tests now create their own campaign and pass alone (see below).
+- Live mailboxes, live AI, live Simple Analytics and real sending remain unverified; everything ran against simulated providers and disposable databases.
 - Website attribution has no test for a non-owner role, and campaigns that keep one shared template have no control for it.
+
+**Publication and CI stabilisation.** The backup branch `feat/final-revamp` (one commit, `079dc52`) stays unchanged on GitHub. Its exact tree was rebuilt on `feat/outreach-and-campaign-management` from `45b9766` as three commits (configuration, product changes, documentation), verified identical by tree hash; the product changes stay one commit because they share the campaign model, evaluation, dispatch worker, API client and builder, and separating them would create intermediate states that never existed and do not build. A manual CI run on the backup (run #59) found two failures, fixed in separate commits:
+
+- `s03-upgrade.int.test.ts` counted tables whose names start with `mail` and found 14 instead of 13, because migration 0035 adds `mailbox_attribution_codes`. The test now names the 13 tables S03 added and checks each has forced row security.
+- `e2e/sending-activity.spec.ts` connected `one@alpha.test` and other fixed addresses that `e2e/compose.spec.ts` had already connected in another workspace earlier in the same run, so the connection was refused ("This mailbox is connected to another ColdOutbox workspace"). It now uses domains unique to its run.
+- "shows a new audience member as not started" and "refuses another workspace everywhere" in `writing-methods.int.test.ts` create their own campaign (and batch) and pass alone and with their file.
+
+The workflow is named "ColdOutbox — Continuous Integration", runs are named from the pull request, the merged commit or a manual summary, and jobs have descriptive display names; job IDs and the required `gate` check are unchanged. The CI result and any merge are recorded in the pull request, not here.
 
 ### Follow-up fixes after S10
 
