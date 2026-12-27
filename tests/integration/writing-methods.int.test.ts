@@ -135,7 +135,6 @@ describe('Manual: filling drafts from a structure', () => {
   beforeAll(async () => {
     ids.asha = await lead('asha@alpha.example', 'Asha', 'Alpha');
     ids.ben = await lead('ben@beta.example', 'Ben', 'Beta');
-    ids.cara = await lead('cara@gamma.example', 'Cara', 'Gamma');
     c = await campaign('Manual', { writingMethod: 'manual' }, [ids.asha, ids.ben], 0);
   });
 
@@ -213,10 +212,24 @@ describe('Manual: filling drafts from a structure', () => {
   });
 
   it('shows a new audience member as not started', async () => {
-    const d = await detail(c.id);
-    await call('POST', ws(`/campaigns/${c.id}/audience`), { expectedRevision: d.revision, addLeadIds: [ids.cara] });
-    const page = writingPage.parse((await call('GET', ws(`/campaigns/${c.id}/writing?filter=not_started`))).json());
-    expect(page.rows.map((r) => r.leadId)).toEqual([ids.cara]);
+    // Its own campaign, so the test runs alone: the first person gets a draft, the second joins afterwards.
+    const first = await lead('gil@eta.example', 'Gil', 'Eta');
+    const late = await lead('hana@theta.example', 'Hana', 'Theta');
+    const own = await campaign('Manual audience', { writingMethod: 'manual' }, [first], 0);
+    const filled = await call('POST', ws(`/campaigns/${own.id}/writing/apply`), {
+      scope: 'missing',
+      steps: ['initial'],
+      expectedRevision: own.revision,
+    });
+    expect(filled.statusCode, filled.body).toBe(200);
+    const d = await detail(own.id);
+    const added = await call('POST', ws(`/campaigns/${own.id}/audience`), {
+      expectedRevision: d.revision,
+      addLeadIds: [late],
+    });
+    expect(added.statusCode, added.body).toBe(200);
+    const page = writingPage.parse((await call('GET', ws(`/campaigns/${own.id}/writing?filter=not_started`))).json());
+    expect(page.rows.map((r) => r.leadId)).toEqual([late]);
   });
 
   it('names an invalid signature placeholder exactly and still blocks approval', async () => {
@@ -390,9 +403,17 @@ describe('External AI batches', () => {
   });
 
   it('refuses another workspace everywhere', async () => {
-    const o = externalOverview.parse((await call('GET', ws(`/campaigns/${c.id}/external`))).json());
-    const id = o.batches[0]?.id ?? '';
-    const base = `/api/v1/workspaces/${other.ws}/campaigns/${c.id}`;
+    // Its own campaign and batch, so the test runs alone and never depends on batches made before it.
+    const person = await lead('ivo@iota.example', 'Ivo', 'Iota');
+    const own = await campaign('External isolation', { writingMethod: 'external_ai' }, [person], 1);
+    const made = await call('POST', ws(`/campaigns/${own.id}/external/batches`), {
+      batchSize: 5,
+      include: 'all',
+      expectedRevision: own.revision,
+    });
+    expect(made.statusCode, made.body).toBe(201);
+    const id = externalBatchDetail.parse(made.json()).batch.id;
+    const base = `/api/v1/workspaces/${other.ws}/campaigns/${own.id}`;
     expect((await call('GET', `${base}/external/batches/${id}`, undefined, other)).statusCode).toBe(404);
     expect((await call('POST', `${base}/external/batches/${id}/import`, { raw: '{}' }, other)).statusCode).toBe(404);
     expect(
@@ -407,7 +428,7 @@ describe('External AI batches', () => {
     ).toBe(404);
     // The owner's workspace in the path with the other person's session is refused (not found, as everywhere).
     expect(
-      (await call('GET', `/api/v1/workspaces/${owner.ws}/campaigns/${c.id}/external`, undefined, other)).statusCode,
+      (await call('GET', `/api/v1/workspaces/${owner.ws}/campaigns/${own.id}/external`, undefined, other)).statusCode,
     ).toBe(404);
   });
 
