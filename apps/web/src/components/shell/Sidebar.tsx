@@ -13,6 +13,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   CompanyIcon,
+  ComposeIcon,
   DeliverabilityIcon,
   HomeIcon,
   ImportIcon,
@@ -29,7 +30,6 @@ import {
   SwitchIcon,
   TeamIcon,
   TrashIcon,
-  WritingIcon,
 } from '../icons.ts';
 import { PopoverPanel, useIds, usePopover } from '../ui/Popover.tsx';
 import { Wordmark } from './Brand.tsx';
@@ -49,7 +49,7 @@ interface Group {
 }
 
 /**
- * Navigation follows the work: engage (campaigns, approvals, replies), manage
+ * Navigation follows the work: engage (campaigns, one-off emails, approvals, replies), manage
  * leads, keep mailboxes healthy, measure, then workspace settings. Each item
  * appears only for roles the server granted; the server still checks every request.
  */
@@ -64,6 +64,13 @@ export const NAV: Group[] = [
         icon: CampaignIcon,
         tip: 'Plan, simulate and launch',
         permission: 'campaigns.view',
+      },
+      {
+        path: 'compose',
+        label: 'Compose',
+        icon: ComposeIcon,
+        tip: 'Write one email, no campaign needed',
+        permission: 'compose.send',
       },
       {
         path: 'approvals',
@@ -137,16 +144,7 @@ export const NAV: Group[] = [
   },
   {
     label: 'Workspace',
-    items: [
-      {
-        path: 'writing',
-        label: 'Writing and AI',
-        icon: WritingIcon,
-        tip: 'Samples, drafting and credits',
-        permission: 'samples.manage',
-      },
-      { path: 'team', label: 'Team', icon: TeamIcon, tip: 'Members and roles' },
-    ],
+    items: [{ path: 'team', label: 'Team', icon: TeamIcon, tip: 'Members and roles' }],
   },
 ];
 
@@ -478,7 +476,7 @@ export function Sidebar({
                   <li>
                     <NavLink to={`${base}/recycle-bin`} className="nav__link" onClick={onNavigate}>
                       <TrashIcon aria-hidden className="nav__icon" />
-                      <span className="nav__label">Recycle bin</span>
+                      <span className="nav__label">Recycle Bin</span>
                     </NavLink>
                   </li>
                 ) : null}

@@ -98,8 +98,8 @@ const GUIDES: { icon: typeof MailboxIcon; title: string; points: string[]; doc: 
         'A draft says who pays before it starts. A failed draft costs nothing.',
       ],
       doc: 'docs/credits-and-payments.md',
-      to: 'writing',
-      label: 'Open Writing and AI',
+      to: 'campaigns',
+      label: 'Open Campaigns',
     },
   ];
 

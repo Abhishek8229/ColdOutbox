@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   assignSender,
+  balancedAssignment,
   checkMessage,
   decideEligibility,
   decisionApplies,
@@ -164,6 +165,54 @@ describe('sender assignment', () => {
     });
     const counts = boxes.map((b) => before.filter((x) => x === b).length);
     expect(Math.min(...counts)).toBeGreaterThan(60);
+  });
+});
+
+describe('equal sender assignment', () => {
+  const people = (count: number, from = 0) => Array.from({ length: count }, (_, i) => `lead-${String(i + from)}`);
+  const countsOf = (a: Map<string, number>, k: number) =>
+    Array.from({ length: k }, (_, i) => [...a.values()].filter((x) => x === i).length);
+
+  it('splits evenly, the first chosen mailboxes taking the remainder', () => {
+    expect(countsOf(balancedAssignment('c1', people(70), ['m1', 'm2']), 2)).toEqual([35, 35]);
+    expect(countsOf(balancedAssignment('c1', people(71), ['m1', 'm2']), 2)).toEqual([36, 35]);
+    expect(countsOf(balancedAssignment('c1', people(100), ['m1', 'm2', 'm3']), 3)).toEqual([34, 33, 33]);
+    const nine = Array.from({ length: 9 }, (_, i) => `m${String(i)}`);
+    expect(countsOf(balancedAssignment('c1', people(900), nine), 9)).toEqual(Array(9).fill(100));
+    expect([...balancedAssignment('c1', people(3), []).values()]).toEqual([-1, -1, -1]);
+  });
+
+  it('is deterministic and does not depend on the order people are listed in', () => {
+    const a = balancedAssignment('c1', people(200), ['m1', 'm2', 'm3']);
+    const b = balancedAssignment('c1', [...people(200)].reverse(), ['m1', 'm2', 'm3']);
+    expect([...b].sort()).toEqual([...a].sort());
+  });
+
+  it('moves only a few people when the audience or the selection changes', () => {
+    const before = balancedAssignment('c1', people(300), ['m1', 'm2', 'm3']);
+    const grown = balancedAssignment('c1', people(301), ['m1', 'm2', 'm3']);
+    const moved = people(300).filter((id) => grown.get(id) !== before.get(id)).length;
+    expect(moved).toBeLessThanOrEqual(15);
+    // Removing m2: its people are shared out, and most of the others stay where they were.
+    const names = ['m1', 'm2', 'm3'];
+    const after = balancedAssignment('c1', people(300), ['m1', 'm3']);
+    const kept = people(300).filter((id) => names[before.get(id) ?? -1] !== 'm2');
+    const stayed = kept.filter((id) => ['m1', 'm3'][after.get(id) ?? -1] === names[before.get(id) ?? -1]).length;
+    expect(stayed / kept.length).toBeGreaterThan(0.8);
+    expect(countsOf(after, 2)).toEqual([150, 150]);
+  });
+
+  it('never moves a person who already has a message, and balances the rest around them', () => {
+    const pinned = new Map(people(40).map((id) => [id, 'm1']));
+    pinned.set('lead-40', 'gone');
+    const a = balancedAssignment('c1', people(101), ['m1', 'm2'], pinned);
+    for (const id of people(40)) expect(a.get(id)).toBe(0);
+    expect(a.get('lead-40')).toBe(-1);
+    // 100 people on two mailboxes: 50 each, 40 of m1's fixed in advance.
+    expect(countsOf(a, 2)).toEqual([50, 50]);
+    // Kept people beyond an equal share stay put; the others go where there is room.
+    const over = balancedAssignment('c1', people(60), ['m1', 'm2'], new Map(people(40).map((id) => [id, 'm1'])));
+    expect(countsOf(over, 2)).toEqual([40, 20]);
   });
 });
 

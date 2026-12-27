@@ -24,6 +24,7 @@ import {
   CSV_BOM,
   splitTags,
   MAPPING_TARGETS_VERSION,
+  ambiguousRememberedColumns,
   suggestMapping,
   tooManyNewNames,
   validateMapping,
@@ -41,7 +42,9 @@ import {
   createImport,
   findRememberedMapping,
   findSameFile,
+  getCampaign,
   getImport,
+  namesById,
   listImports,
   loadStagedRows,
   purgeFinishedImportRows,
@@ -95,11 +98,27 @@ function isStalled(row: ImportRow, stalledMinutes: number): boolean {
   return Date.now() - last.getTime() > stalledMinutes * 60_000;
 }
 
+/** Rows read to judge what a column holds (a "Status" of check results is not history). */
+const SUGGESTION_ROWS = 100;
+
+/**
+ * Columns a person must decide on before importing: a remembered mapping from before unmatched
+ * columns were kept left them out, and nobody has reviewed this import's mapping yet.
+ */
+export function reviewColumnsFor(
+  row: Pick<ImportRow, 'mapping' | 'headers' | 'mappingVersion'>,
+  remembered: { mapping: unknown; version: number } | null,
+): number[] {
+  if (row.mappingVersion !== 1 || !remembered) return [];
+  if (JSON.stringify(remembered.mapping) !== JSON.stringify(row.mapping)) return [];
+  return ambiguousRememberedColumns(row.mapping as ColumnMapping[], row.headers, remembered.version);
+}
+
 async function detailView(tx: Transaction, row: ImportRow, config: ApiConfig): Promise<ImportDetail> {
   const sample = await tx.execute<{ values: string[] }>(sql`
     select values from coldoutbox.import_rows
      where workspace_id = ${row.workspaceId} and import_id = ${row.id} and not unreadable
-     order by row_number limit ${SAMPLE_ROWS}`);
+     order by row_number limit ${SUGGESTION_ROWS}`);
   const same = await findSameFile(tx, row.workspaceId, row.fileSha256, row.id);
   const remembered = await findRememberedMapping(tx, row.workspaceId, row.headers);
   const options = row.options as ImportDetail['options'];
@@ -118,15 +137,20 @@ async function detailView(tx: Transaction, row: ImportRow, config: ApiConfig): P
     blankRows: row.blankRows,
     status: row.status,
     mapping: row.mapping as ImportDetail['mapping'],
-    suggestions: suggestMapping(row.headers).map((s) => ({
+    suggestions: suggestMapping(
+      row.headers,
+      sample.rows.map((r) => r.values),
+    ).map((s) => ({
       target: s.target,
+      ...(s.customLabel ? { customLabel: s.customLabel } : {}),
       confidence: s.confidence,
       reason: s.reason,
     })),
+    reviewColumns: row.status === 'uploaded' ? reviewColumnsFor(row, remembered) : [],
     mappingVersion: row.mappingVersion,
     retainUnmapped: row.retainUnmapped,
-    rememberedMapping: remembered !== null && JSON.stringify(remembered) === JSON.stringify(row.mapping),
-    sample: sample.rows.map((r) => r.values.slice(0, row.headers.length)),
+    rememberedMapping: remembered !== null && JSON.stringify(remembered.mapping) === JSON.stringify(row.mapping),
+    sample: sample.rows.slice(0, SAMPLE_ROWS).map((r) => r.values.slice(0, row.headers.length)),
     sameFile: same
       ? { id: same.id, fileName: same.fileName, createdAt: same.createdAt.toISOString(), status: same.status }
       : null,
@@ -234,7 +258,10 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
           throw error;
         }
         const sha = createHash('sha256').update(body).digest('hex');
-        const suggestions = suggestMapping(parsed.headers);
+        const suggestions = suggestMapping(
+          parsed.headers,
+          parsed.rows.slice(0, SUGGESTION_ROWS).map((r) => r.values),
+        );
         const actor = request.auth;
         const detail = await tools.inWorkspace(
           request,
@@ -245,9 +272,13 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
             await purgeFinishedImportRows(tx, access.workspaceId, 24);
             const remembered = await findRememberedMapping(tx, access.workspaceId, parsed.headers);
             const mapping =
-              remembered && validateMapping(remembered as ColumnMapping[], parsed.headers.length).length === 0
-                ? remembered
-                : suggestions.map((s) => ({ target: s.target }));
+              remembered && validateMapping(remembered.mapping as ColumnMapping[], parsed.headers.length).length === 0
+                ? remembered.mapping
+                : suggestions.map((s) =>
+                    s.target === 'custom'
+                      ? { target: s.target, customLabel: s.customLabel ?? '' }
+                      : { target: s.target },
+                  );
             const row = await createImport(tx, {
               workspaceId: access.workspaceId,
               fileName,
@@ -463,6 +494,16 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
           if (problems.length > 0 && row.status === 'uploaded') {
             throw new AppError('mapping_invalid', MAPPING_PROBLEM_TEXT[problems[0]?.code ?? 'no_email'], 422);
           }
+          if (
+            row.status === 'uploaded' &&
+            reviewColumnsFor(row, await findRememberedMapping(tx, access.workspaceId, row.headers)).length > 0
+          ) {
+            throw new AppError(
+              'mapping_review_needed',
+              'Your last import with these columns left some of them out. Choose whether to keep them as Extra Information or leave them out again, then import.',
+              409,
+            );
+          }
           if (row.status === 'uploaded') {
             // The same cap the preview shows, checked again here so a stale preview cannot get past it.
             const { plan } = await planFromStaged(tx, row, policy);
@@ -478,12 +519,33 @@ export function registerImportRoutes(app: ApiApp, deps: ImportRouteDeps): void {
                 429,
               );
           }
+          // Where the import was started from. Both must exist in this workspace; names are kept as they are now.
+          let destination = null;
+          if (input.destination?.listId || input.destination?.campaignId) {
+            const listId = input.destination.listId ?? null;
+            const campaignId = input.destination.campaignId ?? null;
+            const listName = listId
+              ? ((await namesById(tx, access.workspaceId, 'lead_lists', [listId])).get(listId) ?? null)
+              : null;
+            if (listId && listName === null)
+              throw new AppError('list_not_found', 'That list no longer exists. Choose another list.', 422);
+            const campaign = campaignId ? await getCampaign(tx, access.workspaceId, campaignId) : null;
+            if (campaignId && !campaign)
+              throw new AppError('campaign_not_found', 'That campaign does not exist in this workspace.', 422);
+            destination = { listId, listName, campaignId, campaignName: campaign?.name ?? null };
+          }
           const confirmed = await confirmImport(tx, boss, {
             workspaceId: access.workspaceId,
             importId: row.id,
             expectedVersion: input.mappingVersion,
             confirmedBy: access.userId,
-            options: { sourceName, tags, policy, mappingTargets: MAPPING_TARGETS_VERSION },
+            options: {
+              sourceName,
+              tags,
+              policy,
+              mappingTargets: MAPPING_TARGETS_VERSION,
+              ...(destination ? { destination } : {}),
+            },
           });
           if (confirmed.kind === 'not_found') throw importNotFound();
           if (confirmed.kind === 'stale') {

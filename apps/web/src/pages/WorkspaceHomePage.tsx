@@ -405,9 +405,11 @@ export function WorkspaceHomePage() {
                 </dl>
                 <div className="sending-limit">
                   <p className="sending-limit__text">
-                    <span>Daily limit</span>
+                    <Link className="link" to={`/w/${workspace.id}/sending/limits`}>
+                      Global workspace limit
+                    </Link>
                     <span className="num">
-                      {n(sending.data.reserved24h)} of {n(sending.data.dailyLimit)} reserved in the last 24 hours
+                      {n(sending.data.reserved24h)} of {n(sending.data.dailyLimit)} used in the last 24 hours
                     </span>
                   </p>
                   <span className="sending-limit__track" aria-hidden="true">

@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
-import type { ApprovalMode, PermissionBasis, SequenceStep } from '@coldoutbox/core';
+import type { ApprovalMode, PermissionBasis, SequenceStep, ShareFacts } from '@coldoutbox/core';
+import { balancedAssignment } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { COMPANY_GROUP } from './company-group.ts';
 import { textArray } from './leads.ts';
@@ -122,7 +123,7 @@ export async function getCampaign(
   if (options.lock) {
     // Lock first, without joins, so concurrent changes to one campaign queue behind each other.
     const locked = await tx.execute(sql`
-      select 1 from coldoutbox.campaigns where workspace_id = ${workspaceId} and id = ${campaignId} for update`);
+      select 1 from coldoutbox.campaigns where workspace_id = ${workspaceId} and id = ${campaignId} and deleted_at is null for update`);
     if (locked.rows.length === 0) return null;
   }
   const rows = await tx.execute<CampaignDbRow>(sql`
@@ -130,7 +131,7 @@ export async function getCampaign(
       from coldoutbox.campaigns c
       left join coldoutbox.users cu on cu.id = c.created_by
       left join coldoutbox.users uu on uu.id = c.updated_by
-     where c.workspace_id = ${workspaceId} and c.id = ${campaignId}`);
+     where c.workspace_id = ${workspaceId} and c.id = ${campaignId} and c.deleted_at is null`);
   const row = rows.rows[0];
   return row ? toCampaign(row) : null;
 }
@@ -141,7 +142,7 @@ export async function listCampaigns(tx: Transaction, workspaceId: string, archiv
       from coldoutbox.campaigns c
       left join coldoutbox.users cu on cu.id = c.created_by
       left join coldoutbox.users uu on uu.id = c.updated_by
-     where c.workspace_id = ${workspaceId} and c.status = ${archived ? 'archived' : 'draft'}
+     where c.workspace_id = ${workspaceId} and c.status = ${archived ? 'archived' : 'draft'} and c.deleted_at is null
      order by c.updated_at desc, c.id
      limit 200`);
   return rows.rows.map(toCampaign);
@@ -154,11 +155,14 @@ export async function insertCampaign(
     name: string;
     settings: Record<string, unknown>;
     userId: string;
+    /** Final revamp: chosen in the creation dialog. Individual approval unless another is chosen. */
+    approvalMode?: ApprovalMode;
   },
 ): Promise<string> {
+  const mode = input.approvalMode ?? 'individual';
   const rows = await tx.execute<{ id: string }>(sql`
-    insert into coldoutbox.campaigns (workspace_id, name, settings, created_by, updated_by, marks)
-    values (${input.workspaceId}, ${input.name}, ${JSON.stringify(input.settings)}::jsonb, ${input.userId}, ${input.userId},
+    insert into coldoutbox.campaigns (workspace_id, name, settings, created_by, updated_by, approval_mode, marks)
+    values (${input.workspaceId}, ${input.name}, ${JSON.stringify(input.settings)}::jsonb, ${input.userId}, ${input.userId}, ${mode},
             '{"initial":1,"follow_up_1":1,"follow_up_2":1,"plan":1,"reset":1}'::jsonb)
     returning id`);
   const id = rows.rows[0]?.id;
@@ -168,7 +172,7 @@ export async function insertCampaign(
     campaignId: id,
     revision: 1,
     name: input.name,
-    mode: 'individual',
+    mode,
     settings: input.settings,
     audienceCount: 0,
     changeSeq: 1,
@@ -267,6 +271,21 @@ export async function setCampaignStatus(
            change_seq = change_seq + 1, marks = jsonb_set(marks, '{plan}', to_jsonb(change_seq + 1)),
            updated_by = ${userId}, updated_at = now()
      where workspace_id = ${campaign.workspaceId} and id = ${campaign.id}`);
+}
+
+/**
+ * Delete a campaign for good, as far as people can see. The row stays, archived and marked deleted,
+ * so its sent messages, outreach history, replies and suppression records keep their campaign; it is
+ * hidden from every list and lookup and can never send again. The caller holds the campaign lock and
+ * has already cancelled its open steps. Approvals stop counting, as with archiving.
+ */
+export async function markCampaignDeleted(tx: Transaction, campaign: CampaignRow, userId: string): Promise<void> {
+  await tx.execute(sql`
+    update coldoutbox.campaigns
+       set status = 'archived', archived_at = coalesce(archived_at, now()), deleted_at = now(), deleted_by = ${userId},
+           change_seq = change_seq + 1, marks = jsonb_set(marks, '{plan}', to_jsonb(change_seq + 1)),
+           updated_by = ${userId}, updated_at = now()
+     where workspace_id = ${campaign.workspaceId} and id = ${campaign.id} and deleted_at is null`);
 }
 
 export interface RevisionRow {
@@ -419,6 +438,29 @@ export async function audienceDigestSource(tx: Transaction, workspaceId: string,
 // Recipients with every fact the checks need, in one query
 // ---------------------------------------------------------------------------
 
+/** The facts templates and writers may use about one recipient (see share.ts for what an AI may see). */
+export function recipientFactsOf(row: RecipientRow): ShareFacts {
+  return {
+    email: row.email,
+    firstName: row.firstName,
+    lastName: row.lastName,
+    fullName: row.fullName,
+    title: row.title,
+    company: row.company,
+    companyDomain: row.companyDomain,
+    website: row.website,
+    city: row.city,
+    region: row.region,
+    country: row.country,
+    location: row.location,
+    industry: row.industry,
+    category: row.category,
+    companySize: row.companySize,
+    linkedinUrl: row.linkedinUrl,
+    custom: row.customFields,
+  };
+}
+
 export interface RecipientRow {
   leadId: string;
   email: string;
@@ -436,6 +478,8 @@ export interface RecipientRow {
   location: string | null;
   industry: string | null;
   category: string | null;
+  companySize: string | null;
+  linkedinUrl: string | null;
   customFields: Record<string, string>;
   linkedinKey: string | null;
   companyKey: string | null;
@@ -459,6 +503,70 @@ export interface RecipientRow {
 }
 
 const ACTIVE_HOLD = sql`h.released_at is null and (h.reason <> 'out_of_office' or h.until_on is null or h.until_on >= current_date)`;
+
+/**
+ * The mailbox of each person who already has a message in the campaign (any step, any state): their
+ * assignment is fixed for good, so follow-ups, resumed steps and later checks keep that mailbox.
+ */
+export async function assignedMailboxes(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  leadIds?: string[],
+): Promise<Map<string, string>> {
+  const only = leadIds ? sql`and i.lead_id = any(${uuidArray(leadIds)})` : sql``;
+  const rows = await tx.execute<{ lead_id: string; mailbox_id: string }>(sql`
+    select distinct on (i.lead_id) i.lead_id, i.mailbox_id
+      from coldoutbox.send_intents i
+     where i.workspace_id = ${workspaceId} and i.campaign_id = ${campaignId} and i.kind = 'campaign'
+       and i.lead_id is not null ${only}
+     order by i.lead_id, (i.step = 'initial') desc, i.id`);
+  return new Map(rows.rows.map((r) => [r.lead_id, r.mailbox_id]));
+}
+
+/**
+ * Who sends to whom: an index into `mailboxIds` for each person in `wanted` (default: the whole audience).
+ * People with a campaign message keep its mailbox; the rest get the stable equal assignment over the
+ * whole audience (counts differ by at most one), so a subset gets exactly what the full evaluation gives.
+ */
+export async function senderAssignment(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  mailboxIds: readonly string[],
+  options: { wanted?: string[]; audience?: string[] } = {},
+): Promise<Map<string, number>> {
+  if (options.wanted) {
+    // The worker checks one person just before sending: their message already fixes the mailbox.
+    const own = await assignedMailboxes(tx, workspaceId, campaignId, options.wanted);
+    if (options.wanted.every((id) => own.has(id))) {
+      const index = new Map(mailboxIds.map((id, i) => [id, i]));
+      return new Map(options.wanted.map((id) => [id, index.get(own.get(id) ?? '') ?? -1]));
+    }
+  }
+  const audience = options.audience ?? (await campaignRecipientIds(tx, workspaceId, campaignId));
+  const pinned = await assignedMailboxes(tx, workspaceId, campaignId);
+  return balancedAssignment(campaignId, audience, mailboxIds, pinned);
+}
+
+/**
+ * The lead IDs campaignRecipients returns (same people, order and bound), without the facts: enough to
+ * show how they are assigned to sending mailboxes.
+ */
+export async function campaignRecipientIds(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+): Promise<string[]> {
+  const rows = await tx.execute<{ lead_id: string }>(sql`
+    select e.lead_id
+      from coldoutbox.campaign_enrollments e
+      join coldoutbox.leads l on l.workspace_id = e.workspace_id and l.id = e.lead_id
+     where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} and e.removed_at is null
+     order by e.added_seq, e.lead_id
+     limit 25000`);
+  return rows.rows.map((r) => r.lead_id);
+}
 
 /**
  * Every active person in a campaign, in the order they joined, with the facts
@@ -489,6 +597,8 @@ export async function campaignRecipients(
     location: string | null;
     industry: string | null;
     category: string | null;
+    company_size: string | null;
+    linkedin_url: string | null;
     custom_fields: Record<string, string>;
     linkedin_key: string | null;
     company_key: string | null;
@@ -512,7 +622,7 @@ export async function campaignRecipients(
   }>(sql`
     select l.id as lead_id, l.email, l.email_hash, l.first_name, l.last_name, l.full_name, l.title, l.company,
            l.company_domain, l.website, l.city, l.region, l.country, l.location, l.industry, l.category,
-           l.custom_fields, l.linkedin_key, l.company_key, ${COMPANY_GROUP} as company_group,
+           l.company_size, l.linkedin_url, l.custom_fields, l.linkedin_key, l.company_key, ${COMPANY_GROUP} as company_group,
            e.added_seq::text as added_seq, e.source, l.archived_at is not null as archived,
            exists (select 1 from coldoutbox.suppressions s
              where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null) as suppressed,
@@ -560,6 +670,8 @@ export async function campaignRecipients(
     location: r.location,
     industry: r.industry,
     category: r.category,
+    companySize: r.company_size,
+    linkedinUrl: r.linkedin_url,
     customFields: r.custom_fields,
     linkedinKey: r.linkedin_key,
     companyKey: r.company_key,
@@ -642,7 +754,7 @@ export async function senderMailboxes(tx: Transaction, workspaceId: string): Pro
 // Hand edits, decisions and acknowledgments
 // ---------------------------------------------------------------------------
 
-export type DraftOrigin = 'manual' | 'pasted' | 'ai';
+export type DraftOrigin = 'manual' | 'pasted' | 'ai' | 'template' | 'external_ai';
 
 export interface EditRow {
   id: string;
@@ -654,7 +766,7 @@ export interface EditRow {
   seq: number;
   createdAt: string;
   createdByName: string | null;
-  /** S07: written by hand, pasted from another tool, or by the AI writer. */
+  /** S07: written by hand, pasted from another tool, or by the AI writer. Final revamp: filled from a structure, or imported from an external AI. */
   origin: DraftOrigin;
   aiTaskId: string | null;
 }

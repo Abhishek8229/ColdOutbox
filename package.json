@@ -38,6 +38,7 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:smoke": "vitest run --project smoke",
+    "test:bench": "vitest run --project bench",
     "test:e2e": "playwright test",
     "verify": "node scripts/verify.ts",
     "build": "pnpm -r build"

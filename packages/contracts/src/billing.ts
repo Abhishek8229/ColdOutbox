@@ -181,6 +181,12 @@ export const batchPreview = z.object({
   /** How many a single batch takes; the rest stay for a later batch. */
   limit: z.number().int(),
   payers: z.array(payerOption),
+  /** Final revamp: people who still need a draft of this step in total, beyond this batch. */
+  remaining: z.number().int().optional(),
+  /** Final revamp: people skipped because their draft is approved (never replaced in bulk). */
+  approvedKept: z.number().int().optional(),
+  /** Final revamp: people with an existing draft that a replace would rewrite. */
+  existing: z.number().int().optional(),
 });
 export type BatchPreview = z.infer<typeof batchPreview>;
 
@@ -191,6 +197,10 @@ export const batchRequest = z.object({
   expectedCount: z.number().int().min(1).max(100),
   operationKey,
   confirm: z.literal(true),
+  /** Final revamp: only these people (selected in the writing workspace). */
+  leadIds: z.array(z.uuid()).max(1000).optional(),
+  /** Final revamp: also rewrite existing drafts that are not approved. Asked for explicitly. */
+  replace: z.boolean().optional(),
 });
 export const batchResult = z.object({
   created: z.number().int(),

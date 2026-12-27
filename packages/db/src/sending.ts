@@ -293,7 +293,11 @@ export async function intentByOperation(
   return r ? toIntent(r) : null;
 }
 
-/** All intents of one person in a campaign, in step order. */
+/**
+ * All current intents of one person in a campaign, in step order. A step resumed after a restore from the
+ * Recycle Bin has a linked replacement; the cancelled intent it replaced is history and left out, so each
+ * step appears once, as it stands now.
+ */
 export async function leadIntents(
   tx: Transaction,
   workspaceId: string,
@@ -301,8 +305,10 @@ export async function leadIntents(
   leadId: string,
 ): Promise<IntentRow[]> {
   const rows = await tx.execute<IntentDbRow>(sql`
-    select ${INTENT_COLUMNS} from coldoutbox.send_intents
+    select ${INTENT_COLUMNS} from coldoutbox.send_intents i
      where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and lead_id = ${leadId} and kind = 'campaign'
+       and not exists (select 1 from coldoutbox.send_intents r
+                        where r.workspace_id = i.workspace_id and r.replaces_intent_id = i.id)
      order by case step when 'initial' then 0 when 'follow_up_1' then 1 else 2 end`);
   return rows.rows.map(toIntent);
 }
@@ -422,10 +428,41 @@ export async function claimDueIntent(
   intentId: string,
   leaseSeconds: number,
 ): Promise<boolean> {
-  const res = await tx.execute(sql`
+  return (await claimDueIntentToken(tx, workspaceId, intentId, leaseSeconds)) !== null;
+}
+
+/**
+ * The same claim, returning its token: the lease's exact due time as stored. Whoever moves the
+ * intent's schedule afterwards (a re-plan, a resume, another worker after the lease expired) changes
+ * that value, so a worker still holding the old token can tell its claim is stale.
+ */
+export async function claimDueIntentToken(
+  tx: Transaction,
+  workspaceId: string,
+  intentId: string,
+  leaseSeconds: number,
+): Promise<string | null> {
+  const res = await tx.execute<{ due_at: string }>(sql`
     update coldoutbox.send_schedule set due_at = now() + make_interval(secs => ${leaseSeconds})
-     where workspace_id = ${workspaceId} and intent_id = ${intentId} and due_at <= now()`);
-  return (res.rowCount ?? 0) > 0;
+     where workspace_id = ${workspaceId} and intent_id = ${intentId} and due_at <= now()
+     returning due_at::text as due_at`);
+  return res.rows[0]?.due_at ?? null;
+}
+
+/**
+ * Is the claim with this token still the intent's current schedule entry? Locks the entry until the
+ * transaction ends, so nothing can move it between this check and the decision being committed.
+ */
+export async function claimStillHeld(
+  tx: Transaction,
+  workspaceId: string,
+  intentId: string,
+  token: string,
+): Promise<boolean> {
+  const res = await tx.execute<{ due_at: string }>(sql`
+    select due_at::text as due_at from coldoutbox.send_schedule
+     where workspace_id = ${workspaceId} and intent_id = ${intentId} for update`);
+  return res.rows[0]?.due_at === token;
 }
 
 /** Change an open intent's state. Final intents are refused by the database guard. */
@@ -639,6 +676,34 @@ export async function workspacesWithOpenWork(tx: Transaction): Promise<string[]>
   return rows.rows.map((r) => r.workspace_id);
 }
 
+/**
+ * Checked immediately before a message is handed to the provider, with the lead row share-locked so
+ * a deletion either commits first (and is seen here) or waits until this check is over. A campaign
+ * step stops when its lead is archived or in the Recycle Bin; a manual email stops when its address
+ * belongs to a lead deleted after the email was confirmed (an email written after the deletion is
+ * the person's own new decision).
+ */
+export async function leadRemovedBeforeSubmit(
+  tx: Transaction,
+  intent: Pick<IntentRow, 'workspaceId' | 'kind' | 'leadId' | 'emailHash' | 'createdAt'>,
+): Promise<boolean> {
+  if (intent.kind === 'campaign' && intent.leadId) {
+    const rows = await tx.execute<{ gone: boolean }>(sql`
+      select (archived_at is not null or deleted_at is not null) as gone from coldoutbox.leads
+       where workspace_id = ${intent.workspaceId} and id = ${intent.leadId} for share`);
+    return rows.rows[0]?.gone ?? false;
+  }
+  if (intent.kind === 'manual') {
+    const rows = await tx.execute<{ id: string }>(sql`
+      select id from coldoutbox.leads
+       where workspace_id = ${intent.workspaceId} and email_hash = ${intent.emailHash}
+         and deleted_at is not null and deleted_at >= ${intent.createdAt}::timestamptz
+       for share`);
+    return rows.rows.length > 0;
+  }
+  return false;
+}
+
 /** Cancel every open step of a person in a campaign (or in every campaign), with a reason. */
 export async function cancelOpenSteps(
   tx: Transaction,
@@ -693,7 +758,10 @@ export interface ReservationCounts {
   campaign: number;
   company: number;
   contact: number;
+  /** The mailbox's latest campaign or manual email reservation (the shared minimum gap). */
   lastMailboxAt: Date | null;
+  /** This campaign's latest reservation from the mailbox (its own custom interval). */
+  lastCampaignMailboxAt: Date | null;
 }
 
 /** Reservations in the last 24 hours for every scope that applies to one message. Run under lockReservations. */
@@ -703,6 +771,8 @@ export async function reservationCounts(
     workspaceId: string;
     intentId: string;
     mailboxId: string;
+    /** The mailbox's address: its global limit counts by address, so a reconnected mailbox keeps its usage. */
+    senderEmail: string;
     senderDomain: string;
     campaignId: string | null;
     companyKey: string | null;
@@ -719,16 +789,18 @@ export async function reservationCounts(
     company: number;
     contact: number;
     last_mailbox: string | null;
+    last_campaign_mailbox: string | null;
   }>(sql`
     select count(*)::int as workspace,
-           count(*) filter (where mailbox_id = ${input.mailboxId})::int as mailbox,
-           count(*) filter (where sender_domain = ${input.senderDomain})::int as domain,
+           count(*) filter (where mailbox_id = ${input.mailboxId} or lower(sender_email) = lower(${input.senderEmail}))::int as mailbox,
+           count(*) filter (where lower(sender_domain) = lower(${input.senderDomain}))::int as domain,
            count(*) filter (where campaign_id = ${input.campaignId} and mailbox_id = ${input.mailboxId})::int as campaign_mailbox,
            count(*) filter (where campaign_id = ${input.campaignId} and sender_domain = ${input.senderDomain})::int as campaign_domain,
            count(*) filter (where campaign_id = ${input.campaignId})::int as campaign,
            count(*) filter (where kind = 'campaign' and company_key is not null and company_key = ${input.companyKey})::int as company,
-           count(*) filter (where kind = 'campaign' and email_hash = ${input.emailHash})::int as contact,
-           max(reserved_at) filter (where mailbox_id = ${input.mailboxId} and kind = 'campaign')::text as last_mailbox
+           count(*) filter (where kind in ('campaign', 'manual') and email_hash = ${input.emailHash})::int as contact,
+           max(reserved_at) filter (where mailbox_id = ${input.mailboxId} and kind in ('campaign', 'manual'))::text as last_mailbox,
+           max(reserved_at) filter (where mailbox_id = ${input.mailboxId} and campaign_id = ${input.campaignId})::text as last_campaign_mailbox
       from coldoutbox.send_intents
      where workspace_id = ${input.workspaceId} and reserved_at > now() - interval '24 hours' and id <> ${input.intentId}`);
   const r = rows.rows[0];
@@ -742,6 +814,7 @@ export async function reservationCounts(
     company: r?.company ?? 0,
     contact: r?.contact ?? 0,
     lastMailboxAt: r?.last_mailbox ? new Date(r.last_mailbox) : null,
+    lastCampaignMailboxAt: r?.last_campaign_mailbox ? new Date(r.last_campaign_mailbox) : null,
   };
 }
 
@@ -1319,6 +1392,18 @@ export interface NotificationRow {
   link: string | null;
   createdAt: string;
   dismissedAt: string | null;
+  /**
+   * A reply notification's message, read now (never stored in the notification): who wrote, to which
+   * mailbox, and its subject. Present only when the message is still there; visibility is the same as the
+   * notification's, so only people who may read that mailbox ever get it.
+   */
+  reply: {
+    senderName: string | null;
+    senderAddress: string | null;
+    subject: string;
+    mailbox: string;
+    receivedAt: string;
+  } | null;
 }
 
 /** Notifications a person may see: reply notifications only for mailboxes they may read. */
@@ -1338,10 +1423,23 @@ export async function listNotifications(
     link: string | null;
     created_at: string;
     dismissed_at: string | null;
+    r_name: string | null;
+    r_address: string | null;
+    r_subject: string | null;
+    r_mailbox: string | null;
+    r_at: string | null;
   }>(sql`
     select n.id, n.kind, n.severity, n.title, n.body, n.link, n.created_at::text as created_at,
-           n.dismissed_at::text as dismissed_at
+           n.dismissed_at::text as dismissed_at, d.from_name as r_name, d.from_address as r_address,
+           d.subject as r_subject, d.mailbox_email as r_mailbox, d.received_at::text as r_at
       from coldoutbox.notifications n
+      left join lateral (
+        select m.from_name, m.from_address, m.subject, m.received_at, mb.email as mailbox_email
+          from coldoutbox.mail_messages m
+          join coldoutbox.mailboxes mb on mb.workspace_id = m.workspace_id and mb.id = m.mailbox_id
+         where n.kind = 'reply' and m.workspace_id = n.workspace_id and m.removed_at is null
+           and m.id = (case when n.dedupe_key ~ '^reply:[0-9a-f-]{36}$' then substring(n.dedupe_key from 7)::uuid end)
+      ) d on true
      where n.workspace_id = ${workspaceId} and ${visible} ${options.includeDismissed ? sql`` : sql`and n.dismissed_at is null`}
      order by n.dismissed_at is not null, n.created_at desc limit ${options.limit}`);
   const counts = await tx.execute<{ open: number; urgent: number }>(sql`
@@ -1358,6 +1456,16 @@ export async function listNotifications(
       link: r.link,
       createdAt: iso(r.created_at) ?? '',
       dismissedAt: iso(r.dismissed_at),
+      reply:
+        r.r_subject !== null && r.r_mailbox !== null
+          ? {
+              senderName: r.r_name,
+              senderAddress: r.r_address,
+              subject: r.r_subject,
+              mailbox: r.r_mailbox,
+              receivedAt: iso(r.r_at) ?? '',
+            }
+          : null,
     })),
     open: counts.rows[0]?.open ?? 0,
     urgent: counts.rows[0]?.urgent ?? 0,
@@ -1379,21 +1487,28 @@ export async function dismissNotifications(
   return res.rowCount ?? 0;
 }
 
-/** New human replies from leads in a mailbox, not notified yet: one notification per conversation and day. */
+/**
+ * New human replies in a mailbox's kept conversations (a lead's, or a Compose email's), not notified yet: one
+ * notification per message, by its dedupe key, however often the mailbox is synced. Automatic replies and
+ * delivery reports never count.
+ */
 export async function newLeadReplies(
   tx: Transaction,
   workspaceId: string,
   mailboxId: string,
-): Promise<{ conversationId: string; messageId: string }[]> {
-  const rows = await tx.execute<{ conversation_id: string; message_id: string }>(sql`
-    select m.conversation_id, m.id as message_id from coldoutbox.mail_messages m
+): Promise<{ conversationId: string; messageId: string; fromLead: boolean }[]> {
+  const rows = await tx.execute<{ conversation_id: string; message_id: string; from_lead: boolean }>(sql`
+    select m.conversation_id, m.id as message_id,
+           exists (select 1 from coldoutbox.conversation_leads cl
+                    where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id) as from_lead
+      from coldoutbox.mail_messages m
      where m.workspace_id = ${workspaceId} and m.mailbox_id = ${mailboxId} and m.direction = 'inbound'
        and m.auto_kind is null and m.conversation_id is not null and m.removed_at is null
        and m.created_at > now() - interval '2 days'
        and not exists (select 1 from coldoutbox.notifications n
          where n.workspace_id = m.workspace_id and n.dedupe_key = 'reply:' || m.id::text)
      order by m.received_at desc limit 50`);
-  return rows.rows.map((r) => ({ conversationId: r.conversation_id, messageId: r.message_id }));
+  return rows.rows.map((r) => ({ conversationId: r.conversation_id, messageId: r.message_id, fromLead: r.from_lead }));
 }
 
 // ---------------------------------------------------------------------------

@@ -131,6 +131,7 @@ export async function lookupForImport(
       key: row.emailKey,
       record: recordFromRow(row),
       archived: row.archivedAt !== null,
+      deleted: row.deletedAt !== null,
       tagKeys: tagsByLead.get(row.id) ?? new Set(),
       stage: row.stageId ? (stageById.get(row.stageId) ?? null) : null,
       listKeys: listsByLead.get(row.id) ?? new Set(),
@@ -307,6 +308,8 @@ export interface WriteImportInput {
   staged: readonly StagedRow[];
   defaultSourceName: string;
   extraTags: readonly string[];
+  /** The list the import was started from: every imported lead becomes a member, once. */
+  destinationListId?: string | null;
   /** Called after each chunk of writes with rows done so far. */
   onProgress?: (done: number) => Promise<void>;
 }
@@ -317,6 +320,8 @@ export interface WriteImportResult {
   sourceRows: number;
   tagLinks: number;
   suppressionsAdded: number;
+  /** Destination list: new memberships, and leads that were members already. Null without a list, or when it is gone. */
+  list: { added: number; alreadyMembers: number } | null;
 }
 
 const INSERT_CHUNK = 400;
@@ -331,10 +336,13 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
   const idByKey = new Map<string, string>();
   const created: PlannedLead[] = [];
   const changed: PlannedLead[] = [];
+  // Leads in the Recycle Bin are matched (so no duplicate is created) but never written to.
+  const deletedKeys = new Set<string>();
   for (const lead of plan.leads.values()) {
     if (lead.existingId) {
       idByKey.set(lead.key, lead.existingId);
-      if (lead.changed) changed.push(lead);
+      if (lead.deleted) deletedKeys.add(lead.key);
+      else if (lead.changed) changed.push(lead);
     } else {
       idByKey.set(lead.key, randomUUID());
       created.push(lead);
@@ -381,7 +389,7 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
   const sourceIds = await upsertNames(tx, 'sources', workspaceId, [...sourceNames]);
 
   const sourceRows = plan.rows
-    .filter((r) => r.key !== null && r.candidate?.email.ok)
+    .filter((r) => r.key !== null && r.candidate?.email.ok && !deletedKeys.has(r.key))
     .map((r) => {
       const c = r.candidate;
       if (!c?.email.ok || !r.key) throw new Error('unreachable');
@@ -398,22 +406,38 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
         supplier_checked_on: c.evidence.supplierCheckedOn,
         original_created_at: c.evidence.originalCreatedAt,
         original_updated_at: c.evidence.originalUpdatedAt,
-        history: c.history,
+        // A priority the importer could not read is kept as written, next to the rest of the row's evidence.
+        history: c.priorityRaw ? { ...c.history, 'priority.original': c.priorityRaw } : c.history,
         retained: c.retained,
         added_by: input.actorUserId,
       };
     });
+  // Reimporting the same file must not pile up identical evidence: a source row is written only when the
+  // lead has no row with exactly the same source, address, supplier evidence, history and kept columns.
+  let sourceRowsWritten = 0;
   for (let i = 0; i < sourceRows.length; i += 1_000) {
-    await tx.execute(sql`
+    const res = await tx.execute(sql`
       insert into coldoutbox.lead_source_rows
         (workspace_id, lead_id, source_id, import_id, row_number, original_email, source_record_id, supplier_label,
          supplier_class, supplier_checked_on, original_created_at, original_updated_at, history, retained, added_by)
-      select workspace_id, lead_id, source_id, import_id, row_number, original_email, source_record_id, supplier_label,
-             supplier_class, supplier_checked_on, original_created_at, original_updated_at, history, retained, added_by
+      select v.workspace_id, v.lead_id, v.source_id, v.import_id, v.row_number, v.original_email, v.source_record_id,
+             v.supplier_label, v.supplier_class, v.supplier_checked_on, v.original_created_at, v.original_updated_at,
+             v.history, v.retained, v.added_by
         from jsonb_to_recordset(${JSON.stringify(sourceRows.slice(i, i + 1_000))}::jsonb) as v(
           workspace_id uuid, lead_id uuid, source_id uuid, import_id uuid, row_number integer, original_email text,
           source_record_id text, supplier_label text, supplier_class text, supplier_checked_on date,
-          original_created_at text, original_updated_at text, history jsonb, retained jsonb, added_by uuid)`);
+          original_created_at text, original_updated_at text, history jsonb, retained jsonb, added_by uuid)
+       where not exists (
+         select 1 from coldoutbox.lead_source_rows r
+          where r.workspace_id = v.workspace_id and r.lead_id = v.lead_id
+            and r.source_id is not distinct from v.source_id and r.original_email = v.original_email
+            and r.source_record_id is not distinct from v.source_record_id
+            and r.supplier_label is not distinct from v.supplier_label
+            and r.supplier_checked_on is not distinct from v.supplier_checked_on
+            and r.original_created_at is not distinct from v.original_created_at
+            and r.original_updated_at is not distinct from v.original_updated_at
+            and r.history = v.history and r.retained = v.retained)`);
+    sourceRowsWritten += res.rowCount ?? 0;
   }
 
   // Tags from the file plus the tags chosen for the whole import.
@@ -423,7 +447,7 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
   const links: { lead_id: string; tag_id: string }[] = [];
   for (const lead of plan.leads.values()) {
     const leadId = idByKey.get(lead.key);
-    if (!leadId) continue;
+    if (!leadId || lead.deleted) continue;
     for (const t of new Set([...lead.tags, ...input.extraTags].map(nameKey))) {
       const tagId = tagIds.get(t);
       if (tagId) links.push({ lead_id: leadId, tag_id: tagId });
@@ -489,6 +513,27 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
       on conflict do nothing returning lead_id`);
     for (const r of res.rows) touched.add(r.lead_id);
   }
+  // The destination list: every lead this import created or matched, in one statement per chunk.
+  // Existing members stay; nobody is added twice (the primary key is list and lead).
+  let list: WriteImportResult['list'] = null;
+  if (input.destinationListId) {
+    const found = await tx.execute(sql`
+      select 1 from coldoutbox.lead_lists where workspace_id = ${workspaceId} and id = ${input.destinationListId}`);
+    if (found.rows.length > 0) {
+      const leadIds = [...new Set([...idByKey].filter(([k]) => !deletedKeys.has(k)).map(([, id]) => id))];
+      let added = 0;
+      for (let i = 0; i < leadIds.length; i += 2_000) {
+        const res = await tx.execute<{ lead_id: string }>(sql`
+          insert into coldoutbox.list_members (workspace_id, list_id, lead_id, added_by)
+          select ${workspaceId}, ${input.destinationListId}, id, ${input.actorUserId}
+            from unnest(${sql.param(leadIds.slice(i, i + 2_000))}::uuid[]) as id
+          on conflict do nothing returning lead_id`);
+        added += res.rows.length;
+        for (const r of res.rows) touched.add(r.lead_id);
+      }
+      list = { added, alreadyMembers: leadIds.length - added };
+    }
+  }
   // Like a tag, a stage or list change on an existing lead refuses an editor opened before it.
   const retouched = [...touched].filter((id) => existingIds.has(id) && !retagged.has(id));
   if (retouched.length > 0) {
@@ -533,9 +578,10 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
   return {
     created: created.length,
     updated: changed.length,
-    sourceRows: sourceRows.length,
+    sourceRows: sourceRowsWritten,
     tagLinks,
     suppressionsAdded,
+    list,
   };
 }
 

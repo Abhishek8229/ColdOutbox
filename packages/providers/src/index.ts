@@ -6,3 +6,4 @@ export * from './ai.ts';
 export * from './research.ts';
 export * from './payments.ts';
 export * from './postmaster.ts';
+export * from './simple-analytics.ts';

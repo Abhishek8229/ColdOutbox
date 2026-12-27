@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import type { CampaignDetail } from '@coldoutbox/contracts';
+import type { AudienceSourceInput, CampaignDetail } from '@coldoutbox/contracts';
 import {
   APPROVAL_MODES,
   APPROVAL_MODE_TEXT,
@@ -9,30 +9,23 @@ import {
   BUILDER_SECTION_LABELS,
   ELIGIBILITY_TEXT,
   LEAD_PLACEHOLDERS,
-  GRADUAL_LIMITS,
-  LIMIT_CEILINGS,
-  LIMIT_TEXT,
+  OUTREACH_TEXT,
   PERMISSION_BASES,
   PERMISSION_BASIS_TEXT,
   PLACEHOLDER_LABELS,
   SENDER_PLACEHOLDERS,
   STEP_LABELS,
-  WEEKDAYS,
-  WEEKDAY_LABELS,
-  WORKSPACE_DAILY_CEILING,
-  addDays,
-  formatOffset,
-  localToUtc,
-  minutesOf,
-  nextEligibleTime,
   normalizeSettings,
-  offsetMinutes,
-  todayIn,
   type ApprovalMode,
   type BuilderSection,
   type CampaignSettings,
   type PermissionBasis,
   type SequenceStep,
+  type WritingMethod,
+  AI_DEFAULT_FIELDS,
+  WRITING_METHOD_TEXT,
+  defaultWriting,
+  fieldProblems,
 } from '@coldoutbox/core';
 import {
   acknowledgeWarning,
@@ -63,9 +56,21 @@ import {
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ExperimentEditor, WritingSection } from '../components/campaign-writing.tsx';
-import { CheckIcon } from '../components/icons.ts';
-import { Badge, formatDay, n, plural } from '../components/leads.tsx';
+import { CheckIcon, ImportIcon } from '../components/icons.ts';
+import { AudienceReviewDialog, categoryTone, historyText } from '../components/audience-review.tsx';
+import { Badge, n, plural } from '../components/leads.tsx';
 import { campaignsKey } from './CampaignsPage.tsx';
+import { ChangeMethodDialog, MethodChip } from '../components/writing-method.tsx';
+import { PersonalMessages } from '../components/writing-workspace.tsx';
+import { ScheduleSenders } from '../components/schedule-senders.tsx';
+import {
+  MultiMailboxSchedule,
+  ScheduleDistribution,
+  ScheduleModeBanner,
+  SingleMailboxSchedule,
+} from '../components/schedule-forms.tsx';
+import { SenderDistribution } from '../components/sender-distribution.tsx';
+import { InlineIssues, focusField } from '../components/draft-problems.tsx';
 
 const SECTION_HELP: Record<BuilderSection, string> = {
   details: 'Name the campaign, say what it is for and choose how drafts are supervised.',
@@ -90,9 +95,14 @@ export function CampaignBuilderPage() {
   const client = useQueryClient();
   const key = campaignKey(workspace.id, campaignId);
   const detail = useQuery({ queryKey: key, queryFn: () => getCampaign(workspace.id, campaignId) });
-  const section = (BUILDER_SECTIONS as readonly string[]).includes(params.get('step') ?? '')
+  const requested = (BUILDER_SECTIONS as readonly string[]).includes(params.get('step') ?? '')
     ? (params.get('step') as BuilderSection)
     : 'details';
+  const [changingMethod, setChangingMethod] = useState(false);
+  // Why Continue did not move on: every eligible person's drafts must be complete first.
+  // Only that Continue was held is kept; the message is built from the latest completion state on every render.
+  const [blocked, setBlocked] = useState(false);
+  const blockedRef = useRef<HTMLParagraphElement>(null);
   // Unsaved edits sit on top of the server's version. Without them, the latest server version shows.
   const [local, setLocal] = useState<{ base: number; name: string; settings: CampaignSettings } | null>(null);
   useDocumentTitle(`${detail.data?.name ?? 'Campaign'} · ${workspace.name}`);
@@ -125,8 +135,27 @@ export function CampaignBuilderPage() {
   const goto = (s: BuilderSection) => {
     const next = new URLSearchParams(params);
     next.set('step', s);
+    next.delete('tab');
     setParams(next);
+    setBlocked(false);
   };
+  // Save the unsaved changes first, so a server action works on what the person sees. Returns the revision.
+  const ensureSaved = async (): Promise<number> => {
+    if (!d) throw new Error('Campaign not loaded');
+    if (local === null) return d.revision;
+    const next = await save.mutateAsync();
+    return next.revision;
+  };
+  const methodSave = useMutation({
+    mutationFn: (next: CampaignSettings) =>
+      saveCampaign(workspace.id, campaignId, { expectedRevision: baseRevision, name, settings: next }),
+    onSuccess: (next) => {
+      client.setQueryData(key, next);
+      setLocal(null);
+      setChangingMethod(false);
+      void client.invalidateQueries({ queryKey: key });
+    },
+  });
   const change = (fn: (s: CampaignSettings) => CampaignSettings) => {
     if (!d || !serverSettings) return;
     setLocal((cur) => ({
@@ -141,18 +170,77 @@ export function CampaignBuilderPage() {
     return <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />;
 
   const canEdit = d.can.edit;
-  const index = BUILDER_SECTIONS.indexOf(section);
+  const writing = settings.writing ?? null;
+  // Manual and External AI need no built-in AI settings, so that step is left out for them.
+  const visible = BUILDER_SECTIONS.filter((s) => s !== 'writing' || !writing || writing.method === 'builtin_ai');
+  const section: BuilderSection = visible.includes(requested) ? requested : 'messages';
+  const index = visible.indexOf(section);
   const problemsBy = (s: BuilderSection) => d.problems.filter((p) => p.section === s);
   const editable = ['details', 'senders', 'messages', 'writing', 'schedule'].includes(section);
   // A step counts as complete only when the server reports nothing left to finish in it.
   // Writing help is optional and the final review is a check, so neither is ever marked complete.
-  const required = BUILDER_SECTIONS.filter((s) => s !== 'writing' && s !== 'review');
+  const required = visible.filter((s) => s !== 'writing' && s !== 'review');
   const stepState = (s: BuilderSection): 'done' | 'todo' | 'optional' | 'check' => {
     if (s === 'writing') return 'optional';
     if (s === 'review') return 'check';
     return problemsBy(s).length > 0 ? 'todo' : 'done';
   };
   const requiredDone = required.filter((s) => stepState(s) === 'done').length;
+  // The held-Continue warning, always from the latest completion state; it disappears when nothing remains.
+  const progress = d.writingProgress;
+  const firstBatch = writing?.method === 'external_ai' ? progress?.batches[0] : undefined;
+  const heldText =
+    blocked && section === 'messages' && progress && progress.remaining > 0
+      ? `You can’t continue yet. ${progress.text} ${
+          firstBatch
+            ? `Batch ${String(firstBatch.number)} (${firstBatch.label}) has ${plural(firstBatch.pending, 'recipient')} left.`
+            : writing?.method === 'external_ai' && progress.notExported > 0
+              ? 'Prepare the next batch on Export and import.'
+              : 'Finish the drafts under Write drafts or Review and edit.'
+        }`
+      : null;
+  /**
+   * Continue past the writing steps only when every eligible person's drafts are complete. Otherwise say how
+   * many remain and open the unfinished batch or the next unfinished draft. The tabs and the sidebar still
+   * move freely; only Continue is held.
+   */
+  const advance = async (target: BuilderSection) => {
+    const gated = writing !== null && BUILDER_SECTIONS.indexOf(target) > BUILDER_SECTIONS.indexOf('writing');
+    if (!gated) {
+      if (editable && canEdit) saveAndGo(target);
+      else goto(target);
+      return;
+    }
+    if (local !== null && canEdit) await save.mutateAsync();
+    const p = (await detail.refetch()).data?.writingProgress;
+    if (!p || p.remaining === 0) {
+      goto(target);
+      return;
+    }
+    const next = new URLSearchParams(params);
+    next.set('step', 'messages');
+    next.delete('focus');
+    const batch = writing.method === 'external_ai' ? p.batches[0] : undefined;
+    if (batch) {
+      next.set('tab', 'batches');
+      next.set('batch', batch.id);
+    } else if (writing.method === 'external_ai' && p.notExported > 0) {
+      next.set('tab', 'batches');
+      next.delete('batch');
+    } else {
+      next.set('tab', 'write');
+      next.delete('batch');
+      if (p.next) {
+        next.set('lead', p.next.leadId);
+        next.set('draftStep', p.next.step);
+      }
+    }
+    setParams(next);
+    setBlocked(true);
+    requestAnimationFrame(() => {
+      blockedRef.current?.focus();
+    });
+  };
   const saveAndGo = (target: BuilderSection | null) => {
     if (!dirty) {
       if (target) goto(target);
@@ -216,7 +304,7 @@ export function CampaignBuilderPage() {
             </span>
           </div>
           <ol>
-            {BUILDER_SECTIONS.map((s, i) => {
+            {visible.map((s, i) => {
               const state = stepState(s);
               return (
                 <li key={s}>
@@ -239,9 +327,11 @@ export function CampaignBuilderPage() {
                         {s === 'review'
                           ? 'Checks, permission, simulation'
                           : s === 'writing'
-                            ? settings.ai || settings.research
-                              ? 'On'
-                              : 'Optional, off'
+                            ? writing
+                              ? 'AI settings and research'
+                              : settings.ai || settings.research
+                                ? 'On'
+                                : 'Optional, off'
                             : state === 'todo'
                               ? `${plural(problemsBy(s).length, 'item')} to finish`
                               : 'Complete'}
@@ -262,13 +352,35 @@ export function CampaignBuilderPage() {
               </h2>
               {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
             </div>
-            <p className="faint">{SECTION_HELP[section]}</p>
-            {problemsBy(section).length > 0 && section !== 'review' ? (
+            <p className="faint">
+              {writing && section === 'messages'
+                ? 'Choose a structure and follow-ups, then prepare each person’s own emails here.'
+                : writing && section === 'writing'
+                  ? 'Lead fields, writing samples and company research for the built-in AI writer.'
+                  : SECTION_HELP[section]}
+            </p>
+            {heldText ? (
+              <p ref={blockedRef} className="notice notice--warn writer-blocked" role="alert" tabIndex={-1}>
+                {heldText}
+              </p>
+            ) : null}
+            {problemsBy(section).filter((p) => !heldText || p.field !== 'drafts').length > 0 && section !== 'review' ? (
               <ul className="notice notice--warn plain-list" aria-label="Still to finish">
-                {problemsBy(section).map((p) => (
-                  <li key={p.field}>{p.message}</li>
-                ))}
+                {problemsBy(section)
+                  .filter((p) => !heldText || p.field !== 'drafts')
+                  .map((p) => (
+                    <li key={p.field}>{p.message}</li>
+                  ))}
               </ul>
+            ) : null}
+
+            {section === 'messages' ? (
+              <SenderDistribution
+                workspaceId={d.workspaceId}
+                campaignId={d.id}
+                mailboxIds={settings.senders.mailboxIds}
+                attribution={settings.attribution?.enabled === true}
+              />
             ) : null}
 
             {section === 'details' ? (
@@ -281,13 +393,35 @@ export function CampaignBuilderPage() {
                 canEdit={canEdit}
                 dirty={dirty}
                 onChanged={() => void refresh()}
+                onChangeMethod={() => {
+                  setChangingMethod(true);
+                }}
               />
             ) : section === 'audience' ? (
               <AudienceSection detail={d} canEdit={canEdit} onChanged={() => void refresh()} />
             ) : section === 'senders' ? (
               <SendersSection detail={d} settings={settings} change={change} canEdit={canEdit} />
+            ) : section === 'messages' && writing ? (
+              <PersonalMessages
+                detail={d}
+                settings={settings}
+                writing={writing}
+                change={change}
+                canEdit={canEdit}
+                dirty={dirty}
+                ensureSaved={ensureSaved}
+                onChangeMethod={() => {
+                  setChangingMethod(true);
+                }}
+                onOpenWritingHelp={() => {
+                  saveAndGo('writing');
+                }}
+              />
             ) : section === 'messages' ? (
               <MessagesSection
+                onChangeMethod={() => {
+                  setChangingMethod(true);
+                }}
                 detail={d}
                 settings={settings}
                 change={change}
@@ -305,7 +439,16 @@ export function CampaignBuilderPage() {
                 canManageSamples={workspace.permissions.includes('samples.manage')}
               />
             ) : section === 'schedule' ? (
-              <ScheduleSection settings={settings} change={change} canEdit={canEdit} />
+              <ScheduleSection
+                detail={d}
+                settings={settings}
+                change={change}
+                canEdit={canEdit}
+                onChangeSenders={() => {
+                  if (dirty && canEdit) saveAndGo('senders');
+                  else goto('senders');
+                }}
+              />
             ) : (
               <ReviewSection detail={d} onChanged={() => void refresh()} />
             )}
@@ -318,7 +461,7 @@ export function CampaignBuilderPage() {
                 type="button"
                 className="btn btn--secondary"
                 onClick={() => {
-                  const prev = BUILDER_SECTIONS[index - 1];
+                  const prev = visible[index - 1];
                   if (prev) {
                     if (dirty && editable && canEdit) saveAndGo(prev);
                     else goto(prev);
@@ -340,17 +483,14 @@ export function CampaignBuilderPage() {
                 {save.isPending ? 'Saving…' : 'Save draft'}
               </button>
             ) : null}
-            {index < BUILDER_SECTIONS.length - 1 ? (
+            {index < visible.length - 1 ? (
               <button
                 type="button"
                 className="btn btn--primary"
                 disabled={save.isPending}
                 onClick={() => {
-                  const next = BUILDER_SECTIONS[index + 1];
-                  if (next) {
-                    if (editable && canEdit) saveAndGo(next);
-                    else goto(next);
-                  }
+                  const next = visible[index + 1];
+                  if (next) void advance(next);
                 }}
               >
                 {editable && canEdit && dirty ? 'Save and continue' : 'Continue'}
@@ -364,8 +504,55 @@ export function CampaignBuilderPage() {
           ) : null}
         </section>
       </div>
+      {changingMethod ? (
+        <ChangeMethodDialog
+          open
+          workspaceId={workspace.id}
+          current={writing?.method ?? null}
+          hasTemplate={settings.sequence.initial.body.trim() !== ''}
+          running={d.sending.runState === 'running' || d.sending.runState === 'paused'}
+          busy={methodSave.isPending}
+          error={methodSave.error ? errorText(methodSave.error) : null}
+          onConfirm={(m) => {
+            methodSave.mutate(withMethod(settings, m));
+          }}
+          onClose={() => {
+            setChangingMethod(false);
+            methodSave.reset();
+          }}
+        />
+      ) : null}
     </div>
   );
+}
+
+/**
+ * The settings with another writing method. Drafts are untouched. A campaign
+ * that used one shared template keeps it, and gets it as its structure so
+ * everyone's drafts can be filled from it.
+ */
+function withMethod(s: CampaignSettings, method: WritingMethod): CampaignSettings {
+  const next = structuredClone(s);
+  if (next.writing) next.writing = { ...next.writing, method };
+  else {
+    const w = defaultWriting(method);
+    const t = s.sequence;
+    if (t.initial.body.trim())
+      w.structure = {
+        name: 'Earlier shared template',
+        category: 'general',
+        description: 'Copied from this campaign’s shared template.',
+        subject: t.initial.subject.slice(0, 200),
+        body: t.initial.body.slice(0, 4_000),
+        signature: '',
+        followUps: [t.followUp1, t.followUp2].map((f) => ({ subject: f.subject, body: f.body.slice(0, 4_000) })),
+        source: { kind: 'template', id: null },
+      };
+    next.writing = w;
+  }
+  if (method === 'builtin_ai' && !next.ai)
+    next.ai = { allowedFields: [...AI_DEFAULT_FIELDS], sampleIds: [], brief: '' };
+  return next;
 }
 
 // ---------------------------------------------------------------------------
@@ -381,6 +568,7 @@ function DetailsSection({
   canEdit,
   dirty,
   onChanged,
+  onChangeMethod,
 }: {
   detail: CampaignDetail;
   name: string;
@@ -390,6 +578,7 @@ function DetailsSection({
   canEdit: boolean;
   dirty: boolean;
   onChanged: () => void;
+  onChangeMethod: () => void;
 }) {
   const nameId = useId();
   const purposeId = useId();
@@ -474,6 +663,22 @@ function DetailsSection({
         ))}
         {dirty && canEdit ? <p className="faint">Save the other changes first to switch supervision.</p> : null}
       </fieldset>
+      <div className="stack stack--tight">
+        <p className="subhead">Writing method</p>
+        <div className="method-row">
+          <MethodChip method={settings.writing?.method ?? null} />
+          <span className="faint">
+            {settings.writing
+              ? WRITING_METHOD_TEXT[settings.writing.method].description
+              : 'One shared template for everyone, with personalisation fields.'}
+          </span>
+          {canEdit ? (
+            <button type="button" className="btn btn--secondary btn--small" onClick={onChangeMethod}>
+              Change method
+            </button>
+          ) : null}
+        </div>
+      </div>
       {canEdit || detail.status === 'archived' ? (
         <div className="actions">
           <button
@@ -541,7 +746,10 @@ const AUDIENCE_FLAGS: Record<string, string> = {
   possible_duplicate: 'Possible duplicate',
   other_campaign: 'In another campaign',
   existing_conversation: 'Existing conversation',
-  prior_outreach: 'Contacted before',
+  prior_outreach: 'Contacted before (imported)',
+  contacted_here: 'Emailed before',
+  active_campaign: 'In an active campaign',
+  draft_campaign: 'In a draft campaign',
 };
 
 function AudienceSection({
@@ -554,6 +762,7 @@ function AudienceSection({
   onChanged: () => void;
 }) {
   const workspaceId = detail.workspaceId;
+  const workspacePermissions = useWorkspaceOutlet().workspace.permissions;
   const client = useQueryClient();
   const [page, setPage] = useState(1);
   const [q, setQ] = useState('');
@@ -563,6 +772,28 @@ function AudienceSection({
   const [search, setSearch] = useState('');
   const searchId = useId();
   const filterId = useId();
+  const [params, setParams] = useSearchParams();
+  const fromImport = params.get('import');
+  // The people to check before they join: an import that just finished, every search match, or the ticked lists.
+  const [reviewing, setReviewing] = useState<{
+    source: AudienceSourceInput;
+    title: string;
+    lists?: { listIds: string[]; removing: boolean };
+  } | null>(null);
+  const [added, setAdded] = useState<{ added: number; removed: number; total: number } | null>(null);
+  const importReview =
+    canEdit && fromImport && /^[0-9a-f-]{36}$/i.test(fromImport)
+      ? { source: { importId: fromImport }, title: 'Review the imported people' }
+      : null;
+  const activeReview = reviewing ?? importReview;
+  const closeReview = () => {
+    setReviewing(null);
+    if (params.has('import')) {
+      const next = new URLSearchParams(params);
+      next.delete('import');
+      setParams(next, { replace: true });
+    }
+  };
   const audienceKey = [...campaignKey(workspaceId, detail.id), 'audience', page, q, flag] as const;
   const audience = useQuery({
     queryKey: audienceKey,
@@ -621,7 +852,18 @@ function AudienceSection({
               className="btn btn--primary"
               disabled={update.isPending || (!listsChanged && detail.pendingListMembers === 0)}
               onClick={() => {
-                update.mutate({ expectedRevision: detail.revision, listIds: lists, refreshLists: true });
+                if (lists.length === 0) {
+                  update.mutate({ expectedRevision: detail.revision, listIds: lists, refreshLists: true });
+                  return;
+                }
+                setReviewing({
+                  source: { listIds: lists },
+                  title: listsChanged ? 'Check who joins from these lists' : 'Check the new list members',
+                  lists: {
+                    listIds: lists,
+                    removing: detail.settings.audience.listIds.some((id) => !lists.includes(id)),
+                  },
+                });
               }}
             >
               {listsChanged ? 'Update audience from these lists' : 'Add new list members'}
@@ -663,7 +905,11 @@ function AudienceSection({
                     <span>
                       {r.name ?? r.email} <span className="faint cell-mono">{r.email}</span>
                       {r.company ? <span className="faint"> · {r.company}</span> : null}
-                      {r.suppressed ? <Badge tone="down">Do not contact</Badge> : null}
+                      {r.suppressed ? (
+                        <Badge tone="down">Do not contact</Badge>
+                      ) : r.category && r.category !== 'new' && r.category !== 'in_audience' ? (
+                        <Badge tone={categoryTone(r.category)}>{OUTREACH_TEXT[r.category].label}</Badge>
+                      ) : null}
                     </span>
                     <button
                       type="button"
@@ -684,7 +930,10 @@ function AudienceSection({
                   className="btn btn--secondary"
                   disabled={update.isPending}
                   onClick={() => {
-                    update.mutate({ expectedRevision: detail.revision, addSearch: search.trim() });
+                    setReviewing({
+                      source: { search: search.trim() },
+                      title: `Check ${n(found.data.total)} matching leads before they join`,
+                    });
                   }}
                 >
                   Add all {n(found.data.total)} matching leads
@@ -695,6 +944,49 @@ function AudienceSection({
             </>
           ) : null}
         </div>
+      ) : null}
+      {canEdit ? (
+        <div className="audience-import">
+          <div>
+            <p className="subhead">Import from file</p>
+            <p className="faint">
+              Upload a CSV or .xlsx file. Leads are saved to your workspace first, then you check who joins this
+              campaign. Nothing is sent or approved.
+            </p>
+          </div>
+          {workspacePermissions.includes('leads.import') ? (
+            <Link className="btn btn--secondary" to={`/w/${workspaceId}/imports/new?campaign=${detail.id}`}>
+              <ImportIcon aria-hidden />
+              Import from file
+            </Link>
+          ) : (
+            <span className="faint">Owners and operators import files.</span>
+          )}
+        </div>
+      ) : null}
+      <AudienceReviewDialog
+        open={activeReview !== null}
+        workspaceId={workspaceId}
+        campaignId={detail.id}
+        revision={detail.revision}
+        source={activeReview?.source ?? null}
+        title={activeReview?.title ?? ''}
+        listUpdate={reviewing?.lists}
+        onClose={closeReview}
+        onApplied={(result) => {
+          setAdded(result);
+          setLists(null);
+          closeReview();
+          onChanged();
+          void client.invalidateQueries({ queryKey: campaignKey(workspaceId, detail.id) });
+        }}
+      />
+      {added && !update.isSuccess ? (
+        <p className="notice notice--ok" role="status">
+          {plural(added.added, 'person', 'people')} added
+          {added.removed > 0 ? ` and ${n(added.removed)} removed` : ''}. The audience now has{' '}
+          {plural(added.total, 'person', 'people')}. New people need their own approval.
+        </p>
       ) : null}
       {update.isError ? <ErrorNotice error={update.error} /> : null}
       {update.isSuccess ? (
@@ -716,8 +1008,10 @@ function AudienceSection({
             <Tally label="Added by hand" value={a.addedByHand} />
             <Tally label="Possible duplicates" value={a.duplicates} />
             <Tally label="In another campaign" value={a.conflicts.otherCampaign} />
+            <Tally label="In an active campaign" value={a.conflicts.activeCampaign} />
             <Tally label="Existing conversation" value={a.conflicts.existingConversation} />
-            <Tally label="Contacted before" value={a.conflicts.priorOutreach} />
+            <Tally label="Emailed before" value={a.conflicts.contactedHere} />
+            <Tally label="Contacted before (imported)" value={a.conflicts.priorOutreach} />
             <Tally
               label="Do not contact"
               value={a.conflicts.doNotContact}
@@ -790,12 +1084,18 @@ function AudienceSection({
                         ) : (
                           <span className="badges">
                             {r.flags.map((f) => (
-                              <Badge key={f} tone={f === 'do_not_contact' ? 'down' : 'warn'}>
+                              <Badge
+                                key={f}
+                                tone={f === 'do_not_contact' ? 'down' : f === 'draft_campaign' ? 'info' : 'warn'}
+                              >
                                 {AUDIENCE_FLAGS[f] ?? f}
                               </Badge>
                             ))}
                           </span>
                         )}
+                        {r.history && (r.history.campaigns.length > 0 || r.history.lastContact) ? (
+                          <span className="cell-sub">{historyText(r.history)}</span>
+                        ) : null}
                       </td>
                       {canEdit ? (
                         <td>
@@ -854,9 +1154,10 @@ function SendersSection({
   return (
     <div className="stack">
       <p className="faint">
-        Each person is assigned one of the chosen mailboxes and keeps it. A mailbox on hold keeps its people on hold;
-        work is never moved to another mailbox to get around a restriction. Your sign-in account is never used unless
-        you choose it here as a connected mailbox.
+        People are shared equally between the chosen mailboxes (the counts differ by at most one), and each person keeps
+        their mailbox for the first email and every follow-up. A mailbox on hold keeps its people on hold; work is never
+        moved to another mailbox to get around a restriction. Your sign-in account is never used unless you choose it
+        here as a connected mailbox.
       </p>
       {domains.map((domain) => (
         <fieldset key={domain} className="stack stack--tight">
@@ -907,6 +1208,12 @@ function SendersSection({
         {plural(selected.size, 'mailbox', 'mailboxes')} chosen on{' '}
         {plural(new Set(detail.mailboxes.filter((m) => selected.has(m.id)).map((m) => m.domain)).size, 'domain')}.
       </p>
+      <SenderDistribution
+        workspaceId={workspaceId}
+        campaignId={detail.id}
+        mailboxIds={settings.senders.mailboxIds}
+        attribution={settings.attribution?.enabled === true}
+      />
     </div>
   );
 }
@@ -922,6 +1229,7 @@ function MessagesSection({
   canEdit,
   dirty,
   onChanged,
+  onChangeMethod,
 }: {
   detail: CampaignDetail;
   settings: CampaignSettings;
@@ -929,6 +1237,7 @@ function MessagesSection({
   canEdit: boolean;
   dirty: boolean;
   onChanged: () => void;
+  onChangeMethod: () => void;
 }) {
   const workspaceId = detail.workspaceId;
   const target = useRef<{ el: HTMLInputElement | HTMLTextAreaElement; apply: (v: string) => void } | null>(null);
@@ -949,6 +1258,26 @@ function MessagesSection({
     });
   };
   const followUpId = useId();
+  // "Go to fix" from a draft lands on the exact template field.
+  const [params, setParams] = useSearchParams();
+  useEffect(() => {
+    const f = params.get('focus');
+    if (!f) return;
+    const [stepName, part] = f === 'signature' ? ['initial', 'signature'] : f.split('-');
+    const value =
+      part === 'signature'
+        ? settings.sequence.signature
+        : settings.sequence[
+            stepName === 'follow_up_1' ? 'followUp1' : stepName === 'follow_up_2' ? 'followUp2' : 'initial'
+          ][part === 'subject' ? 'subject' : 'body'];
+    const s = (['initial', 'follow_up_1', 'follow_up_2'] as const).find((x) => x === stepName) ?? 'initial';
+    const field = part === 'subject' ? 'subject' : part === 'signature' ? 'signature' : 'body';
+    focusField(f === 'signature' ? 'signature' : `${s}-${field}`, fieldProblems(s, field, value)[0]?.token ?? null);
+    const next = new URLSearchParams(params);
+    next.delete('focus');
+    setParams(next, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
   const steps: { step: SequenceStep; key: 'initial' | 'followUp1' | 'followUp2' }[] = [
     { step: 'initial', key: 'initial' },
     { step: 'follow_up_1', key: 'followUp1' },
@@ -956,6 +1285,15 @@ function MessagesSection({
   ];
   return (
     <div className="stack">
+      {canEdit ? (
+        <div className="method-row notice">
+          <MethodChip method={null} />
+          <span>This campaign sends one shared template to everyone, with personalisation fields.</span>
+          <button type="button" className="btn btn--secondary btn--small" onClick={onChangeMethod}>
+            Change method
+          </button>
+        </div>
+      ) : null}
       <fieldset className="stack stack--tight">
         <legend className="subhead" id={followUpId}>
           Follow-ups
@@ -1070,6 +1408,7 @@ function MessagesSection({
                       change((s) => ({ ...s, sequence: { ...s.sequence, [key]: { ...s.sequence[key], subject: v } } }));
                     }}
                   />
+                  <InlineIssues id={`${step}-subject-issues`} step={step} field="subject" value={t.subject} />
                 </div>
                 <div className="field">
                   <label htmlFor={`${step}-body`}>
@@ -1098,6 +1437,7 @@ function MessagesSection({
                       change((s) => ({ ...s, sequence: { ...s.sequence, [key]: { ...s.sequence[key], body: v } } }));
                     }}
                   />
+                  <InlineIssues id={`${step}-body-issues`} step={step} field="body" value={t.body} />
                 </div>
                 <TemplateChecks
                   workspaceId={workspaceId}
@@ -1140,6 +1480,7 @@ function MessagesSection({
             change((s) => ({ ...s, sequence: { ...s.sequence, signature: v } }));
           }}
         />
+        <InlineIssues id="signature-issues" step="initial" field="signature" value={settings.sequence.signature} />
         <p className="field__hint">
           Plain text with direct links only. No images, tracking or shortened links. A line telling people how to stop
           further messages is recommended.
@@ -1255,353 +1596,40 @@ function TemplateChecks({
 // 5. Schedule and limits
 // ---------------------------------------------------------------------------
 
-function timeZones(current: string): string[] {
-  let zones: string[];
-  try {
-    zones = Intl.supportedValuesOf('timeZone');
-  } catch {
-    zones = [];
-  }
-  return [...new Set(['UTC', current, ...zones])];
-}
-
+/**
+ * Schedule and limits: the chosen senders, then the form for their case. One mailbox gets a short form
+ * about that mailbox; several (or none yet) get the shared-schedule form with limits by level and the
+ * capacity per domain. Both edit the same settings, so switching keeps every value and unsaved change.
+ */
 function ScheduleSection({
+  detail,
   settings,
   change,
   canEdit,
+  onChangeSenders,
 }: {
+  detail: CampaignDetail;
   settings: CampaignSettings;
   change: (fn: (s: CampaignSettings) => CampaignSettings) => void;
   canEdit: boolean;
+  onChangeSenders: () => void;
 }) {
-  const sch = settings.schedule;
-  const zones = useMemo(() => timeZones(sch.timeZone), [sch.timeZone]);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
-  const [label, setLabel] = useState('');
-  const id = useId();
-  const [now] = useState(() => Date.now());
-  const next = nextEligibleTime(settings, now);
-  const today = todayIn(sch.timeZone, now);
-  // Clock changes in the year ahead, at the window's opening time.
-  const changes = useMemo(() => {
-    const out: { date: string; from: string; to: string }[] = [];
-    const day = todayIn(sch.timeZone, now);
-    const start = sch.startDate && sch.startDate > day ? sch.startDate : day;
-    let prev: number | null = null;
-    const minutes = minutesOf(sch.windowStart);
-    for (let i = 0; i < 366; i += 1) {
-      const date = addDays(start, i);
-      const at = localToUtc(date, minutes, sch.timeZone).at;
-      const off = offsetMinutes(sch.timeZone, at);
-      if (prev !== null && off !== prev) out.push({ date, from: formatOffset(prev), to: formatOffset(off) });
-      prev = off;
-    }
-    return out;
-  }, [sch.startDate, sch.timeZone, sch.windowStart, now]);
-  const set = (patch: Partial<CampaignSettings['schedule']>) => {
-    change((s) => ({ ...s, schedule: { ...s.schedule, ...patch } }));
-  };
+  const byId = new Map(detail.mailboxes.map((m) => [m.id, m]));
+  const senders = settings.senders.mailboxIds
+    .map((id) => byId.get(id))
+    .filter((m): m is CampaignDetail['mailboxes'][number] => m !== undefined);
+  const props = { detail, settings, change, canEdit, senders };
   return (
     <div className="stack">
-      <div className="form-grid">
-        <div className="field">
-          <label htmlFor={`${id}-tz`}>Time zone</label>
-          <select
-            id={`${id}-tz`}
-            className="select"
-            value={sch.timeZone}
-            disabled={!canEdit}
-            onChange={(e) => {
-              set({ timeZone: e.target.value });
-            }}
-          >
-            {zones.map((z) => (
-              <option key={z} value={z}>
-                {z}
-              </option>
-            ))}
-          </select>
-          <p className="field__hint">Days and times below are local to this zone. Today there is {formatDay(today)}.</p>
-        </div>
-        <div className="field">
-          <label htmlFor={`${id}-start`}>
-            Start date <span className="field__required">(Required)</span>
-          </label>
-          <input
-            id={`${id}-start`}
-            className="input"
-            type="date"
-            value={sch.startDate ?? ''}
-            min={today}
-            disabled={!canEdit}
-            onChange={(e) => {
-              set({ startDate: e.target.value || null });
-            }}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor={`${id}-end`}>End date (optional)</label>
-          <input
-            id={`${id}-end`}
-            className="input"
-            type="date"
-            value={sch.endDate ?? ''}
-            min={sch.startDate ?? today}
-            disabled={!canEdit}
-            onChange={(e) => {
-              set({ endDate: e.target.value || null });
-            }}
-          />
-          <p className="field__hint">The simulation shows who does not fit by then. Limits are never raised to fit.</p>
-        </div>
-        <div className="field">
-          <label htmlFor={`${id}-ws`}>Window opens</label>
-          <input
-            id={`${id}-ws`}
-            className="input"
-            type="time"
-            value={sch.windowStart}
-            disabled={!canEdit}
-            onChange={(e) => {
-              if (e.target.value) set({ windowStart: e.target.value.slice(0, 5) });
-            }}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor={`${id}-we`}>Window closes</label>
-          <input
-            id={`${id}-we`}
-            className="input"
-            type="time"
-            value={sch.windowEnd}
-            disabled={!canEdit}
-            onChange={(e) => {
-              if (e.target.value) set({ windowEnd: e.target.value.slice(0, 5) });
-            }}
-          />
-        </div>
-      </div>
-      <fieldset className="stack stack--tight">
-        <legend className="subhead">Sending days</legend>
-        <div className="segmented">
-          {WEEKDAYS.map((day) => (
-            <label key={day}>
-              <input
-                type="checkbox"
-                checked={sch.days.includes(day)}
-                disabled={!canEdit}
-                onChange={(e) => {
-                  const on = e.target.checked;
-                  set({ days: on ? [...sch.days, day].sort((a, b) => a - b) : sch.days.filter((d) => d !== day) });
-                }}
-              />{' '}
-              {WEEKDAY_LABELS[day]}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-
-      <fieldset className="stack stack--tight">
-        <legend className="subhead">Quiet days and excluded periods</legend>
-        {sch.excluded.length === 0 ? <p className="faint">None. Add holidays or other days without sending.</p> : null}
-        <ul className="plain-list">
-          {sch.excluded.map((e, i) => (
-            <li key={`${e.from}-${String(i)}`} className="pick-row">
-              <span>
-                {formatDay(e.from)}
-                {e.to !== e.from ? ` to ${formatDay(e.to)}` : ''}{' '}
-                {e.label ? <span className="faint">· {e.label}</span> : null}
-              </span>
-              {canEdit ? (
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--small"
-                  onClick={() => {
-                    set({ excluded: sch.excluded.filter((_, k) => k !== i) });
-                  }}
-                >
-                  Remove
-                </button>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-        {canEdit ? (
-          <div className="filters-row">
-            <div className="field">
-              <label htmlFor={`${id}-xf`}>From</label>
-              <input
-                id={`${id}-xf`}
-                className="input"
-                type="date"
-                value={from}
-                onChange={(e) => {
-                  setFrom(e.target.value);
-                }}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor={`${id}-xt`}>To (optional)</label>
-              <input
-                id={`${id}-xt`}
-                className="input"
-                type="date"
-                value={to}
-                min={from}
-                onChange={(e) => {
-                  setTo(e.target.value);
-                }}
-              />
-            </div>
-            <div className="field">
-              <label htmlFor={`${id}-xl`}>Label (optional)</label>
-              <input
-                id={`${id}-xl`}
-                className="input"
-                value={label}
-                maxLength={60}
-                onChange={(e) => {
-                  setLabel(e.target.value);
-                }}
-              />
-            </div>
-            <button
-              type="button"
-              className="btn btn--secondary"
-              disabled={!from || sch.excluded.length >= 50}
-              onClick={() => {
-                set({ excluded: [...sch.excluded, { from, to: to && to >= from ? to : from, label: label.trim() }] });
-                setFrom('');
-                setTo('');
-                setLabel('');
-              }}
-            >
-              Add period
-            </button>
-          </div>
-        ) : null}
-      </fieldset>
-
-      <dl className="facts">
-        <div>
-          <dt>Next eligible time</dt>
-          <dd>
-            {next
-              ? `${new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short', timeZone: sch.timeZone }).format(new Date(next))} (${sch.timeZone})`
-              : sch.startDate
-                ? 'None: no sending day falls inside the dates chosen.'
-                : 'Choose a start date first.'}
-          </dd>
-        </div>
-        <div>
-          <dt>Clock changes in the next year</dt>
-          <dd>
-            {changes.length === 0
-              ? 'None in this time zone.'
-              : changes.map((c) => `${formatDay(c.date)}: ${c.from} → ${c.to}`).join('; ')}
-            <span className="cell-sub">
-              The window keeps its local times. A time that is skipped moves to the first valid minute; a repeated hour
-              uses its first occurrence.
-            </span>
-          </dd>
-        </div>
-      </dl>
-
-      <fieldset className="stack stack--tight">
-        <legend className="subhead">Limits</legend>
-        <p className="faint">
-          Every message must fit all of these limits together. ColdOutbox never raises a limit to meet a date.
-        </p>
-        <div className="form-grid">
-          {(['mailboxDaily', 'domainDaily', 'campaignDaily', 'companyDaily'] as const).map((k) => (
-            <div key={k} className="field">
-              <label htmlFor={`${id}-${k}`}>{LIMIT_TEXT[k].label}</label>
-              <input
-                id={`${id}-${k}`}
-                className="input"
-                type="number"
-                min={1}
-                max={LIMIT_CEILINGS[k]}
-                value={settings.limits[k]}
-                disabled={!canEdit}
-                onChange={(e) => {
-                  const v = Math.max(1, Math.min(LIMIT_CEILINGS[k], Math.trunc(Number(e.target.value) || 1)));
-                  change((s) => ({ ...s, limits: { ...s.limits, [k]: v } }));
-                }}
-              />
-              <p className="field__hint">
-                {LIMIT_TEXT[k].help} At most {n(LIMIT_CEILINGS[k])}.
-              </p>
-            </div>
-          ))}
-        </div>
-        <ul className="flag-list">
-          <li>
-            <span className="flag-list__count">{n(WORKSPACE_DAILY_CEILING)}</span> {LIMIT_TEXT.workspace.help}
-          </li>
-          <li>
-            <span className="flag-list__count">1</span> {LIMIT_TEXT.contact.help}
-          </li>
-        </ul>
-      </fieldset>
-
-      <fieldset className="stack stack--tight">
-        <legend className="subhead">Gradual sending (optional)</legend>
-        <p className="faint">
-          Off by default. When on, the campaign starts with a small daily allowance and adds a few messages each day,
-          never above the limits above. It stops growing at the first warning (a delivery failure or a sending hold)
-          until a person resumes. No artificial messages are ever sent, and no rate guarantees safe delivery.
-        </p>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={Boolean(settings.gradual)}
-            disabled={!canEdit}
-            onChange={(e) => {
-              const on = e.target.checked;
-              change((s) => {
-                const next = { ...s };
-                if (on) next.gradual = { startDaily: 5, stepDaily: 2 };
-                else delete next.gradual;
-                return next;
-              });
-            }}
-          />{' '}
-          Increase the daily allowance gradually
-        </label>
-        {settings.gradual ? (
-          <div className="form-grid">
-            {(
-              [
-                ['startDaily', 'Messages on the first day', GRADUAL_LIMITS.startMax],
-                ['stepDaily', 'Added each day after that', GRADUAL_LIMITS.stepMax],
-              ] as const
-            ).map(([k, label, max]) => (
-              <div key={k} className="field">
-                <label htmlFor={`${id}-gradual-${k}`}>{label}</label>
-                <input
-                  id={`${id}-gradual-${k}`}
-                  className="input"
-                  type="number"
-                  min={1}
-                  max={max}
-                  value={settings.gradual?.[k] ?? 1}
-                  disabled={!canEdit}
-                  onChange={(e) => {
-                    const v = Math.max(1, Math.min(max, Math.trunc(Number(e.target.value) || 1)));
-                    change((s) => (s.gradual ? { ...s, gradual: { ...s.gradual, [k]: v } } : s));
-                  }}
-                />
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </fieldset>
+      {senders.length > 0 ? (
+        <ScheduleModeBanner mode={senders.length === 1 ? 'simple' : 'advanced'} onSenders={onChangeSenders} />
+      ) : null}
+      <ScheduleSenders detail={detail} settings={settings} onChangeSenders={onChangeSenders} />
+      <ScheduleDistribution {...props} />
+      {senders.length === 1 ? <SingleMailboxSchedule {...props} /> : <MultiMailboxSchedule {...props} />}
     </div>
   );
 }
-
 // ---------------------------------------------------------------------------
 // 6. Checks, permission evidence, approval and simulation
 // ---------------------------------------------------------------------------
@@ -1743,7 +1771,7 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
                       >
                         {m.email}
                       </button>{' '}
-                      · {STEP_LABELS[m.step]} · {m.fields.join(', ')}
+                      · {STEP_LABELS[m.step]} · {m.problem ?? m.fields.join(', ')}
                     </li>
                   ))}
                 </ul>

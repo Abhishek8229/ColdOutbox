@@ -10,6 +10,7 @@ import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle
 import { Badge, n } from '../components/leads.tsx';
 import { TimelineDialog } from '../components/timeline.tsx';
 import { TrendChart, type Series } from '../components/charts.tsx';
+import { MailboxPerformance } from '../components/performance.tsx';
 import { PopoverPanel, useIds, usePopover } from '../components/ui/Popover.tsx';
 import {
   BanIcon,
@@ -119,7 +120,7 @@ export function ResultsPage() {
           </a>
           {canSending ? (
             <a className="tab" href="#mailbox-activity-title">
-              Mailbox activity
+              Mailboxes and domains
             </a>
           ) : null}
         </div>
@@ -212,12 +213,12 @@ export function ResultsPage() {
         ) : null}
       </div>
 
-      {canSending ? <MailboxActivity workspaceId={workspace.id} days={days} /> : null}
+      {canSending ? <MailboxPerformance workspaceId={workspace.id} days={days} /> : null}
     </div>
   );
 }
 
-const PERIODS = [7, 30, 90] as const;
+const PERIODS = [7, 14, 30, 90] as const;
 
 /**
  * One date control for the page. The period (7, 30 or 90 days) sets the chart
@@ -944,87 +945,6 @@ function Contacts({
           setHistory(null);
         }}
       />
-    </section>
-  );
-}
-
-function MailboxActivity({ workspaceId, days }: { workspaceId: string; days: number }) {
-  const activity = useQuery({
-    queryKey: ['workspace', workspaceId, 'results', 'mailboxes', days],
-    queryFn: () => {
-      const now = Date.now();
-      const to = new Date(now).toISOString().slice(0, 10);
-      const from = new Date(now - (days - 1) * 86_400_000).toISOString().slice(0, 10);
-      return getMailboxActivity(workspaceId, { from, to });
-    },
-  });
-  return (
-    <section className="card" aria-labelledby="mailbox-activity-title">
-      <div className="card__head">
-        <h2 id="mailbox-activity-title" className="card__title">
-          Mailbox activity
-        </h2>
-        <p className="readout">Last {days} days</p>
-      </div>
-      <p className="faint">
-        Every message each mailbox handed to its provider (campaign steps, manual replies and placement tests) and what
-        came back, for the period. Counts only; no message text.
-      </p>
-      {activity.isPending ? (
-        <SkeletonRows rows={3} label="Loading mailbox activity" />
-      ) : activity.isError ? (
-        <ErrorNotice error={activity.error} onRetry={() => void activity.refetch()} />
-      ) : activity.data.mailboxes.length === 0 ? (
-        <p className="faint">No mailboxes connected yet.</p>
-      ) : (
-        <div className="table-scroll" tabIndex={0} role="region" aria-label="Activity by mailbox">
-          <table className="grid">
-            <thead>
-              <tr>
-                <th scope="col">Mailbox</th>
-                <th scope="col" className="num">
-                  Accepted
-                </th>
-                <th scope="col" className="num">
-                  Refused
-                </th>
-                <th scope="col" className="num">
-                  Uncertain
-                </th>
-                <th scope="col" className="num">
-                  Human replies
-                </th>
-                <th scope="col" className="num">
-                  Automatic replies
-                </th>
-                <th scope="col" className="num">
-                  Delivery reports
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {activity.data.mailboxes.map((m) => (
-                <tr key={m.mailboxId}>
-                  <th scope="row">
-                    <span className="cell-mono">{m.email}</span>
-                    <span className="cell-sub">
-                      {n(m.campaignMessages)} campaign · {n(m.manualReplies)} manual replies · {n(m.placementTests)}{' '}
-                      tests
-                      {m.connected ? '' : ' · not connected'}
-                    </span>
-                  </th>
-                  <td className="num">{n(m.accepted)}</td>
-                  <td className="num">{n(m.refused)}</td>
-                  <td className="num">{n(m.uncertain)}</td>
-                  <td className="num">{n(m.humanReplies)}</td>
-                  <td className="num">{n(m.automaticReplies)}</td>
-                  <td className="num">{n(m.deliveryReports)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
     </section>
   );
 }

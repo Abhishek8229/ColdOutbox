@@ -5,6 +5,7 @@ import {
   IMPORT_TARGETS,
   MAIL_ROUTES,
   LEAD_TEXT_FIELDS,
+  MAX_CUSTOM_VALUE,
   MAX_TAG_LENGTH,
   PRIOR_STATES,
   ROW_FLAGS,
@@ -85,8 +86,30 @@ export const importSummary = planCounts.extend({
   suppressionsAdded: z.number().int(),
   sourceRows: z.number().int(),
   durationMs: z.number().int(),
+  /** The list the import added its leads to, when one was chosen. */
+  list: z
+    .object({
+      listId: z.uuid(),
+      name: z.string(),
+      added: z.number().int(),
+      alreadyMembers: z.number().int(),
+      /** The list was removed while the import waited; no membership was added. */
+      missing: z.boolean(),
+    })
+    .optional(),
 });
 export type ImportSummaryView = z.infer<typeof importSummary>;
+
+/**
+ * Where an import was started from. A list gets every imported lead as a
+ * member. A campaign is only remembered: its audience changes only when a
+ * person reviews the imported people and confirms who joins.
+ */
+export const importDestination = z.object({
+  listId: z.uuid().optional(),
+  campaignId: z.uuid().optional(),
+});
+export type ImportDestinationInput = z.infer<typeof importDestination>;
 
 export const conflictPolicy = z.record(z.string(), z.enum(['keep', 'replace']));
 
@@ -96,6 +119,15 @@ export const importOptions = z.object({
   policy: conflictPolicy,
   /** The set of import targets this mapping was made with (2: stage and lists exist). */
   mappingTargets: z.number().int().optional(),
+  /** Names are kept as they were at confirmation, so the original source stays readable after a rename. */
+  destination: z
+    .object({
+      listId: z.uuid().nullable(),
+      listName: z.string().nullable(),
+      campaignId: z.uuid().nullable(),
+      campaignName: z.string().nullable(),
+    })
+    .optional(),
 });
 
 export const importDetail = z.object({
@@ -116,10 +148,13 @@ export const importDetail = z.object({
   suggestions: z.array(
     z.object({
       target: columnTarget,
-      confidence: z.enum(['exact', 'likely', 'none']),
+      customLabel: z.string().optional(),
+      confidence: z.enum(['exact', 'likely', 'extra', 'none']),
       reason: z.string(),
     }),
   ),
+  /** Columns of a remembered mapping from before unmatched columns were kept, left out then: a person decides. */
+  reviewColumns: z.array(z.number().int()),
   mappingVersion: z.number().int(),
   retainUnmapped: z.boolean(),
   rememberedMapping: z.boolean(),
@@ -174,6 +209,20 @@ export const importPreview = z.object({
   newListCount: z.number().int(),
   mappingProblems: z.array(z.object({ code: z.string(), message: z.string() })),
   counts: planCounts.nullable(),
+  /** Fields that will be shortened to ColdOutbox's limits, and Extra Information left out at a lead's limit. */
+  shortened: z.array(z.object({ field: z.string(), label: z.string(), count: z.number().int() })),
+  skipped: z.array(z.object({ field: z.string(), label: z.string(), count: z.number().int() })),
+  /** Differences between repeated rows of the file; the earlier row's values are kept. */
+  repeatConflicts: z.array(
+    z.object({
+      field: z.string(),
+      label: z.string(),
+      count: z.number().int(),
+      samples: z.array(
+        z.object({ rowNumber: z.number().int(), email: z.string(), existing: z.string(), incoming: z.string() }),
+      ),
+    }),
+  ),
   conflicts: z.array(
     z.object({
       field: z.string(),
@@ -203,6 +252,7 @@ export const confirmImportRequest = z.object({
   sourceName: z.string().max(200),
   tags: z.array(z.string().max(200)).max(20),
   policy: conflictPolicy,
+  destination: importDestination.optional(),
 });
 export type ConfirmImportRequest = z.infer<typeof confirmImportRequest>;
 
@@ -214,7 +264,8 @@ const uuidList = z.array(z.uuid()).max(200);
 
 export const leadFilter = z.object({
   search: z.string().max(200).optional(),
-  archived: z.enum(['exclude', 'only', 'include']).optional(),
+  /** exclude: active leads. only: the Archive. include: active and archived. deleted: the Recycle Bin. */
+  archived: z.enum(['exclude', 'only', 'include', 'deleted']).optional(),
   importIds: uuidList.optional(),
   sourceIds: uuidList.optional(),
   tagIds: uuidList.optional(),
@@ -236,6 +287,9 @@ export const leadFilter = z.object({
   stageIds: uuidList.optional(),
   noStage: z.boolean().optional(),
   listIds: uuidList.optional(),
+  /** Leads first imported into one of these lists (original source, kept when they join other lists). */
+  originListIds: uuidList.optional(),
+  campaignIds: uuidList.optional(),
 });
 export type LeadFilterInput = z.infer<typeof leadFilter>;
 
@@ -291,8 +345,19 @@ export const leadListItem = z.object({
   prior: priorView,
   stage: z.object({ id: z.uuid(), name: z.string() }).nullable(),
   lists: z.array(z.string()),
+  /** How the lead first arrived; later imports and list changes never overwrite it. */
+  origin: z.object({
+    kind: z.enum(['list', 'campaign', 'file', 'manual']),
+    label: z.string().nullable(),
+    importId: z.uuid().nullable(),
+  }),
+  /** Campaigns the lead is in now. Being in a campaign is not the same as being emailed. */
+  campaigns: z.array(z.string()),
   archived: z.boolean(),
   archivedAt: isoDateTime.nullable(),
+  /** In the Recycle Bin (deleted leads are archived too). */
+  deleted: z.boolean(),
+  deletedAt: isoDateTime.nullable(),
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
 });
@@ -312,6 +377,8 @@ const named = z.object({ id: z.uuid(), name: z.string(), count: z.number().int()
 export const leadFacets = z.object({
   active: z.number().int(),
   archived: z.number().int(),
+  /** Leads in the Recycle Bin. */
+  deleted: z.number().int(),
   attention: z.record(z.enum(ATTENTION), z.number().int()),
   prior: z.record(z.string(), z.number().int()),
   supplier: z.record(z.string(), z.number().int()),
@@ -379,6 +446,7 @@ export const leadDetail = z.object({
       sourceName: z.string().nullable(),
       importId: z.uuid().nullable(),
       importFileName: z.string().nullable(),
+      importDestination: z.string().nullable().optional(),
       rowNumber: z.number().int().nullable(),
       originalEmail: z.string(),
       sourceRecordId: z.string().nullable(),
@@ -419,6 +487,8 @@ export const leadDetail = z.object({
     .nullable(),
   archived: z.boolean(),
   archivedAt: isoDateTime.nullable(),
+  deleted: z.boolean(),
+  deletedAt: isoDateTime.nullable(),
   createdVia: z.enum(['import', 'manual']),
   createdAt: isoDateTime,
   updatedAt: isoDateTime,
@@ -482,7 +552,7 @@ export const updateLeadRequest = z.object({
   fields: fieldPatch.optional(),
   priority: z.number().int().min(0).max(3).optional(),
   stageId: z.uuid().nullable().optional(),
-  customFields: z.record(z.string().max(60), z.string().max(2_000)).optional(),
+  customFields: z.record(z.string().max(60), z.string().max(MAX_CUSTOM_VALUE)).optional(),
   tags: z.array(z.string().max(200)).max(50).optional(),
 });
 export type UpdateLeadRequest = z.infer<typeof updateLeadRequest>;
@@ -510,6 +580,8 @@ export const bulkAction = z.discriminatedUnion('type', [
   z.object({ type: z.literal('remove_from_list'), listId: z.uuid() }),
   z.object({ type: z.literal('archive') }),
   z.object({ type: z.literal('restore') }),
+  z.object({ type: z.literal('delete') }),
+  z.object({ type: z.literal('restore_deleted') }),
   z.object({ type: z.literal('do_not_contact') }),
 ]);
 export type BulkActionInput = z.infer<typeof bulkAction>;
@@ -527,6 +599,18 @@ export const bulkResult = z.object({
   willChange: z.number().int(),
   unchanged: z.number().int(),
   selectionKey: z.string(),
+  /** Deleting: what it changes in sending, shown before confirming. */
+  impact: z
+    .object({
+      campaigns: z.number().int(),
+      runningCampaigns: z.number().int(),
+      campaignMessages: z.number().int(),
+      manualMessages: z.number().int(),
+      inFlight: z.number().int(),
+    })
+    .optional(),
+  /** Deleting: what was stopped. Messages already handed to the provider cannot be called back. */
+  stopped: z.object({ cancelled: z.number().int(), held: z.number().int(), inFlight: z.number().int() }).optional(),
 });
 export type BulkResult = z.infer<typeof bulkResult>;
 

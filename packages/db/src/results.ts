@@ -28,9 +28,23 @@ export interface ResultsScope {
 
 const n = (v: unknown): number => (typeof v === 'number' ? v : Number(v ?? 0));
 
+/**
+ * An intent that still stands: not one a later linked intent replaced (a step resumed after a restore from the
+ * Recycle Bin). Each campaign step of a person then counts once, as it is now.
+ */
+const current = (alias: 'i' | 'x' | 'y') =>
+  sql.raw(
+    `not exists (select 1 from coldoutbox.send_intents rep where rep.workspace_id = ${alias}.workspace_id and rep.replaces_intent_id = ${alias}.id)`,
+  );
+
 /** The scope's initial intents (one per person and campaign), as a CTE body. */
 function initialScope(s: ResultsScope): SQL {
-  const parts = [sql`i.workspace_id = ${s.workspaceId}`, sql`i.kind = 'campaign'`, sql`i.step = 'initial'`];
+  const parts = [
+    sql`i.workspace_id = ${s.workspaceId}`,
+    sql`i.kind = 'campaign'`,
+    sql`i.step = 'initial'`,
+    current('i'),
+  ];
   if (s.campaignId) parts.push(sql`i.campaign_id = ${s.campaignId}`);
   if (s.mailboxId) parts.push(sql`i.mailbox_id = ${s.mailboxId}`);
   if (s.from) parts.push(sql`i.submitted_at >= ${s.from}::timestamptz`);
@@ -148,7 +162,7 @@ export async function resultsSummary(tx: Transaction, s: ResultsScope): Promise<
   // Step counts for the same people: every step's intent, by its own state.
   const peopleFilter =
     s.from || s.to ? sql`and (x.campaign_id, x.lead_id) in (select campaign_id, lead_id from ini)` : sql``;
-  const scopeParts = [sql`x.workspace_id = ${s.workspaceId}`, sql`x.kind = 'campaign'`];
+  const scopeParts = [sql`x.workspace_id = ${s.workspaceId}`, sql`x.kind = 'campaign'`, current('x')];
   if (s.campaignId) scopeParts.push(sql`x.campaign_id = ${s.campaignId}`);
   if (s.mailboxId) scopeParts.push(sql`x.mailbox_id = ${s.mailboxId}`);
   const steps = await tx.execute<{
@@ -355,12 +369,12 @@ export async function resultContacts(
     select ini.campaign_id, c.name as campaign_name, ini.lead_id, l.email,
            coalesce(l.full_name, nullif(concat_ws(' ', l.first_name, l.last_name), '')) as name, l.company,
            (select y.sender_email from coldoutbox.send_intents y where y.workspace_id = ${s.workspaceId}
-              and y.campaign_id = ini.campaign_id and y.lead_id = ini.lead_id and y.step = 'initial') as mailbox_email,
+              and y.campaign_id = ini.campaign_id and y.lead_id = ini.lead_id and y.step = 'initial' and ${current('y')}) as mailbox_email,
            ini.variant,
            (select json_agg(json_build_object('step', y.step, 'status', y.status, 'submitted_at', y.submitted_at)
                    order by case y.step when 'initial' then 0 when 'follow_up_1' then 1 else 2 end)
               from coldoutbox.send_intents y where y.workspace_id = ${s.workspaceId}
-               and y.campaign_id = ini.campaign_id and y.lead_id = ini.lead_id and y.kind = 'campaign') as steps,
+               and y.campaign_id = ini.campaign_id and y.lead_id = ini.lead_id and y.kind = 'campaign' and ${current('y')}) as steps,
            ev.replied_at::text as replied_at, ev.positive_at is not null as positive, coalesce(ev.bounced, false) as bounced,
            coalesce(ev.opted_out, false) as opted_out, count(*) over ()::int as total
       from ini

@@ -10,6 +10,8 @@ import {
   wallTime,
 } from './calendar.ts';
 import { type CampaignLimits, type CampaignSettings, WORKSPACE_DAILY_CEILING, minutesOf } from './settings.ts';
+import { effectiveGlobalLimit } from './global-limits.ts';
+import { windowCapacity } from './pacing.ts';
 
 /**
  * Campaign forecast (1.40, 2.13): a worst-case, no-reply plan of when each
@@ -43,6 +45,57 @@ export interface ForecastInput {
   now: number;
   /** Days to look ahead at most. */
   horizonDays?: number;
+  /**
+   * Work other campaigns already planned or reserved, by local date in the schedule's time zone. It
+   * uses up the shared platform ceilings (per mailbox, per domain, per workspace) and is never
+   * promised again; the campaign's own limits keep counting this campaign only.
+   */
+  shared?: SharedLoad;
+  /**
+   * This campaign's own work already planned or reserved (a running campaign adding people). It uses up
+   * the campaign's own limits as well as the shared ceilings.
+   */
+  own?: SharedLoad;
+  /** The workspace's daily limit (at most the platform ceiling). */
+  workspaceDaily?: number;
+  /**
+   * Global limits shared by every campaign: mailbox ID → limit and sending domain → limit. Missing
+   * entries use the platform ceiling. They cap the shared room like the ceilings do, never raise it.
+   */
+  globalLimits?: GlobalForecastLimits;
+  /** When the campaign launched, for gradual sending; omitted means it would launch now. */
+  launchedAt?: number | null;
+  /** Also return which day each person's initial email is planned and each mailbox's load per day. */
+  detail?: boolean;
+}
+
+export interface GlobalForecastLimits {
+  mailbox?: Record<string, number>;
+  domain?: Record<string, number>;
+}
+
+export interface SharedLoad {
+  /** Mailbox ID → local date → messages. */
+  mailbox?: Record<string, Record<string, number>>;
+  /** Sending domain → local date → messages. */
+  domain?: Record<string, Record<string, number>>;
+  /** Local date → messages across the workspace. */
+  workspace?: Record<string, number>;
+}
+
+export interface MailboxDayLoad {
+  /** Index into `mailboxes`. */
+  mailbox: number;
+  date: string;
+  initial: number;
+  followUp1: number;
+  followUp2: number;
+}
+
+export interface ForecastPlan {
+  /** Planned local date of each recipient's initial email (input order); null when it did not fit. */
+  initialDate: (string | null)[];
+  loads: MailboxDayLoad[];
 }
 
 export const LIMITING_FACTORS = [
@@ -52,6 +105,9 @@ export const LIMITING_FACTORS = [
   'workspace',
   'company',
   'contact',
+  'window',
+  'shared',
+  'global',
   'end_date',
   'horizon',
 ] as const;
@@ -64,6 +120,9 @@ export const LIMITING_TEXT: Record<LimitingFactor, string> = {
   workspace: 'The workspace reached its fixed daily ceiling.',
   company: 'A company reached its daily limit for people contacted.',
   contact: 'A person already had a message that day.',
+  window: 'The sending hours left that day fit fewer emails than the limits allow, at the chosen pattern.',
+  shared: 'Other campaigns already use part of a shared mailbox, domain or workspace ceiling that day.',
+  global: 'A global sending limit for a mailbox, domain or the workspace is lower than this campaign allows.',
   end_date: 'The end date came before every message fitted.',
   horizon: 'The forecast stops two years ahead.',
 };
@@ -107,6 +166,8 @@ export interface ForecastResult {
   /** Minutes between messages from one mailbox on a busy day, roughly. */
   spacingMinutes: number | null;
   problems: string[];
+  /** With `detail`: the per-person, per-mailbox-day plan the launch lays out in time. */
+  plan?: ForecastPlan;
 }
 
 const STEP_KEY: Record<SequenceStep, 'initial' | 'followUp1' | 'followUp2'> = {
@@ -206,9 +267,26 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
   const windowStart = minutesOf(s.windowStart);
   const windowEnd = minutesOf(s.windowEnd);
   const today = todayIn(s.timeZone, now);
+  const localToday = today;
   let first = s.startDate > today ? s.startDate : today;
   // Past today's window: the first chance is tomorrow.
   if (first === today && wallTime(s.timeZone, now).minutes >= windowEnd) first = addDays(first, 1);
+  const shared = input.shared ?? {};
+  const own = input.own ?? {};
+  const workspaceLimit = Math.min(input.workspaceDaily ?? WORKSPACE_DAILY_CEILING, WORKSPACE_DAILY_CEILING);
+  const globalMailbox = (id: string) => effectiveGlobalLimit('mailbox', input.globalLimits?.mailbox?.[id] ?? null);
+  const globalDomain = (name: string) => effectiveGlobalLimit('domain', input.globalLimits?.domain?.[name] ?? null);
+  const launchDate =
+    input.launchedAt !== undefined && input.launchedAt !== null ? todayIn(s.timeZone, input.launchedAt) : first;
+  /** The campaign's allowance on a date: gradual sending grows it day by day, never above the limit. */
+  const campaignAllowance = (date: string): number => {
+    const g = settings.gradual;
+    if (!g) return limits.campaignDaily;
+    return Math.min(limits.campaignDaily, g.startDaily + g.stepDaily * Math.max(0, daysBetween(launchDate, date)));
+  };
+  const detail = input.detail === true;
+  const initialDate: (string | null)[] = detail ? recipients.map(() => null) : [];
+  const loads: MailboxDayLoad[] = [];
 
   interface DomainState {
     name: string;
@@ -216,6 +294,7 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
     sent: number;
     total: number;
     peak: number;
+    bound: 'shared' | 'global' | null;
   }
   interface RecipientState {
     index: number;
@@ -241,16 +320,19 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
     sent: number;
     deferred: RecipientState[];
     stats: { initial: number; followUps: number; total: number; peak: number };
+    /** Today's limit was set by the sending hours or by other campaigns, not by this campaign's limit. */
+    bound: 'window' | 'shared' | 'global' | null;
+    day: { initial: number; followUp1: number; followUp2: number };
   }
 
   const domainStates = new Map<string, DomainState>();
   for (const m of mailboxes)
     if (!domainStates.has(m.domain))
-      domainStates.set(m.domain, { name: m.domain, left: 0, sent: 0, total: 0, peak: 0 });
+      domainStates.set(m.domain, { name: m.domain, left: 0, sent: 0, total: 0, peak: 0, bound: null });
   const boxes: BoxState[] = mailboxes.map((m) => ({
     id: m.id,
     email: m.email,
-    domain: domainStates.get(m.domain) ?? { name: m.domain, left: 0, sent: 0, total: 0, peak: 0 },
+    domain: domainStates.get(m.domain) ?? { name: m.domain, left: 0, sent: 0, total: 0, peak: 0, bound: null },
     initial: [],
     initialHead: 0,
     fu: [[], []],
@@ -259,6 +341,8 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
     sent: 0,
     deferred: [],
     stats: { initial: 0, followUps: 0, total: 0, peak: 0 },
+    bound: null,
+    day: { initial: 0, followUp1: 0, followUp2: 0 },
   }));
   const people: RecipientState[] = recipients.map((r, index) => ({
     index,
@@ -305,16 +389,33 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
       );
 
     for (const d of domainStates.values()) {
-      d.left = limits.domainDaily;
+      const mine = own.domain?.[d.name]?.[date] ?? 0;
+      const cap = globalDomain(d.name);
+      const room = Math.max(0, cap - (shared.domain?.[d.name]?.[date] ?? 0) - mine);
+      d.left = Math.min(Math.max(0, limits.domainDaily - mine), room);
+      d.bound = room < limits.domainDaily - mine ? (cap < limits.domainDaily ? 'global' : 'shared') : null;
       d.sent = 0;
     }
+    // The sending hours left on this date, and how many messages the pattern fits into them.
+    const close = localToUtc(date, windowEnd, s.timeZone).at;
+    const from = date === localToday ? Math.max(now, open.at) : open.at;
+    const fits = windowCapacity(settings, close - from);
     for (const b of boxes) {
-      b.left = limits.mailboxDaily;
+      const mine = own.mailbox?.[b.id]?.[date] ?? 0;
+      const cap = globalMailbox(b.id);
+      const room = Math.max(0, cap - (shared.mailbox?.[b.id]?.[date] ?? 0) - mine);
+      const limit = Math.max(0, limits.mailboxDaily - mine);
+      const hours = Math.max(0, fits - mine);
+      b.left = Math.min(limit, room, hours);
+      b.bound = b.left < limit ? (hours <= room ? 'window' : cap < limits.mailboxDaily ? 'global' : 'shared') : null;
       b.sent = 0;
       b.deferred = [];
+      b.day = { initial: 0, followUp1: 0, followUp2: 0 };
     }
-    let campaignLeft = limits.campaignDaily;
-    let workspaceLeft = WORKSPACE_DAILY_CEILING;
+    const ownTotal = own.workspace?.[date] ?? 0;
+    let campaignLeft = Math.max(0, campaignAllowance(date) - ownTotal);
+    const workspaceRoom = Math.max(0, workspaceLimit - (shared.workspace?.[date] ?? 0) - ownTotal);
+    let workspaceLeft = workspaceRoom;
     const companyCount = new Map<string, number>();
     const factorsToday = new Set<LimitingFactor>();
     const today: ForecastDay = { date, initial: 0, followUp1: 0, followUp2: 0 };
@@ -322,13 +423,17 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
     /** A limit that stops this mailbox for the rest of the day. */
     const exhausted = (b: BoxState): LimitingFactor | null =>
       b.left <= 0
-        ? 'mailbox'
+        ? (b.bound ?? 'mailbox')
         : b.domain.left <= 0
-          ? 'domain'
+          ? (b.domain.bound ?? 'domain')
           : campaignLeft <= 0
             ? 'campaign'
             : workspaceLeft <= 0
-              ? 'workspace'
+              ? workspaceRoom < workspaceLimit
+                ? 'shared'
+                : workspaceLimit < WORKSPACE_DAILY_CEILING
+                  ? 'global'
+                  : 'workspace'
               : null;
     /** A limit that only stops this person today. */
     const personBlocked = (who: RecipientState): LimitingFactor | null => {
@@ -347,6 +452,8 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
       who.done += 1;
       if (who.company) companyCount.set(who.company, (companyCount.get(who.company) ?? 0) + 1);
       today[STEP_KEY[step]] += 1;
+      b.day[STEP_KEY[step]] += 1;
+      if (detail && step === 'initial') initialDate[who.index] = date;
       b.stats.total += 1;
       if (step === 'initial') b.stats.initial += 1;
       else b.stats.followUps += 1;
@@ -406,7 +513,8 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
       progress = false;
       for (const b of boxes) if (take(b)) progress = true;
     }
-    for (const b of boxes) {
+    for (const [index, b] of boxes.entries()) {
+      if (detail && b.sent > 0) loads.push({ mailbox: index, date, ...b.day });
       // Initial emails skipped today for a company limit go first tomorrow.
       if (b.deferred.length > 0) b.initial.splice(b.initialHead, 0, ...b.deferred);
       // Drop consumed queue heads now and then so memory stays bounded.
@@ -483,5 +591,6 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
     windowNotes,
     spacingMinutes: busiest > 0 ? Math.max(1, Math.floor((windowEnd - windowStart) / busiest)) : null,
     problems,
+    ...(detail ? { plan: { initialDate, loads } } : {}),
   };
 }

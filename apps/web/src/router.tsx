@@ -165,12 +165,30 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: 'leads/manual',
+            ...page(
+              () => import('./pages/ManualLeadsPage.tsx'),
+              (m) => <m.ManualLeadsPage />,
+            ),
+          },
+          {
             path: 'lists',
             ...page(
               async () => ({ ...(await leads()), ...(await import('./pages/ListsPage.tsx')) }),
               (m) => (
                 <m.LeadsGate permission="leads.view">
                   <m.ListsPage />
+                </m.LeadsGate>
+              ),
+            ),
+          },
+          {
+            path: 'lists/:listId',
+            ...page(
+              async () => ({ ...(await leads()), ...(await import('./pages/ListDetailPage.tsx')) }),
+              (m) => (
+                <m.LeadsGate permission="leads.view">
+                  <m.ListDetailPage />
                 </m.LeadsGate>
               ),
             ),
@@ -327,10 +345,31 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: 'compose',
+            ...page(
+              () => import('./pages/ComposePage.tsx'),
+              (m) => <m.ComposePage />,
+            ),
+          },
+          {
             path: 'notifications',
             ...page(
               () => import('./pages/NotificationsPage.tsx'),
               (m) => <m.NotificationsPage />,
+            ),
+          },
+          {
+            path: 'sending/limits',
+            ...page(
+              () => import('./pages/GlobalLimitsPage.tsx'),
+              (m) => <m.GlobalLimitsPage />,
+            ),
+          },
+          {
+            path: 'sending/activity',
+            ...page(
+              () => import('./pages/SendingActivityPage.tsx'),
+              (m) => <m.SendingActivityPage />,
             ),
           },
           {
@@ -347,20 +386,10 @@ export const router = createBrowserRouter([
               (m) => <m.AiOverviewPage />,
             ),
           },
-          {
-            path: 'writing',
-            ...page(
-              () => import('./pages/WritingPage.tsx'),
-              (m) => <m.WritingPage />,
-            ),
-          },
-          {
-            path: 'writing/credits',
-            ...page(
-              () => import('./pages/CreditsPage.tsx'),
-              (m) => <m.CreditsPage />,
-            ),
-          },
+          // The standalone Writing and AI page (samples, keys, credits and purchases) was removed. Old links and
+          // bookmarks land on Campaigns, where every writing method lives.
+          { path: 'writing', element: <Navigate to="../campaigns" replace /> },
+          { path: 'writing/credits', element: <Navigate to="../campaigns" replace /> },
           {
             path: 'team',
             ...page(

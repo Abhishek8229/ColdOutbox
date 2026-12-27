@@ -13,6 +13,10 @@ interface Props {
   tone?: 'danger' | 'primary';
   /** The ID of a form in the body: the confirm button submits it, so Enter in a field confirms too. */
   formId?: string;
+  /** A wider dialog for lists and tables (reviews, pickers). */
+  wide?: boolean;
+  /** The closing button's words when 'Cancel' would mislead (for example after something already happened). */
+  cancelLabel?: string;
   onConfirm: () => void;
   onClose: () => void;
 }
@@ -31,6 +35,8 @@ export function ConfirmDialog({
   error = null,
   tone = 'danger',
   formId,
+  wide = false,
+  cancelLabel = 'Cancel',
   onConfirm,
   onClose,
 }: Props) {
@@ -51,7 +57,7 @@ export function ConfirmDialog({
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={wide ? 'dialog dialog--wide' : 'dialog'}
       aria-labelledby={titleId}
       onClose={onClose}
       onCancel={(event) => {
@@ -69,7 +75,7 @@ export function ConfirmDialog({
       ) : null}
       <div className="dialog__actions">
         <button ref={cancelRef} type="button" className="btn btn--secondary" onClick={onClose} disabled={busy}>
-          Cancel
+          {cancelLabel}
         </button>
         <button
           type={formId ? 'submit' : 'button'}

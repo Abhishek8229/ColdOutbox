@@ -1,12 +1,21 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 import { createList, deleteNamed, renameNamed } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, useDocumentTitle } from '../components/common.tsx';
 import { FieldError, isFilled } from '../components/fields.tsx';
-import { EditIcon, FileTextIcon, LeadsIcon, ListIcon, PlusIcon, SearchIcon, TrashIcon } from '../components/icons.ts';
+import {
+  EditIcon,
+  FileTextIcon,
+  ImportIcon,
+  LeadsIcon,
+  ListIcon,
+  PlusIcon,
+  SearchIcon,
+  TrashIcon,
+} from '../components/icons.ts';
 import { n, plural } from '../components/leads.tsx';
 import { settingsKey, useLeadSettings } from '../components/tracker.tsx';
 
@@ -25,6 +34,10 @@ export function ListsPage() {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  // What happens right after the list is made: nothing more, import a file into it, or pick existing leads.
+  const [next, setNext] = useState<'empty' | 'import' | 'add'>('empty');
+  const navigate = useNavigate();
+  const canImport = workspace.permissions.includes('leads.import');
   const [touched, setTouched] = useState(false);
   const [renameTried, setRenameTried] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -35,13 +48,17 @@ export function ListsPage() {
 
   const create = useMutation({
     mutationFn: () => createList(workspace.id, name.trim(), description.trim() || null),
-    onSuccess: async () => {
+    onSuccess: async (created) => {
       setDone(`List "${name.trim()}" created.`);
       setCreating(false);
       setName('');
       setDescription('');
       setTouched(false);
+      const then = next;
+      setNext('empty');
       await refresh();
+      if (then === 'import') await navigate(`/w/${workspace.id}/imports/new?list=${created.id}`);
+      else if (then === 'add') await navigate(`/w/${workspace.id}/lists/${created.id}?add=1`);
     },
   });
   const rename = useMutation({
@@ -208,7 +225,7 @@ export function ListsPage() {
               {lists.map((l) => (
                 <tr key={l.id}>
                   <th scope="row">
-                    <Link className="list-name cell-link" to={`/w/${workspace.id}/leads?list=${l.id}`}>
+                    <Link className="list-name cell-link" to={`/w/${workspace.id}/lists/${l.id}`}>
                       <span className="list-name__tile" aria-hidden="true">
                         <ListIcon />
                       </span>
@@ -223,10 +240,21 @@ export function ListsPage() {
                   </td>
                   <td className="cell-actions">
                     <span className="row-actions">
-                      <Link className="btn btn--ghost btn--small" to={`/w/${workspace.id}/leads?list=${l.id}`}>
+                      <Link className="btn btn--ghost btn--small" to={`/w/${workspace.id}/lists/${l.id}`}>
                         <LeadsIcon aria-hidden />
-                        Open leads
+                        Open list
                       </Link>
+                      {canImport ? (
+                        <Link
+                          className="btn btn--ghost btn--icon btn--small"
+                          to={`/w/${workspace.id}/imports/new?list=${l.id}`}
+                          aria-label={`Import a file into ${l.name}`}
+                          data-tip="Import from file"
+                          data-tip-side="bottom"
+                        >
+                          <ImportIcon aria-hidden />
+                        </Link>
+                      ) : null}
                       {canEdit ? (
                         <>
                           <button
@@ -268,7 +296,7 @@ export function ListsPage() {
       <ConfirmDialog
         open={creating}
         title="Create a list"
-        confirmLabel="Create list"
+        confirmLabel={next === 'import' ? 'Create and import' : next === 'add' ? 'Create and add leads' : 'Create list'}
         tone="primary"
         busy={create.isPending}
         formId={`${ids}-create`}
@@ -320,7 +348,38 @@ export function ListsPage() {
               }}
             />
           </div>
-          <p className="field__hint">Add leads from the Leads table: tick them, then choose Add to list.</p>
+          <fieldset className="field list-next">
+            <legend>Then</legend>
+            <div className="segmented" role="radiogroup" aria-label="After creating the list">
+              {(
+                [
+                  ['empty', 'Done'],
+                  ...(canImport ? ([['import', 'Import a file']] as const) : []),
+                  ['add', 'Add existing leads'],
+                ] as const
+              ).map(([value, label]) => (
+                <label key={value}>
+                  <input
+                    type="radio"
+                    name={`${ids}-next`}
+                    value={value}
+                    checked={next === value}
+                    onChange={() => {
+                      setNext(value);
+                    }}
+                  />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <p className="field__hint">
+              {next === 'import'
+                ? 'Upload a CSV or .xlsx file next; every imported lead joins this list.'
+                : next === 'add'
+                  ? 'Pick leads you already have next.'
+                  : 'You can import into the list or add leads later from the list itself.'}
+            </p>
+          </fieldset>
         </form>
       </ConfirmDialog>
 

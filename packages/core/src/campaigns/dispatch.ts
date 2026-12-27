@@ -1,6 +1,8 @@
 import type { SequenceStep } from '../leads/followups.ts';
 import { addDays, localToUtc, wallTime } from './calendar.ts';
 import { nextEligibleTime } from './forecast.ts';
+import { safeLimit } from './global-limits.ts';
+import { legacySpacingMinutes } from './pacing.ts';
 import {
   CONTACT_DAILY_LIMIT,
   LIMIT_CEILINGS,
@@ -20,7 +22,7 @@ import {
  */
 
 /** What kind of outbound message a send intent is. Every kind goes through the same worker checks. */
-export const SEND_KINDS = ['campaign', 'reply', 'placement_test'] as const;
+export const SEND_KINDS = ['campaign', 'reply', 'placement_test', 'manual'] as const;
 export type SendKind = (typeof SEND_KINDS)[number];
 
 /**
@@ -83,6 +85,11 @@ export const DISPATCH_HOLD_REASONS = [
   'do_not_contact',
   'schedule_ended',
   'restored_from_backup',
+  'confirmation_changed',
+  'recipient_bounced',
+  'prior_refusal',
+  'lead_deleted',
+  'website_link_changed',
 ] as const;
 export type DispatchHoldReason = (typeof DISPATCH_HOLD_REASONS)[number];
 
@@ -99,6 +106,9 @@ export const DISPATCH_CANCEL_REASONS = [
   'previous_step_uncertain',
   'resolved_not_sent',
   'removed_from_campaign',
+  'cancelled_by_user',
+  'replaced_by_edit',
+  'lead_deleted',
 ] as const;
 export type DispatchCancelReason = (typeof DISPATCH_CANCEL_REASONS)[number];
 
@@ -126,6 +136,14 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   schedule_ended: 'The campaign’s end date passed before this message could go out.',
   restored_from_backup:
     'The server was restored from a backup taken before this message was due. It may have gone out since; check the Sent folder and record what happened. It is never resent automatically.',
+  website_link_changed:
+    'The website link in this message does not match its sending mailbox (missing, repeated, another mailbox’s or changed). Nothing was sent. Fix the link, then approve the message again.',
+  confirmation_changed:
+    'The sender, the message or its website links changed after it was confirmed. Open it in Compose and confirm it again.',
+  recipient_bounced: 'An earlier message to this address failed permanently. ColdOutbox does not write to it again.',
+  prior_refusal: 'Imported history says this person was not interested. ColdOutbox does not write to them again.',
+  lead_deleted:
+    'The lead was moved to the Recycle Bin, so this message was stopped before sending. Restoring the lead does not restart it; a manual email stays on hold until you confirm it again in Compose.',
   replied: 'The person replied. Remaining automatic steps were cancelled.',
   manual_reply: 'A team member replied by hand. Remaining automatic steps were cancelled.',
   interested: 'Marked as interested and handed off. Remaining automatic steps were cancelled.',
@@ -137,6 +155,8 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   previous_step_uncertain: 'The previous step’s outcome was resolved as not sent.',
   resolved_not_sent: 'A person checked the mailbox and recorded that it was not sent. It is never resent.',
   removed_from_campaign: 'The person was removed from the campaign.',
+  cancelled_by_user: 'Cancelled by a team member before it was handed to the provider.',
+  replaced_by_edit: 'Replaced by an edited version with a different sender or recipient.',
 };
 
 /**
@@ -167,7 +187,14 @@ export interface LimitCounts {
 }
 
 export interface LimitPolicy {
+  /** The workspace's global limit (its daily limit setting). */
   workspaceDaily: number;
+  /** The mailbox address's global limit across every campaign, reply and test (default: the platform ceiling). */
+  mailboxDaily: number;
+  /** The sending domain's global limit across every campaign, reply and test (default: the platform ceiling). */
+  domainDaily: number;
+  /** Manual emails: at most one message to the same person per rolling day, as campaigns keep. */
+  contactLimit?: boolean;
   /** Campaign settings; null for manual replies and placement tests, which only meet the platform limits. */
   campaign: {
     mailboxDaily: number;
@@ -190,9 +217,9 @@ export const LIMIT_SCOPES = [
 export type LimitScope = (typeof LIMIT_SCOPES)[number];
 
 export const LIMIT_SCOPE_TEXT: Record<LimitScope, string> = {
-  workspace: 'The workspace reached its daily limit.',
-  mailbox: 'The mailbox reached the platform’s daily ceiling across all campaigns and replies.',
-  domain: 'The sending domain reached the platform’s daily ceiling.',
+  workspace: 'The workspace reached its global limit for the last 24 hours.',
+  mailbox: 'The mailbox reached its global limit for the last 24 hours, shared by every campaign, reply and test.',
+  domain: 'The sending domain reached its global limit for the last 24 hours, shared by every mailbox on it.',
   campaign_mailbox: 'The mailbox reached this campaign’s daily limit.',
   campaign_domain: 'The sending domain reached this campaign’s daily limit.',
   campaign: 'The campaign reached its daily limit.',
@@ -204,15 +231,15 @@ export const LIMIT_SCOPE_TEXT: Record<LimitScope, string> = {
  * The first limit a message would exceed, or null. Every count is a rolling
  * 24-hour window of reservations, so no limit can be exceeded on any local
  * day either, and a backlog after downtime is never released in a burst.
- * Platform ceilings apply above every setting.
+ * Platform ceilings apply above every setting; global limits (workspace, domain, mailbox) are shared by
+ * every campaign, reply and test, and a campaign's own limits only ever lower them.
  */
 export function limitReached(counts: LimitCounts, policy: LimitPolicy): LimitScope | null {
-  const workspace = Math.min(policy.workspaceDaily, WORKSPACE_DAILY_CEILING);
-  if (counts.workspace >= workspace) return 'workspace';
-  if (counts.mailbox >= LIMIT_CEILINGS.mailboxDaily) return 'mailbox';
-  if (counts.domain >= LIMIT_CEILINGS.domainDaily) return 'domain';
+  if (counts.workspace >= scopeLimit('workspace', policy)) return 'workspace';
+  if (counts.mailbox >= scopeLimit('mailbox', policy)) return 'mailbox';
+  if (counts.domain >= scopeLimit('domain', policy)) return 'domain';
   const c = policy.campaign;
-  if (!c) return null;
+  if (!c) return policy.contactLimit && counts.contact >= CONTACT_DAILY_LIMIT ? 'contact' : null;
   if (counts.campaignMailbox >= Math.min(c.mailboxDaily, LIMIT_CEILINGS.mailboxDaily)) return 'campaign_mailbox';
   if (counts.campaignDomain >= Math.min(c.domainDaily, LIMIT_CEILINGS.domainDaily)) return 'campaign_domain';
   if (counts.campaign >= Math.min(c.campaignDaily, LIMIT_CEILINGS.campaignDaily)) return 'campaign';
@@ -220,6 +247,30 @@ export function limitReached(counts: LimitCounts, policy: LimitPolicy): LimitSco
     return 'company';
   if (counts.contact >= CONTACT_DAILY_LIMIT) return 'contact';
   return null;
+}
+
+/** The limit that applies to one scope, as limitReached compares it. */
+export function scopeLimit(scope: LimitScope, policy: LimitPolicy): number {
+  const c = policy.campaign;
+  switch (scope) {
+    // Global limits: a missing or unreadable value counts as 0 (paused), never as the ceiling.
+    case 'workspace':
+      return safeLimit(policy.workspaceDaily, WORKSPACE_DAILY_CEILING);
+    case 'mailbox':
+      return safeLimit(policy.mailboxDaily, LIMIT_CEILINGS.mailboxDaily);
+    case 'domain':
+      return safeLimit(policy.domainDaily, LIMIT_CEILINGS.domainDaily);
+    case 'campaign_mailbox':
+      return Math.min(c?.mailboxDaily ?? LIMIT_CEILINGS.mailboxDaily, LIMIT_CEILINGS.mailboxDaily);
+    case 'campaign_domain':
+      return Math.min(c?.domainDaily ?? LIMIT_CEILINGS.domainDaily, LIMIT_CEILINGS.domainDaily);
+    case 'campaign':
+      return Math.min(c?.campaignDaily ?? LIMIT_CEILINGS.campaignDaily, LIMIT_CEILINGS.campaignDaily);
+    case 'company':
+      return Math.min(c?.companyDaily ?? LIMIT_CEILINGS.companyDaily, LIMIT_CEILINGS.companyDaily);
+    case 'contact':
+      return CONTACT_DAILY_LIMIT;
+  }
 }
 
 /**
@@ -243,13 +294,12 @@ export function gradualDailyLimit(
 }
 
 /**
- * Minimum minutes between two campaign messages from one mailbox: the sending
- * window spread over the mailbox's daily limit, at least two minutes. Keeps a
- * backlog from leaving in a burst.
+ * Minimum minutes between two campaign messages from one mailbox under the original fixed pacing:
+ * the sending window spread over the mailbox's daily limit, at least two minutes. Campaigns with a
+ * sending pattern use minGapMs instead (two minutes, or their custom minimum).
  */
 export function spacingMinutes(settings: CampaignSettings): number {
-  const window = minutesOf(settings.schedule.windowEnd) - minutesOf(settings.schedule.windowStart);
-  return Math.max(2, Math.floor(window / Math.max(1, settings.limits.mailboxDaily)));
+  return legacySpacingMinutes(settings);
 }
 
 /** The earliest instant at or after `at` inside the campaign's sending calendar, or null after the end date. */

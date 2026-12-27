@@ -7,22 +7,28 @@ import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { RestoreIcon } from '../components/icons.ts';
+import { OutreachResumeDialog } from '../components/outreach-resume.tsx';
 import { Badge, CheckBadges, n, plural } from '../components/leads.tsx';
 
 const binKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'recycle-bin'] as const;
 const PAGE_SIZE = 50;
 
 /**
- * Recycle bin (1.37): archived leads, with restore for one or many. Archiving
- * is ColdOutbox's delete: it takes a lead out of lists, counts and campaigns
- * and keeps its history. Restoring brings the lead back exactly as it was. A
- * do-not-contact entry, a hold and the history are never touched by either.
+ * Recycle Bin (1.37): deleted leads, with restore for one or many. Deleting
+ * takes a lead out of active leads, lists, counts, campaigns and sending, and
+ * keeps everything else: its details and Extra Information, history,
+ * conversations and every do-not-contact entry and hold. Archive is separate
+ * (the Archived view of the lead tracker). Restoring brings a lead back exactly
+ * as it was (archived again if it was archived before) and restarts nothing.
+ * Leads stay here until restored; there is no automatic permanent deletion.
  */
 export function RecycleBinPage() {
   const { workspace } = useWorkspaceOutlet();
-  useDocumentTitle(`Recycle bin · ${workspace.name}`);
+  useDocumentTitle(`Recycle Bin · ${workspace.name}`);
   const client = useQueryClient();
   const canRestore = workspace.permissions.includes('leads.edit');
+  // Resuming outreach can start sending again, so it needs the right to launch campaigns.
+  const canResume = workspace.permissions.includes('campaigns.launch');
   const [params, setParams] = useSearchParams();
   const searchId = useId();
   const q = params.get('q') ?? '';
@@ -31,6 +37,9 @@ export function RecycleBinPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<{ ids: string[]; preview: BulkResult } | null>(null);
   const [done, setDone] = useState('');
+  // One lead only: restore it alone (the default), or restore it and then review its cancelled outreach.
+  const [after, setAfter] = useState<'restore' | 'review'>('restore');
+  const [reviewing, setReviewing] = useState<{ id: string; name: string } | null>(null);
   // Restored rows fade out before the list refreshes, so the change reads as the rows leaving.
   const [leaving, setLeaving] = useState<Set<string>>(new Set());
   const leaveTimer = useRef<number | undefined>(undefined);
@@ -46,7 +55,7 @@ export function RecycleBinPage() {
     queryKey: [...binKey(workspace.id), q, page],
     queryFn: () =>
       queryLeads(workspace.id, {
-        archived: 'only',
+        archived: 'deleted',
         ...(q ? { search: q } : {}),
         sort: 'updated',
         direction: 'desc',
@@ -58,16 +67,19 @@ export function RecycleBinPage() {
   const preview = useMutation({
     mutationFn: async (ids: string[]) => ({
       ids,
-      preview: await previewBulk(workspace.id, { kind: 'ids', ids }, { type: 'restore' }),
+      preview: await previewBulk(workspace.id, { kind: 'ids', ids }, { type: 'restore_deleted' }),
     }),
-    onSuccess: setPending,
+    onSuccess: (p) => {
+      setAfter('restore');
+      setPending(p);
+    },
   });
   const restore = useMutation({
     mutationFn: (p: { ids: string[]; preview: BulkResult }) =>
       applyBulk(
         workspace.id,
         { kind: 'ids', ids: p.ids },
-        { type: 'restore' },
+        { type: 'restore_deleted' },
         p.preview.matched,
         p.preview.selectionKey,
       ),
@@ -75,6 +87,9 @@ export function RecycleBinPage() {
       setPending(null);
       setSelected(new Set());
       setDone(`${plural(result.willChange, 'lead')} restored. Every block, hold and history entry stayed as it was.`);
+      const only = p.ids.length === 1 ? rows.find((r) => r.id === p.ids[0]) : undefined;
+      if (after === 'review' && only && result.willChange === 1)
+        setReviewing({ id: only.id, name: only.name ?? only.email });
       setLeaving(new Set(p.ids));
       window.clearTimeout(leaveTimer.current);
       leaveTimer.current = window.setTimeout(() => {
@@ -113,10 +128,10 @@ export function RecycleBinPage() {
     <div className="stack stack--tight">
       <header className="tool-head">
         <div>
-          <h1 className="tool-head__title">Recycle bin</h1>
+          <h1 className="tool-head__title">Recycle Bin</h1>
           <p className="tool-head__lead">
-            Archived leads keep their history but sit out of lists, counts and campaigns. Restoring brings a lead back
-            as it was, and do-not-contact entries and holds stay in force.
+            Deleted leads keep their details and history but sit out of your leads, lists, campaigns and sending.
+            Restoring brings a lead back as it was; do-not-contact entries and holds stay in force.
           </p>
         </div>
         <Link className="btn btn--secondary" to={`/w/${workspace.id}/leads`}>
@@ -149,13 +164,13 @@ export function RecycleBinPage() {
       >
         <div className="toolbar__search sec-bin-bar__search">
           <label htmlFor={searchId} className="visually-hidden">
-            Search archived leads
+            Search deleted leads
           </label>
           <input
             id={searchId}
             className="input"
             type="search"
-            placeholder="Search archived leads"
+            placeholder="Search deleted leads"
             value={search}
             maxLength={200}
             onChange={(e) => {
@@ -203,19 +218,19 @@ export function RecycleBinPage() {
             </button>
           </div>
         ) : list.data && rows.length > 0 ? (
-          <p className="readout">{plural(list.data.total, 'archived lead')}</p>
+          <p className="readout">{plural(list.data.total, 'deleted lead')}</p>
         ) : null}
       </form>
       {preview.isError ? <p className="notice notice--error">{errorText(preview.error)}</p> : null}
 
       {list.isPending ? (
-        <SkeletonRows rows={5} label="Loading archived leads" />
+        <SkeletonRows rows={5} label="Loading deleted leads" />
       ) : list.isError ? (
         <ErrorNotice error={list.error} onRetry={() => void list.refetch()} />
       ) : rows.length === 0 ? (
         <section className="empty-state" aria-labelledby="bin-empty">
-          <h2 id="bin-empty">{q ? 'No archived lead matches.' : 'The recycle bin is empty.'}</h2>
-          <p>Archive leads from the lead tracker. They wait here until someone restores them.</p>
+          <h2 id="bin-empty">{q ? 'No deleted lead matches.' : 'The Recycle Bin is empty.'}</h2>
+          <p>Leads you delete wait here until someone restores them. Archived leads are in the Archived view.</p>
           {q ? (
             <button
               type="button"
@@ -231,7 +246,7 @@ export function RecycleBinPage() {
         </section>
       ) : (
         <>
-          <div className="table-scroll" role="region" aria-label="Archived leads" tabIndex={0}>
+          <div className="table-scroll" role="region" aria-label="Deleted leads" tabIndex={0}>
             <table className="grid">
               <thead>
                 <tr>
@@ -254,7 +269,7 @@ export function RecycleBinPage() {
                   ) : null}
                   <th scope="col">Lead</th>
                   <th scope="col">Company</th>
-                  <th scope="col">Archived</th>
+                  <th scope="col">Deleted</th>
                   <th scope="col">Protection that stays</th>
                   {canRestore ? <th scope="col">Restore</th> : null}
                 </tr>
@@ -280,14 +295,14 @@ export function RecycleBinPage() {
                       </td>
                     ) : null}
                     <th scope="row" data-label="Lead">
-                      <Link className="cell-link" to={`/w/${workspace.id}/leads?view=archived&lead=${r.id}`}>
+                      <Link className="cell-link" to={`/w/${workspace.id}/leads?lead=${r.id}`}>
                         {r.name ?? r.email}
                       </Link>
                       <span className="cell-sub">{r.email}</span>
                     </th>
                     <td data-label="Company">{r.company ?? <span className="faint">-</span>}</td>
-                    <td data-label="Archived">
-                      {r.archivedAt ? <time dateTime={r.archivedAt}>{formatDateTime(r.archivedAt)}</time> : '-'}
+                    <td data-label="Deleted">
+                      {r.deletedAt ? <time dateTime={r.deletedAt}>{formatDateTime(r.deletedAt)}</time> : '-'}
                     </td>
                     <td data-label="Protection that stays">
                       {r.checks.suppressed || r.checks.onHold ? (
@@ -316,7 +331,7 @@ export function RecycleBinPage() {
             </table>
           </div>
           {list.data.pageCount > 1 ? (
-            <nav className="pager" aria-label="Recycle bin pages">
+            <nav className="pager" aria-label="Recycle Bin pages">
               <p className="readout">
                 Page {n(list.data.page)} of {n(list.data.pageCount)}
               </p>
@@ -350,7 +365,7 @@ export function RecycleBinPage() {
       <ConfirmDialog
         open={pending !== null}
         title={pending ? `Restore ${plural(pending.preview.willChange, 'lead')}?` : 'Restore'}
-        confirmLabel="Restore"
+        confirmLabel={pending?.ids.length === 1 && after === 'review' ? 'Restore and review' : 'Restore'}
         tone="primary"
         busy={restore.isPending}
         confirmDisabled={(pending?.preview.willChange ?? 0) === 0}
@@ -366,20 +381,84 @@ export function RecycleBinPage() {
         {pending ? (
           <>
             <p>
-              {plural(pending.preview.willChange, 'lead')} will return to the lead tracker, lists and counts.
+              {plural(pending.preview.willChange, 'lead')} will return with their details, Extra Information, lists and
+              campaign memberships. A lead that was archived before it was deleted returns to the Archive.
               {pending.preview.unchanged > 0
-                ? ` ${plural(pending.preview.unchanged, 'lead is', 'leads are')} not archived and stay as they are.`
+                ? ` ${plural(pending.preview.unchanged, 'lead is', 'leads are')} not in the Recycle Bin and stay as they are.`
                 : ''}
             </p>
             <p className="faint">
-              Restoring sends nothing and starts nothing. Do-not-contact entries, holds and the history stay as they are
+              Restoring sends nothing and restarts nothing: cancelled messages stay cancelled, and sending again always
+              needs your own action and the usual approvals. Do-not-contact entries, holds and the history stay as they
+              are
               {blocked(pending.ids) > 0
                 ? `: ${plural(blocked(pending.ids), 'of these leads stays', 'of these leads stay')} blocked or on hold.`
                 : '.'}
             </p>
+            {canResume && pending.ids.length === 1 && pending.preview.willChange === 1 ? (
+              <fieldset className="restore-choice">
+                <legend className="restore-choice__legend">After restoring</legend>
+                <label className="restore-choice__option">
+                  <input
+                    type="radio"
+                    name="restore-after"
+                    checked={after === 'restore'}
+                    onChange={() => {
+                      setAfter('restore');
+                    }}
+                  />
+                  <span>
+                    <strong>Restore lead only</strong> <Badge tone="info">Recommended</Badge>
+                    <span className="restore-choice__hint">
+                      Nothing is sent and every cancelled step stays cancelled.
+                    </span>
+                  </span>
+                </label>
+                <label className="restore-choice__option">
+                  <input
+                    type="radio"
+                    name="restore-after"
+                    checked={after === 'review'}
+                    onChange={() => {
+                      setAfter('review');
+                    }}
+                  />
+                  <span>
+                    <strong>Restore and review pending outreach</strong>
+                    <span className="restore-choice__hint">
+                      Then see the steps that deleting it cancelled, and choose, one by one, which may go out again.
+                      Nothing is resumed until you confirm there.
+                    </span>
+                  </span>
+                </label>
+              </fieldset>
+            ) : pending.ids.length > 1 ? (
+              <p className="faint">
+                Restoring several leads only restores them. To review a person’s cancelled outreach, restore that lead
+                on its own.
+              </p>
+            ) : null}
           </>
         ) : null}
       </ConfirmDialog>
+      {reviewing ? (
+        <OutreachResumeDialog
+          workspaceId={workspace.id}
+          leadId={reviewing.id}
+          leadName={reviewing.name}
+          onClose={() => {
+            setReviewing(null);
+          }}
+          onDone={(result) => {
+            setReviewing(null);
+            setDone(
+              result.resumed.length > 0
+                ? `${plural(result.resumed.length, 'step')} resumed for ${reviewing.name}. They go out at their planned times after every check; nothing sent before is sent again.`
+                : `Nothing new was resumed for ${reviewing.name}: those steps were already resumed.`,
+            );
+          }}
+        />
+      ) : null}
     </div>
   );
 }

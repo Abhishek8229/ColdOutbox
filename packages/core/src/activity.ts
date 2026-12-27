@@ -30,6 +30,8 @@ export const ACTIVITY_ACTIONS = [
   'leads.bulk_changed',
   'leads.exported',
   'leads.do_not_contact',
+  'leads.deleted',
+  'leads.restored',
   'leads.domain_checks_requested',
   'tag.renamed',
   'tag.deleted',
@@ -67,6 +69,7 @@ export const ACTIVITY_ACTIONS = [
   'campaign.audience_changed',
   'campaign.mode_changed',
   'campaign.archived',
+  'campaign.deleted',
   'campaign.restored',
   'draft.edited',
   'draft.reverted',
@@ -80,16 +83,23 @@ export const ACTIVITY_ACTIONS = [
   'sending.stopped',
   'sending.resumed',
   'sending.limit_changed',
+  'sending.global_limit_changed',
+  'sending.reporting_zone_changed',
   'campaign.launched',
   'campaign.approvals_applied',
   'campaign.paused',
   'campaign.resumed',
   'campaign.cancelled',
   'campaign.safety_paused',
+  'campaign.outreach_resumed',
   'send.uncertain',
   'send.refused',
   'send.resolved',
   'reply.requested',
+  'compose.requested',
+  'compose.scheduled',
+  'compose.updated',
+  'compose.cancelled',
   'conversation.interested',
   'placement.address_added',
   'placement.address_removed',
@@ -177,6 +187,8 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'leads.bulk_changed': 'Leads changed in bulk',
   'leads.exported': 'Leads exported',
   'leads.do_not_contact': 'Leads marked do not contact',
+  'leads.deleted': 'Leads moved to the Recycle Bin',
+  'leads.restored': 'Leads restored from the Recycle Bin',
   'leads.domain_checks_requested': 'Domain checks requested',
   'tag.renamed': 'Tag renamed',
   'tag.deleted': 'Tag deleted',
@@ -214,6 +226,7 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'campaign.audience_changed': 'Campaign audience changed',
   'campaign.mode_changed': 'Approval mode changed',
   'campaign.archived': 'Campaign archived',
+  'campaign.deleted': 'Campaign deleted',
   'campaign.restored': 'Campaign restored',
   'draft.edited': 'Draft edited',
   'draft.reverted': 'Draft returned to the template',
@@ -227,16 +240,23 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'sending.stopped': 'Emergency stop',
   'sending.resumed': 'Sending resumed',
   'sending.limit_changed': 'Workspace daily limit changed',
+  'sending.global_limit_changed': 'Global sending limit changed',
+  'sending.reporting_zone_changed': 'Reporting time zone changed',
   'campaign.launched': 'Campaign launched',
   'campaign.approvals_applied': 'Approvals applied to a running campaign',
   'campaign.paused': 'Campaign sending paused',
   'campaign.resumed': 'Campaign sending resumed',
   'campaign.cancelled': 'Campaign sending cancelled',
   'campaign.safety_paused': 'Campaign paused by a safety rule',
+  'campaign.outreach_resumed': 'Outreach resumed for a restored lead',
   'send.uncertain': 'Uncertain send held',
   'send.refused': 'Provider refused a message',
   'send.resolved': 'Uncertain send resolved',
   'reply.requested': 'Manual reply confirmed',
+  'compose.requested': 'Manual email confirmed',
+  'compose.scheduled': 'Manual email scheduled',
+  'compose.updated': 'Scheduled manual email changed',
+  'compose.cancelled': 'Scheduled manual email cancelled',
   'conversation.interested': 'Conversation marked interested',
   'placement.address_added': 'Test address authorized',
   'placement.address_removed': 'Test address removed',
@@ -292,6 +312,8 @@ export const activityReason = {
   leadUpdated: (fields: readonly string[]) => `Changed: ${fields.join(', ')}.`,
   bulkChanged: (selected: number, changed: number, what: string) =>
     `${what} for ${count(changed)} of ${counted(selected, 'selected lead')}, after a preview of the same leads.`,
+  outreachResumed: (steps: number) =>
+    `${counted(steps, 'cancelled step')} of a lead restored from the Recycle Bin resumed, each chosen by hand. Nothing sent before is sent again.`,
   exported: (n: number) => `${counted(n, 'lead')} exported to CSV with spreadsheet-safe values.`,
   doNotContact: (n: number) => `${counted(n, 'address', 'addresses')} added to the do-not-contact list.`,
   doNotContactWithdrawn: () => 'A manual do-not-contact entry was withdrawn by an owner, with a reason.',
@@ -347,9 +369,15 @@ export const activityReason = {
   modeChanged: (from: string, to: string) =>
     `Approval mode changed from ${from} to ${to}. Earlier approvals stay in the history but no longer count.`,
   campaignArchived: () => 'Archived. Its drafts, revisions and approval history are kept.',
+  campaignDeleted: (cancelled: number) =>
+    `Deleted. ${counted(cancelled, 'pending message')} cancelled; leads, lists, sent history and do-not-contact entries are kept.`,
   campaignRestored: () =>
     'Restored from the archive as a draft. Earlier approvals still need to match the current drafts.',
   draftEdited: (step: string) => `${step} edited by hand for one person. The edited version needs its own approval.`,
+  draftsFilled: (versions: number, people: number) =>
+    `${counted(versions, 'draft version')} for ${counted(people, 'person', 'people')} filled from the campaign structure, without AI. Each needs approval.`,
+  draftsImported: (versions: number, people: number, batch: string) =>
+    `${counted(versions, 'draft version')} for ${counted(people, 'person', 'people')} imported from an external AI answer (${batch}). Each needs approval.`,
   draftReverted: (step: string) => `${step} returned to the campaign template for one person.`,
   approved: (step: string, mode: string) => `${step} approved for one person (${mode}).`,
   rejected: (step: string) => `${step} rejected for one person, with a reason.`,
@@ -367,6 +395,13 @@ export const activityReason = {
   sendingResumed: (scheduled: number, unresolved: number) =>
     `Sending resumed after a stop. ${counted(scheduled, 'scheduled message')} will be checked again before each one goes out; ${counted(unresolved, 'uncertain message')} stay held.`,
   limitChanged: (limit: number) => `Workspace daily limit set to ${count(limit)} messages.`,
+  globalLimitChanged: (scope: 'workspace' | 'domain' | 'mailbox', from: number | null, to: number | null) => {
+    const what = scope === 'workspace' ? 'Workspace' : scope === 'domain' ? 'Sending domain' : 'Mailbox';
+    const value = (v: number | null) =>
+      v === null ? 'no custom limit (platform maximum)' : v === 0 ? '0 (paused)' : count(v);
+    return `${what} global limit changed from ${value(from)} to ${value(to)} messages in any 24 hours.`;
+  },
+  reportingZoneChanged: (zone: string) => `Sending Activity now reports calendar days in ${zone.slice(0, 64)}.`,
   campaignLaunched: (people: number, messages: number) =>
     `Launched for ${counted(people, 'eligible, approved person', 'eligible, approved people')} (${counted(messages, 'planned message')}). Every message is checked again just before it goes out.`,
   approvalsApplied: (added: number, refreshed: number) =>
@@ -385,6 +420,10 @@ export const activityReason = {
       ? 'An uncertain message was confirmed as sent by a person who checked the mailbox.'
       : 'An uncertain message was recorded as not sent by a person who checked the mailbox. It is never resent.',
   replyRequested: () => 'A manually written reply was confirmed and handed to the worker to send.',
+  composeRequested: () => 'A manually written email was confirmed and handed to the worker to send now.',
+  composeScheduled: (when: string) => `A manually written email was confirmed and scheduled for ${when}.`,
+  composeUpdated: (when: string) => `A scheduled manual email was changed and confirmed again, for ${when}.`,
+  composeCancelled: () => 'A scheduled manual email was cancelled before it was handed to the provider.',
   interested: (messages: number) =>
     `Marked as interested. One conversation (${counted(messages, 'message')}) opened for a person to forward in the provider's own interface. Nothing was forwarded automatically.`,
   placementAddressAdded: () => 'An authorized test address was added for manual inbox placement tests.',

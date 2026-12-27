@@ -44,8 +44,9 @@ import {
   budgetFinish,
   budgetGrantTrial,
   budgetStatus,
-  buildDraftInput,
-  campaignRecipients,
+  evaluate,
+  latestCampaignDraftTasks,
+  loadContext,
   disputesForOrder,
   enqueueAiTask,
   getAiTask,
@@ -76,6 +77,7 @@ import {
   userIdentity,
   withDbContext,
   workspaceNameOf,
+  type CampaignRow,
   type Database,
   type OrderRow,
   type PgBoss,
@@ -1013,29 +1015,71 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
   type BatchParams = { workspaceId: string; campaignId: string };
   const stepQuery = {
     type: 'object',
-    properties: { step: { type: 'string', enum: ['initial', 'follow_up_1', 'follow_up_2'] } },
+    properties: {
+      step: { type: 'string', enum: ['initial', 'follow_up_1', 'follow_up_2'] },
+      leadIds: { type: 'string', maxLength: 40_000 },
+      replace: { type: 'string', enum: ['0', '1'] },
+    },
     required: ['step'],
   } as const;
 
-  const eligibleFor = async (tx: Transaction, workspaceId: string, campaignId: string, step: SequenceStep) => {
-    const recipients = await campaignRecipients(tx, workspaceId, campaignId);
-    const done = await aiDraftedLeadIds(tx, workspaceId, campaignId, step);
+  /**
+   * Who a batch would write for, from one evaluation of the campaign. Never
+   * people with an open or unclear request. With a writing method (final
+   * revamp), existing drafts are kept unless a replace was asked for, approved
+   * drafts are never rewritten in bulk, and a follow-up waits for the person's
+   * initial draft. Without one, people who already have an AI draft are skipped, as before.
+   */
+  const eligibleFor = async (
+    tx: Transaction,
+    workspaceId: string,
+    campaign: CampaignRow,
+    step: SequenceStep,
+    options: { leadIds?: string[]; replace?: boolean } = {},
+  ) => {
     const out: { leadId: string; fingerprint: string }[] = [];
-    let problem: string | null = null;
-    for (const r of recipients) {
-      if (out.length >= BATCH_LIMIT) break;
-      if (done.has(r.leadId)) continue;
-      const built = await buildDraftInput(tx, { workspaceId, campaignId, leadId: r.leadId, step });
-      if (built.ok) out.push({ leadId: r.leadId, fingerprint: built.value.fingerprint });
-      else if (built.problem === 'ai_not_enabled' || built.problem === 'campaign_archived') {
-        problem = built.problem;
-        break;
-      }
+    const counts = { remaining: 0, approvedKept: 0, existing: 0 };
+    if (campaign.status !== 'draft') return { eligible: out, problem: 'campaign_archived' as const, ...counts };
+    const ctx = await loadContext(tx, campaign);
+    if (!ctx.settings.ai) return { eligible: out, problem: 'ai_not_enabled' as const, ...counts };
+    const personal = ctx.settings.writing !== undefined;
+    const evaluated = await evaluate(tx, ctx, options.leadIds ? { leadIds: options.leadIds } : {});
+    const tasks = await latestCampaignDraftTasks(tx, workspaceId, campaign.id);
+    const legacyDone = personal ? new Set<string>() : await aiDraftedLeadIds(tx, workspaceId, campaign.id, step);
+    for (const r of evaluated) {
+      if (r.eligibility.status === 'blocked') continue;
+      const index = r.steps.findIndex((x) => x.step === step);
+      const s = r.steps[index];
+      if (!s) continue;
+      const open = tasks.get(`${r.row.leadId}|${step}`);
+      if (open === 'queued' || open === 'running' || open === 'submitted' || open === 'unknown') continue;
+      if (personal) {
+        if (s.state === 'approved') {
+          counts.approvedKept += 1;
+          continue;
+        }
+        if (s.edited && !options.replace) {
+          counts.existing += 1;
+          continue;
+        }
+        if (index > 0 && !r.steps[index - 1]?.edited) continue;
+      } else if (legacyDone.has(r.row.leadId)) continue;
+      counts.remaining += 1;
+      if (out.length < BATCH_LIMIT) out.push({ leadId: r.row.leadId, fingerprint: s.fingerprint });
     }
-    return { eligible: out, problem };
+    return { eligible: out, problem: null, ...counts };
   };
+  const batchQuery = (q: Record<string, string | undefined>) => ({
+    leadIds: q.leadIds
+      ? q.leadIds
+          .split(',')
+          .filter((x) => /^[0-9a-f-]{36}$/i.test(x))
+          .slice(0, 1000)
+      : undefined,
+    replace: q.replace === '1',
+  });
 
-  app.get<{ Params: BatchParams; Querystring: { step: SequenceStep } }>(
+  app.get<{ Params: BatchParams; Querystring: { step: SequenceStep; leadIds?: string; replace?: string } }>(
     `${ws}/campaigns/:campaignId/ai-batch`,
     {
       preHandler: tools.requireSession,
@@ -1050,7 +1094,13 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
         const campaign = await getCampaign(tx, access.workspaceId, request.params.campaignId);
         if (!campaign) throw new AppError('campaign_not_found', 'This campaign does not exist in this workspace.', 404);
         const payers = payerOptions(await payerContext(tx, ai, access));
-        const { eligible, problem } = await eligibleFor(tx, access.workspaceId, campaign.id, request.query.step);
+        const { eligible, problem, remaining, approvedKept, existing } = await eligibleFor(
+          tx,
+          access.workspaceId,
+          campaign,
+          request.query.step,
+          batchQuery(request.query),
+        );
         const reason = problem
           ? problem === 'ai_not_enabled'
             ? 'AI writing help is off for this campaign. Turn it on under “Writing help and research”.'
@@ -1069,6 +1119,9 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
           eligible: eligible.length,
           limit: BATCH_LIMIT,
           payers,
+          remaining,
+          approvedKept,
+          existing,
         };
       }),
   );
@@ -1092,7 +1145,10 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
         const payer = payerOptions(await payerContext(tx, ai, access)).find((p) => p.payer === input.payer);
         if (!payer?.available)
           throw new AppError('payer_unavailable', payer?.reason ?? 'That way to pay is not available.', 409);
-        const { eligible } = await eligibleFor(tx, access.workspaceId, campaign.id, input.step);
+        const { eligible } = await eligibleFor(tx, access.workspaceId, campaign, input.step, {
+          leadIds: input.leadIds,
+          replace: input.replace === true,
+        });
         if (eligible.length !== input.expectedCount)
           throw new AppError(
             'stale_batch',
@@ -1120,6 +1176,7 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
             step: input.step,
             baseFingerprint: e.fingerprint,
             units: requiresUnits(input.payer) ? 1 : 0,
+            regenerate: input.replace === true,
             requestedBy: access.userId,
           });
           if (!made.created) continue;

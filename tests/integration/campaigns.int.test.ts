@@ -11,6 +11,8 @@
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import {
   campaignChecks,
+  recipientPage,
+  senderDistribution,
   campaignDetail,
   draftView,
   planView,
@@ -320,11 +322,75 @@ describe('campaign drafts', () => {
     expect(await counts()).toEqual(before);
   });
 
+  it('shows people per mailbox by the actual assignment, for the current choice, matching the checks', async () => {
+    const [second] = await admin<{ id: string }>(
+      `insert into coldoutbox.mailboxes (workspace_id, provider, provider_account_id, email, domain, connected_by, simulated)
+       values ($1, 'google', 'second@ours.test', 'second@ours.test', 'ours.test', $2, true) returning id`,
+      [owner.ws, owner.userId],
+    );
+    const ids = [mailboxId, second?.id ?? ''];
+    await save((s) => {
+      s.senders.mailboxIds = ids;
+    });
+    const checks = campaignChecks.parse((await call('GET', `${base()}/checks`)).json());
+    const people = checks.eligibility.eligible + checks.eligibility.held + checks.eligibility.blocked;
+    expect(people).toBeGreaterThan(0);
+    const split = senderDistribution.parse(
+      (await call('GET', `${base()}/sender-distribution?mailboxIds=${ids.join(',')}`)).json(),
+    );
+    expect(split.total).toBe(people);
+    // Exactly what step 6 shows for each mailbox, never an estimated split.
+    expect(split.mailboxes.map((m) => [m.id, m.email, m.recipients])).toEqual(
+      checks.senders.map((m) => [m.id, m.email, m.recipients]),
+    );
+    expect(split.mailboxes.reduce((a, m) => a + m.recipients, 0)).toBe(people);
+    // Equal: the two mailboxes differ by at most one person, the first chosen taking the remainder.
+    expect(split.mailboxes.map((m) => m.recipients)).toEqual([Math.ceil(people / 2), Math.floor(people / 2)]);
+    // A person who already has a campaign message (here: from before equal assignment) keeps that mailbox,
+    // in the checks, the recipient list and the distribution alike.
+    const listed = async () =>
+      recipientPage.parse((await call('GET', `${base()}/recipients`)).json()).rows.find((r) => r.leadId === leads.ana);
+    const balanced = (await listed())?.sender?.id;
+    const other = ids.find((id) => id !== balanced) ?? '';
+    const [otherBox] = await admin<{ email: string }>(`select email from coldoutbox.mailboxes where id = $1`, [other]);
+    await admin(
+      `insert into coldoutbox.send_intents (workspace_id, kind, campaign_id, lead_id, step, mailbox_id, sender_email,
+         sender_domain, recipient_email, email_hash, subject, body, fingerprint, status, reason, simulated)
+       values ($1, 'campaign', $2, $3, 'initial', $4, $5, 'ours.test', 'ana@client.test', $6, 'Hi', 'Hello', $7,
+               'cancelled', 'test', true)`,
+      [owner.ws, campaignId, leads.ana, other, otherBox?.email, 'e'.repeat(64), 'f'.repeat(64)],
+    );
+    expect((await listed())?.sender?.id).toBe(other);
+    const kept = senderDistribution.parse(
+      (await call('GET', `${base()}/sender-distribution?mailboxIds=${ids.join(',')}`)).json(),
+    );
+    expect(kept.mailboxes.reduce((a, m) => a + m.recipients, 0)).toBe(people);
+    await admin(`delete from coldoutbox.send_intents where campaign_id = $1`, [campaignId]);
+    // An unsaved single choice: everyone on that mailbox; nothing saved changes.
+    const one = senderDistribution.parse(
+      (await call('GET', `${base()}/sender-distribution?mailboxIds=${second?.id ?? ''}`)).json(),
+    );
+    expect(one.mailboxes).toEqual([
+      { id: second?.id, email: 'second@ours.test', domain: 'ours.test', recipients: people, websiteLink: null },
+    ]);
+    expect((await detail()).settings.senders.mailboxIds).toEqual(ids);
+    // A mailbox that is not in this workspace is named as removed, and bad input is refused.
+    const unknown = senderDistribution.parse(
+      (await call('GET', `${base()}/sender-distribution?mailboxIds=${crypto.randomUUID()}`)).json(),
+    );
+    expect(unknown.mailboxes[0]?.email).toBeNull();
+    expect((await call('GET', `${base()}/sender-distribution?mailboxIds=not-a-mailbox`)).statusCode).toBe(422);
+    await save((s) => {
+      s.senders.mailboxIds = [mailboxId];
+    });
+  });
+
   it('refuses every read and change from another workspace', async () => {
     const url = `/api/v1/workspaces/${owner.ws}/campaigns/${campaignId}`;
     for (const [method, path, payload] of [
       ['GET', url, undefined],
       ['GET', `${url}/checks`, undefined],
+      ['GET', `${url}/sender-distribution?mailboxIds=${mailboxId}`, undefined],
       ['GET', `${url}/drafts/${leads.ana ?? ''}`, undefined],
       ['POST', `${url}/simulate`, {}],
       ['POST', `${url}/plan-approval`, { fingerprint: 'a'.repeat(64), revision: 1 }],

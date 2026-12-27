@@ -63,12 +63,12 @@ test.describe('application shell', () => {
       .locator(':scope > a, :scope > .utility > button')
       .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label') ?? el.textContent.trim()));
     expect(names[0]).toMatch(/^Theme: /);
-    expect(names[1]).toBe('Recycle bin');
+    expect(names[1]).toBe('Recycle Bin');
     expect(names[2]).toBe('Activity');
     expect(names[3]).toMatch(/^Notifications/);
     expect(names.at(-1)).toMatch(/account and sign out$/);
-    // The credit balance sits beside the avatar, outside the menu.
-    await expect(bar.getByRole('link', { name: /credits left for AI drafting/ })).toBeVisible();
+    // The credit balance sits beside the avatar, outside the menu, as a status (its page was removed).
+    await expect(bar.locator('.credit-chip')).toContainText('credits left for AI drafting');
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
     const notes = page.getByRole('region', { name: 'Notifications' });
@@ -82,7 +82,7 @@ test.describe('application shell', () => {
     await expect(menu).toContainText(person.email);
     await expect(menu).toContainText('Owner');
     await expect(menu.getByRole('link', { name: 'Account settings' })).toBeVisible();
-    await expect(menu.getByRole('link', { name: 'Credits and purchases' })).toBeVisible();
+    await expect(menu.getByRole('link', { name: 'Credits and purchases' })).toHaveCount(0);
     await expect(menu.getByRole('link', { name: 'Help and support' })).toBeVisible();
     await expect(menu.getByRole('button', { name: 'Sign out' })).toBeVisible();
     await expectAccessible(page);
@@ -171,7 +171,10 @@ test.describe('application shell', () => {
     await dialog.getByLabel(/List name/).fill('Warm intros');
     await dialog.getByRole('button', { name: 'Create list' }).click();
     await expect(page.getByRole('status').filter({ hasText: 'List "Warm intros" created.' })).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Lists' }).getByRole('link', { name: 'Warm intros' })).toBeVisible();
+    // The list's own link; the row's import button is named "Import a file into Warm intros".
+    const listsRegion = page.getByRole('region', { name: 'Lists' });
+    await expect(listsRegion.getByRole('link', { name: 'Warm intros', exact: true })).toBeVisible();
+    await expect(listsRegion.getByRole('link', { name: 'Import a file into Warm intros' })).toBeVisible();
     await expectAccessible(page);
     await expectNoHorizontalScroll(page);
 

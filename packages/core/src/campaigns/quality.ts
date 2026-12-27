@@ -141,6 +141,12 @@ const SHORTENERS = new Set([
   'linktr.ee',
 ]);
 
+/** A link shortener or link-in-bio service: hides the destination and usually counts clicks. */
+export const isShortenerHost = (host: string): boolean => SHORTENERS.has(host.toLowerCase().replace(/^www\./, ''));
+
+/** Analytics or click-tracking parameter names (utm_source, gclid and similar). */
+export const isTrackingParam = (key: string): boolean => TRACKING_PARAMS.test(key);
+
 const SPAM_PHRASES = [
   'act now',
   '100% free',

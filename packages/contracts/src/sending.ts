@@ -52,6 +52,12 @@ export const sendingOverview = z.object({
   dailyLimit: z.number().int(),
   ceiling: z.number().int(),
   reserved24h: z.number().int(),
+  /** Confirmed sends (provider accepted) since midnight in the reporting time zone. */
+  sentToday: z.number().int(),
+  reportingDate: isoDate,
+  reportingTimeZone: z.string(),
+  /** False until someone chose a zone: reports use UTC meanwhile. */
+  reportingTimeZoneChosen: z.boolean(),
   counts,
   notifications: z.object({ open: z.number().int(), urgent: z.number().int() }),
   can: z.object({ stop: z.boolean(), resume: z.boolean(), setLimit: z.boolean() }),
@@ -71,7 +77,7 @@ export const resumePreview = z.object({
 });
 export const resumeRequest = z.object({ confirm: z.literal(true) });
 export const resumeResult = z.object({ resumed: z.boolean(), rearmed: z.number().int() });
-export const limitRequest = z.object({ dailyLimit: z.number().int().min(1).max(2000) });
+export const limitRequest = z.object({ dailyLimit: z.number().int().min(0).max(2000) });
 
 const reasonRow = z.object({ status: intentStatus, reason: z.string(), label: z.string(), count: z.number().int() });
 
@@ -282,3 +288,72 @@ export const observationRequest = z.object({
   note: z.string().max(300).optional(),
 });
 export const queuedIntent = z.object({ intentId: z.uuid(), status: intentStatus, repeated: z.boolean() });
+
+// ---------------------------------------------------------------------------
+// Optional outreach resumption after a restore from the Recycle Bin
+// ---------------------------------------------------------------------------
+
+/** One step deleting the lead cancelled, as it could be resumed now, or why not. */
+export const resumableStep = z.object({
+  intentId: z.uuid(),
+  step: z.enum(SEQUENCE_STEPS),
+  label: z.string(),
+  /** Resumable now when selected (follow-ups may also need their previous step selected: see `needs`). */
+  resumable: z.boolean(),
+  /** Why it cannot be resumed, in plain words. Empty when resumable. */
+  reasons: z.array(z.string()),
+  /** The previous step that must be selected too, when it was cancelled as well. */
+  needs: z.uuid().nullable(),
+  /** The earliest time it could go out, by the campaign's schedule and pacing; null when it waits for the previous step. */
+  earliestAt: isoDateTime.nullable(),
+  /** In words, for a step that waits for the previous one. */
+  earliestText: z.string(),
+});
+export type ResumableStep = z.infer<typeof resumableStep>;
+
+export const resumableCampaign = z.object({
+  campaignId: z.uuid(),
+  name: z.string(),
+  /** Running, paused, stopped, completed or not launched: only a running campaign resumes anything. */
+  runState: z.enum(['not_launched', 'running', 'paused', 'cancelled', 'completed']),
+  statusText: z.string(),
+  mailbox: z.object({ id: z.uuid(), email: z.string() }),
+  sent: z.number().int(),
+  lastContactedAt: isoDateTime.nullable(),
+  steps: z.array(resumableStep),
+  /** Reasons the whole campaign cannot resume for this person. */
+  reasons: z.array(z.string()),
+});
+export type ResumableCampaign = z.infer<typeof resumableCampaign>;
+
+export const outreachResumeView = z.object({
+  leadId: z.uuid(),
+  /** Still in the Recycle Bin: restore first. */
+  deleted: z.boolean(),
+  campaigns: z.array(resumableCampaign),
+  /** Manual emails from Compose to this person held when the lead was deleted: confirmed again in Compose only. */
+  heldComposeEmails: z.number().int(),
+});
+export type OutreachResumeView = z.infer<typeof outreachResumeView>;
+
+export const outreachResumeRequest = z.object({
+  /** Exactly the cancelled steps to resume, chosen one by one. */
+  intentIds: z.array(z.uuid()).min(1).max(60),
+});
+export type OutreachResumeRequest = z.infer<typeof outreachResumeRequest>;
+
+export const outreachResumeResult = z.object({
+  /** Steps resumed now: their new linked intents. */
+  resumed: z.array(
+    z.object({
+      intentId: z.uuid(),
+      replacementId: z.uuid(),
+      step: z.enum(SEQUENCE_STEPS),
+      status: z.enum(INTENT_STATUSES),
+      dueAt: isoDateTime.nullable(),
+    }),
+  ),
+  /** Steps a previous (or concurrent) request already resumed: nothing new was written for them. */
+  already: z.array(z.uuid()),
+});
+export type OutreachResumeResult = z.infer<typeof outreachResumeResult>;

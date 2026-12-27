@@ -393,7 +393,11 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
         leadId: task.leadId,
         step: task.step,
         subject: subject.slice(0, 200),
-        body: withSignature(parsed.body, built.value.ctx.settings.sequence.signature).slice(0, 12_000),
+        // With a writing method the signature is added when the message is rendered, so it is not stored twice.
+        body: (built.value.ctx.settings.writing
+          ? parsed.body
+          : withSignature(parsed.body, built.value.ctx.settings.sequence.signature)
+        ).slice(0, 12_000),
         reverted: false,
         seq,
         userId: task.requestedBy,

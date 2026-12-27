@@ -271,6 +271,9 @@ export async function updateLead(
     .for('update');
   if (!row) return { kind: 'not_found' };
   if (row.version !== input.version) return { kind: 'stale' };
+  // A lead in the Recycle Bin is read-only until it is restored.
+  if (row.deletedAt)
+    throw new Conflict('lead_in_recycle_bin', 'This lead is in the Recycle Bin. Restore it to edit it.');
   const record = recordFromRow(row);
   const changed: string[] = [];
   const { changes } = input;
@@ -349,13 +352,14 @@ export async function createManualLead(
     createdBy: string;
     sourceName: string;
   },
-): Promise<{ kind: 'created'; id: string } | { kind: 'exists'; id: string }> {
+): Promise<{ kind: 'created'; id: string } | { kind: 'exists'; id: string; deleted: boolean }> {
   // The same lock imports take, so a hand-added lead and an import cannot race on one address.
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`coldoutbox:leads:${input.workspaceId}`}))`);
-  const existing = await tx.execute<{ id: string }>(
-    sql`select id from coldoutbox.leads where workspace_id = ${input.workspaceId} and email_key = ${input.email.key}`,
+  const existing = await tx.execute<{ id: string; deleted: boolean }>(
+    sql`select id, deleted_at is not null as deleted from coldoutbox.leads
+         where workspace_id = ${input.workspaceId} and email_key = ${input.email.key}`,
   );
-  if (existing.rows[0]) return { kind: 'exists', id: existing.rows[0].id };
+  if (existing.rows[0]) return { kind: 'exists', id: existing.rows[0].id, deleted: existing.rows[0].deleted };
   const id = randomUUID();
   const values = Object.fromEntries(LEAD_TEXT_FIELDS.map((f) => [f, input.fields[f] ?? null])) as Record<
     LeadTextField,
@@ -412,6 +416,10 @@ export type BulkAction =
   | { type: 'remove_from_list'; listId: string }
   | { type: 'archive' }
   | { type: 'restore' }
+  /** Move to the Recycle Bin. Separate from Archive; see schema.ts (leads.deleted_at). */
+  | { type: 'delete' }
+  /** Bring back from the Recycle Bin, exactly as it was before (archived again if it was archived then). */
+  | { type: 'restore_deleted' }
   | { type: 'do_not_contact' };
 
 export const MAX_BULK = 25_000;
@@ -442,7 +450,12 @@ function changesSql(workspaceId: string, action: BulkAction) {
     case 'archive':
       return sql`l.archived_at is null`;
     case 'restore':
-      return sql`l.archived_at is not null`;
+      // The Recycle Bin has its own restore; restoring from the archive never touches a deleted lead.
+      return sql`l.archived_at is not null and l.deleted_at is null`;
+    case 'delete':
+      return sql`l.deleted_at is null`;
+    case 'restore_deleted':
+      return sql`l.deleted_at is not null`;
     case 'do_not_contact':
       return sql`not exists (select 1 from coldoutbox.suppressions s
         where s.workspace_id = l.workspace_id and s.email_hash = l.email_hash and s.withdrawn_at is null)`;
@@ -535,7 +548,7 @@ export async function applyBulk(
     selectionKey: string;
     actorUserId: string;
   },
-): Promise<BulkPreview & { changedIds: string[] }> {
+): Promise<BulkPreview & { changedIds: string[]; stopped?: StoppedSending }> {
   const { workspaceId, action } = input;
   await tx.execute(sql`set local lock_timeout = '5s'`);
   // Count before locking, so an oversized selection is refused without locking every row in it.
@@ -558,6 +571,7 @@ export async function applyBulk(
   const touch = sql`updated_at = now(), version = version + 1`;
   // Each statement returns the leads it really changed; those, and only those, get the change in their history.
   let changedRows: { id: string }[] = [];
+  let stopped: StoppedSending | null = null;
   const run = async (query: ReturnType<typeof sql>) => {
     changedRows = (await tx.execute<{ id: string }>(query)).rows;
   };
@@ -607,7 +621,32 @@ export async function applyBulk(
     case 'restore':
       // Restoring never lifts a do-not-contact entry: that list is separate from leads.
       await run(sql`update coldoutbox.leads set archived_at = null, archived_by = null, ${touch}
-        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is not null returning id`);
+        where workspace_id = ${workspaceId} and id = any(${set}) and archived_at is not null and deleted_at is null
+        returning id`);
+      break;
+    case 'delete': {
+      // A deleted lead is archived too, so every existing rule for archived leads (lists, counts,
+      // campaigns, eligibility, the dispatcher) keeps it out. Its open campaign steps are cancelled
+      // and its pending manual emails held in the same transaction; nothing already handed to the
+      // provider can be called back. Suppressions, history, conversations and memberships stay.
+      await run(sql`update coldoutbox.leads
+           set archived_before_delete = archived_at is not null,
+               archived_at = coalesce(archived_at, now()), archived_by = coalesce(archived_by, ${input.actorUserId}),
+               deleted_at = now(), deleted_by = ${input.actorUserId}, ${touch}
+         where workspace_id = ${workspaceId} and id = any(${set}) and deleted_at is null returning id`);
+      const deleted = changedRows.map((r) => r.id);
+      if (deleted.length > 0) stopped = await stopSendingTo(tx, workspaceId, deleted);
+      break;
+    }
+    case 'restore_deleted':
+      // Back exactly as it was: archived again if it was archived before it was deleted. Nothing that
+      // was cancelled or held restarts; sending again always needs a person's own action.
+      await run(sql`update coldoutbox.leads
+           set deleted_at = null, deleted_by = null,
+               archived_at = case when archived_before_delete then archived_at else null end,
+               archived_by = case when archived_before_delete then archived_by else null end,
+               archived_before_delete = false, ${touch}
+         where workspace_id = ${workspaceId} and id = any(${set}) and deleted_at is not null returning id`);
       break;
     case 'do_not_contact': {
       const hashes = await tx.execute<{ email_hash: string }>(
@@ -630,7 +669,119 @@ export async function applyBulk(
   }
   const changedIds = [...new Set(changedRows.map((r) => r.id))];
   // The count reported is what really changed, which can only be the previewed count or fewer.
-  return { ...preview, willChange: changedIds.length, unchanged: preview.matched - changedIds.length, changedIds };
+  return {
+    ...preview,
+    willChange: changedIds.length,
+    unchanged: preview.matched - changedIds.length,
+    changedIds,
+    ...(stopped ? { stopped } : {}),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Deleting leads: what it affects, and stopping their unsent messages
+// ---------------------------------------------------------------------------
+
+export interface DeletionImpact {
+  /** Draft or running campaigns the selected leads are in. */
+  campaigns: number;
+  runningCampaigns: number;
+  /** Campaign messages not handed to the provider yet (waiting, scheduled or on hold): cancelled. */
+  campaignMessages: number;
+  /** Confirmed manual emails to these addresses that have not gone out yet: put on hold. */
+  manualMessages: number;
+  /** Being handed to the provider right now: these cannot be called back. */
+  inFlight: number;
+}
+
+export interface StoppedSending {
+  cancelled: number;
+  held: number;
+  inFlight: number;
+}
+
+const OPEN_STATUSES = sql`('waiting', 'scheduled', 'held')`;
+
+/** What deleting these leads would change in sending, for the confirmation dialog. Read-only. */
+export async function deletionImpact(
+  tx: Transaction,
+  workspaceId: string,
+  selection: Selection,
+): Promise<DeletionImpact> {
+  const ids = sql`select l.id from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.deleted_at is null
+    and l.id in (${selectionSql(workspaceId, selection)})`;
+  const [row] = (
+    await tx.execute<{
+      campaigns: number;
+      running: number;
+      campaign_messages: number;
+      manual: number;
+      in_flight: number;
+    }>(sql`
+      with chosen as (${ids}),
+           hashes as (select l.email_hash from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.id in (select id from chosen))
+      select
+        (select count(distinct e.campaign_id)::int from coldoutbox.campaign_enrollments e
+           join coldoutbox.campaigns c on c.workspace_id = e.workspace_id and c.id = e.campaign_id
+          where e.workspace_id = ${workspaceId} and e.removed_at is null and c.status = 'draft'
+            and e.lead_id in (select id from chosen)) as campaigns,
+        (select count(distinct e.campaign_id)::int from coldoutbox.campaign_enrollments e
+           join coldoutbox.campaigns c on c.workspace_id = e.workspace_id and c.id = e.campaign_id
+          where e.workspace_id = ${workspaceId} and e.removed_at is null and c.status = 'draft' and c.run_state = 'running'
+            and e.lead_id in (select id from chosen)) as running,
+        (select count(*)::int from coldoutbox.send_intents i
+          where i.workspace_id = ${workspaceId} and i.kind = 'campaign' and i.status in ${OPEN_STATUSES}
+            and i.lead_id in (select id from chosen)) as campaign_messages,
+        (select count(*)::int from coldoutbox.send_intents i
+          where i.workspace_id = ${workspaceId} and i.kind = 'manual' and i.status in ('waiting', 'scheduled')
+            and i.email_hash in (select email_hash from hashes)) as manual,
+        (select count(*)::int from coldoutbox.send_intents i
+          where i.workspace_id = ${workspaceId} and i.kind in ('campaign', 'manual') and i.status = 'submitting'
+            and i.email_hash in (select email_hash from hashes)) as in_flight`)
+  ).rows;
+  return {
+    campaigns: row?.campaigns ?? 0,
+    runningCampaigns: row?.running ?? 0,
+    campaignMessages: row?.campaign_messages ?? 0,
+    manualMessages: row?.manual ?? 0,
+    inFlight: row?.in_flight ?? 0,
+  };
+}
+
+/**
+ * Stop what has not been sent to deleted leads, in the deleting transaction. Each intent row is
+ * updated only while it is still open, so a worker holding it (deciding or handing it over) is
+ * waited for, and one already handed over is left alone and reported as in flight.
+ */
+async function stopSendingTo(tx: Transaction, workspaceId: string, leadIds: string[]): Promise<StoppedSending> {
+  const set = uuidArray(leadIds);
+  const cancelled = await tx.execute<{ id: string; campaign_id: string; lead_id: string }>(sql`
+    update coldoutbox.send_intents set status = 'cancelled', reason = 'lead_deleted', reserved_at = null, updated_at = now()
+     where workspace_id = ${workspaceId} and kind = 'campaign' and status in ${OPEN_STATUSES} and lead_id = any(${set})
+     returning id, campaign_id, lead_id`);
+  const held = await tx.execute<{ id: string }>(sql`
+    update coldoutbox.send_intents set status = 'held', reason = 'lead_deleted', updated_at = now()
+     where workspace_id = ${workspaceId} and kind = 'manual' and status in ('waiting', 'scheduled')
+       and email_hash in (select email_hash from coldoutbox.leads where workspace_id = ${workspaceId} and id = any(${set}))
+     returning id`);
+  const stoppedIds = [...cancelled.rows.map((r) => r.id), ...held.rows.map((r) => r.id)];
+  if (stoppedIds.length > 0)
+    await tx.execute(sql`
+      delete from coldoutbox.send_schedule where workspace_id = ${workspaceId} and intent_id = any(${uuidArray(stoppedIds)})`);
+  // A cancelled sequence releases its outreach claim, as when the dispatcher cancels one, unless a
+  // message of it is still in flight or awaiting confirmation (that claim ends when its outcome is known).
+  if (cancelled.rows.length > 0)
+    await tx.execute(sql`
+      update coldoutbox.outreach_claims c set released_at = now(), release_reason = 'lead_deleted'
+       where c.workspace_id = ${workspaceId} and c.released_at is null and c.lead_id = any(${set})
+         and not exists (select 1 from coldoutbox.send_intents i
+           where i.workspace_id = c.workspace_id and i.campaign_id = c.campaign_id and i.lead_id = c.lead_id
+             and i.status in ('waiting', 'scheduled', 'held', 'submitting', 'accepted', 'unknown'))`);
+  const inFlight = await tx.execute<{ n: number }>(sql`
+    select count(*)::int as n from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and kind in ('campaign', 'manual') and status = 'submitting'
+       and email_hash in (select email_hash from coldoutbox.leads where workspace_id = ${workspaceId} and id = any(${set}))`);
+  return { cancelled: cancelled.rows.length, held: held.rows.length, inFlight: inFlight.rows[0]?.n ?? 0 };
 }
 
 // ---------------------------------------------------------------------------

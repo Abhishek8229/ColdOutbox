@@ -1,9 +1,10 @@
 import {
-  AI_FACT_FIELDS,
-  fieldLabel,
+  cleanSelection,
   linksIn,
+  maskWebsiteLink,
+  shareValues,
   stepTemplateFor,
-  type AiFactField,
+  structureStep,
   type DraftFact,
   type DraftInputSummary,
   type DraftRequest,
@@ -11,7 +12,7 @@ import {
 } from '@coldoutbox/core';
 import { approvedFactsFor, samplesByIds } from './ai.ts';
 import { evaluate, loadContext, type CampaignContext, type EvaluatedRecipient } from './campaign-evaluate.ts';
-import { getCampaign, type RecipientRow } from './campaigns.ts';
+import { getCampaign, recipientFactsOf } from './campaigns.ts';
 import type { Transaction } from './client.ts';
 
 /**
@@ -34,30 +35,6 @@ export interface DraftInput {
   initialSubject: string;
 }
 
-function fieldValue(r: RecipientRow, key: AiFactField): string | null {
-  const v = (x: string | null) => (x && x.trim() ? x.trim() : null);
-  switch (key) {
-    case 'first_name':
-      return v(r.firstName) ?? v(r.fullName)?.split(/\s+/)[0] ?? null;
-    case 'last_name':
-      return v(r.lastName);
-    case 'title':
-      return v(r.title);
-    case 'company':
-      return v(r.company);
-    case 'company_domain':
-      return v(r.companyDomain);
-    case 'website':
-      return v(r.website);
-    case 'city':
-      return v(r.city);
-    case 'country':
-      return v(r.country);
-    case 'industry':
-      return v(r.industry);
-  }
-}
-
 export async function buildDraftInput(
   tx: Transaction,
   input: { workspaceId: string; campaignId: string; leadId: string; step: SequenceStep },
@@ -73,12 +50,12 @@ export async function buildDraftInput(
   const s = r.steps.find((x) => x.step === input.step);
   if (!s) return { ok: false, problem: 'step_not_planned' };
   if (r.eligibility.status === 'blocked') return { ok: false, problem: 'blocked' };
-  const recipient: DraftFact[] = [];
-  for (const key of AI_FACT_FIELDS) {
-    if (!ai.allowedFields.includes(key)) continue;
-    const value = fieldValue(r.row, key);
-    if (value) recipient.push({ key, label: fieldLabel(key), value: value.slice(0, 200) });
-  }
+  // The same checks and formatting as an External AI export: only selected fields, contact details
+  // and secrets removed from every value, blocked names never shared (see core share.ts).
+  const recipient: DraftFact[] = shareValues(
+    recipientFactsOf(r.row),
+    cleanSelection({ fields: ai.allowedFields, extraFields: ai.extraFields ?? [] }),
+  ).map((v) => ({ key: v.key, label: v.label, value: v.value, ...(v.extra ? { extra: true } : {}) }));
   const companyKey = r.row.personal ? null : (r.row.companyGroup ?? r.row.companyKey);
   const facts =
     ctx.settings.research && companyKey
@@ -94,22 +71,43 @@ export async function buildDraftInput(
     title: x.title,
     body: x.body,
   }));
-  const template = stepTemplateFor(ctx.settings, input.step, r.variant ?? 'a');
-  const allowedLinks = [...new Set(linksIn(`${ai.brief}\n${template.body}\n${ctx.settings.sequence.signature}`))].slice(
+  const writing = ctx.settings.writing;
+  // With a writing method the structure guides the shape; the shared template is not used.
+  const template = writing
+    ? (structureStep(writing.structure, input.step) ?? { subject: '', body: '' })
+    : stepTemplateFor(ctx.settings, input.step, r.variant ?? 'a');
+  const brief = [writing?.background.trim() ?? '', ai.brief.trim()].filter(Boolean).join('\n\n').slice(0, 3_000);
+  const allowedLinks = [...new Set(linksIn(`${brief}\n${template.body}\n${ctx.settings.sequence.signature}`))].slice(
     0,
     10,
   );
   const initialSubject = r.steps.find((x) => x.step === 'initial')?.subject ?? '';
+  const index = r.steps.findIndex((x) => x.step === input.step);
+  const before = index > 0 ? r.steps[index - 1] : undefined;
+  // The sender's own website link never leaves for the writer: it sees {{portfolio_link}} instead.
+  const link = before?.attribution.url ?? null;
+  const previous =
+    writing && before?.edit && !before.edit.reverted
+      ? { subject: before.subject, body: maskWebsiteLink(before.body, link) }
+      : null;
   const request: DraftRequest = {
     step: input.step,
     purpose: ctx.settings.purpose,
-    brief: ai.brief,
+    brief,
     senderName: r.sender?.displayName ?? null,
     recipient,
     facts,
     samples,
     threadSubject: input.step === 'initial' ? null : initialSubject || null,
     allowedLinks,
+    ...(writing
+      ? {
+          structure: template.body.trim() ? template : null,
+          instructions: writing.instructions,
+          previous,
+          ...(ctx.settings.attribution?.enabled ? { websiteLink: true } : {}),
+        }
+      : {}),
   };
   return {
     ok: true,
@@ -122,7 +120,7 @@ export async function buildDraftInput(
       summary: {
         step: input.step,
         purpose: ctx.settings.purpose,
-        brief: ai.brief.trim().length > 0,
+        brief: brief.length > 0,
         recipient: recipient.map((f) => ({ key: f.key, label: f.label, value: f.value })),
         facts,
         samples: samples.map((x) => ({ id: x.id, title: x.title })),

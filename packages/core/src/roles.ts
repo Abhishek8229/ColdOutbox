@@ -89,6 +89,8 @@ export const PERMISSIONS = {
   'inbox.reply': ['owner', 'operator'],
   /** Send a manual inbox placement test to an authorized test address and record what was observed. */
   'placement.test': ['owner', 'operator'],
+  /** Write, schedule and send one manual email (Compose) from a mailbox the person may use. */
+  'compose.send': ['owner', 'operator'],
   /** See in-app notifications (replies, disconnected mailboxes, uncertain sends, safety pauses). */
   'notifications.view': ['owner', 'operator'],
   /** S07: campaign results and outcome counts. Contact lists inside results also need leads.view. */

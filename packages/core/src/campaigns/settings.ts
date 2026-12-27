@@ -1,4 +1,5 @@
 import { FOLLOW_UP_CHOICES, type FollowUpChoice, type SequenceStep, stepsFor } from '../leads/followups.ts';
+import { extraFieldsOf, normalizeWriting, type WritingSettings } from './writing.ts';
 
 /**
  * Campaign settings (S05): what a person edits in the campaign builder. Every
@@ -96,6 +97,13 @@ export interface CampaignSettings {
    */
   gradual?: GradualSending;
   /**
+   * Sending pattern: how planned send times are spread through each sending window. Absent for
+   * campaigns saved before it existed: they keep the original fixed pacing (the window divided by
+   * the mailbox's daily limit), so their schedules and approval fingerprints never change silently.
+   * New campaigns start with the randomized distribution.
+   */
+  pacing?: SendingPacing;
+  /**
    * S07, optional A/B test (2.12). Absent means no test. Each person is
    * assigned once to variant A (the messages above) or B (these texts) for
    * the whole sequence, by a stable hash of the experiment ID and the person,
@@ -110,6 +118,18 @@ export interface CampaignSettings {
   ai?: AiWriting;
   /** S07, optional company research (2.10). Absent means off. Chosen during setup. */
   research?: { enabled: true };
+  /**
+   * Final revamp: how this campaign's emails are written (Built-in AI, Manual or External AI).
+   * Absent for campaigns made before it existed: they keep one shared template. With a method,
+   * each person needs their own draft for every step; nothing falls back to a template.
+   */
+  writing?: WritingSettings;
+  /**
+   * Optional mailbox-specific website attribution. Absent means off (every campaign starts off;
+   * setting up a mailbox's link never turns it on). On: {{portfolio_link}} in a draft is filled with
+   * the website link of the mailbox that actually sends that message, before approval.
+   */
+  attribution?: { enabled: true };
 }
 
 export interface VariantText {
@@ -138,12 +158,31 @@ export const AI_FACT_FIELDS = [
   'city',
   'country',
   'industry',
+  // Added with Extra Information sharing. Order matters only for display; saved selections keep working.
+  'full_name',
+  'category',
+  'company_size',
+  'region',
+  'location',
+  /** A person's own LinkedIn profile: never a default, selected only explicitly with a notice. */
+  'linkedin',
 ] as const;
 export type AiFactField = (typeof AI_FACT_FIELDS)[number];
-export const AI_DEFAULT_FIELDS: AiFactField[] = ['first_name', 'company', 'title'];
+/** The essential fields, as for External AI. Saved selections keep exactly what they had. */
+export const AI_DEFAULT_FIELDS: AiFactField[] = [
+  'first_name',
+  'last_name',
+  'title',
+  'company',
+  'company_domain',
+  'website',
+  'industry',
+];
 
 export interface AiWriting {
   allowedFields: AiFactField[];
+  /** Extra Information labels the writer may see. Omitted when none, so older settings keep their fingerprint. */
+  extraFields?: string[];
   sampleIds: string[];
   /** The person's own facts about themselves and the offer. Never invented. */
   brief: string;
@@ -158,6 +197,48 @@ export interface GradualSending {
 }
 
 export const GRADUAL_LIMITS = { startMax: 200, stepMax: 50 } as const;
+
+export const SENDING_PATTERNS = ['randomized', 'fixed', 'custom'] as const;
+export type SendingPattern = (typeof SENDING_PATTERNS)[number];
+
+export interface SendingPacing {
+  pattern: SendingPattern;
+  /** Custom interval, in whole minutes. Kept when another pattern is chosen, so switching back restores it. */
+  minMinutes?: number;
+  maxMinutes?: number;
+}
+
+/**
+ * Interval bounds. The floor is the platform's minimum gap between two campaign messages from one
+ * mailbox; no pattern or custom value can go below it. The ceiling keeps values reasonable.
+ */
+export const PACING_LIMITS = { floorMinutes: 2, maxMinutes: 720, defaultMin: 10, defaultMax: 20 } as const;
+
+/** The pattern a newly created campaign starts with. */
+export const DEFAULT_PACING: SendingPacing = { pattern: 'randomized' };
+
+export const SENDING_PATTERN_TEXT: Record<SendingPattern, { label: string; badge: string | null; help: string }> = {
+  randomized: {
+    label: 'Randomized distribution',
+    badge: 'Recommended',
+    help: 'Spread your emails throughout the selected sending hours with slightly varied intervals.',
+  },
+  fixed: {
+    label: 'Fixed distribution',
+    badge: null,
+    help: 'Send emails at regular intervals throughout your selected sending hours.',
+  },
+  custom: {
+    label: 'Custom interval',
+    badge: 'Advanced',
+    help: 'Choose the minimum and maximum waiting time between emails.',
+  },
+};
+
+/** The stored custom interval, or the defaults when none was chosen yet. */
+export function customInterval(p: SendingPacing): { min: number; max: number } {
+  return { min: p.minMinutes ?? PACING_LIMITS.defaultMin, max: p.maxMinutes ?? PACING_LIMITS.defaultMax };
+}
 
 export type CampaignLimits = CampaignSettings['limits'];
 
@@ -331,6 +412,19 @@ export function normalizeSettings(input: unknown): CampaignSettings {
         }
       : null;
   // S07 options are kept only when switched on, for the same reason.
+  const pc = (s.pacing ?? null) as Record<string, unknown> | null;
+  const minutes = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v)
+      ? clampInt(v, PACING_LIMITS.floorMinutes, PACING_LIMITS.maxMinutes, PACING_LIMITS.defaultMin)
+      : undefined;
+  const pacing: SendingPacing | null =
+    pc && typeof pc === 'object' && SENDING_PATTERNS.includes(pc.pattern as SendingPattern)
+      ? {
+          pattern: pc.pattern as SendingPattern,
+          ...(minutes(pc.minMinutes) !== undefined ? { minMinutes: minutes(pc.minMinutes) } : {}),
+          ...(minutes(pc.maxMinutes) !== undefined ? { maxMinutes: minutes(pc.maxMinutes) } : {}),
+        }
+      : null;
   const ex = (s.experiment ?? null) as Record<string, unknown> | null;
   const variant = (v: unknown): VariantText => {
     const o = (v ?? {}) as Record<string, unknown>;
@@ -362,12 +456,16 @@ export function normalizeSettings(input: unknown): CampaignSettings {
           allowedFields: Array.isArray(a.allowedFields)
             ? AI_FACT_FIELDS.filter((f) => (a.allowedFields as unknown[]).includes(f))
             : [...AI_DEFAULT_FIELDS],
+          ...extraFieldsOf(a.extraFields),
           sampleIds: uniqueIds(a.sampleIds, MAX_SAMPLES_PER_CAMPAIGN),
           brief: text(a.brief, MAX_BRIEF),
         }
       : null;
   const r = (s.research ?? null) as Record<string, unknown> | null;
   const research = r && typeof r === 'object' && r.enabled === true;
+  const writing = normalizeWriting(s.writing);
+  const attrIn = (s.attribution ?? null) as Record<string, unknown> | null;
+  const attribution = attrIn !== null && typeof attrIn === 'object' && attrIn.enabled === true;
   return {
     purpose: line(s.purpose, 300),
     audience: { listIds: uniqueIds((s.audience as Record<string, unknown> | undefined)?.listIds, 50) },
@@ -395,9 +493,12 @@ export function normalizeSettings(input: unknown): CampaignSettings {
       companyDaily: limit('companyDaily'),
     },
     ...(gradual ? { gradual } : {}),
+    ...(pacing ? { pacing } : {}),
     ...(experiment ? { experiment } : {}),
     ...(ai ? { ai } : {}),
     ...(research ? { research: { enabled: true as const } } : {}),
+    ...(writing ? { writing } : {}),
+    ...(attribution ? { attribution: { enabled: true as const } } : {}),
   };
 }
 
@@ -497,7 +598,8 @@ export function settingsProblems(
       field: 'senders',
       message: 'Choose at least one sending mailbox. ColdOutbox never picks one for you.',
     });
-  for (const step of plannedSteps(s)) {
+  // With a writing method every person has their own draft; the shared template is not used.
+  for (const step of s.writing ? [] : plannedSteps(s)) {
     const t = stepTemplate(s, step);
     const label = step === 'initial' ? 'initial email' : step === 'follow_up_1' ? 'Follow-up 1' : 'Follow-up 2';
     if (step === 'initial' && !t.subject.trim())
@@ -506,7 +608,13 @@ export function settingsProblems(
       out.push({ section: 'messages', field: `${step}.body`, message: `Write the text of the ${label}.` });
   }
   const sch = s.schedule;
-  if (s.experiment) {
+  if (s.experiment && s.writing)
+    out.push({
+      section: 'messages',
+      field: 'experiment',
+      message: 'A/B testing compares two shared templates. Turn it off to send personalised drafts.',
+    });
+  if (s.experiment && !s.writing) {
     if (!plannedSteps(s).some((step) => variantDiffers(s, step)))
       out.push({
         section: 'messages',
@@ -531,6 +639,15 @@ export function settingsProblems(
       field: 'window',
       message: 'The sending window must end at least 30 minutes after it starts, on the same day.',
     });
+  if (s.pacing?.pattern === 'custom') {
+    const { min, max } = customInterval(s.pacing);
+    if (max < min)
+      out.push({
+        section: 'schedule',
+        field: 'pacing',
+        message: 'The maximum interval is shorter than the minimum. Make it equal or longer.',
+      });
+  }
   return out;
 }
 
@@ -541,9 +658,20 @@ export function changedSections(a: CampaignSettings, b: CampaignSettings): Build
   if (a.purpose !== b.purpose) out.push('details');
   if (!same(a.audience, b.audience)) out.push('audience');
   if (!same(a.senders, b.senders)) out.push('senders');
-  if (!same(a.sequence, b.sequence) || !same(a.experiment ?? null, b.experiment ?? null)) out.push('messages');
+  if (
+    !same(a.sequence, b.sequence) ||
+    !same(a.experiment ?? null, b.experiment ?? null) ||
+    !same(a.writing ?? null, b.writing ?? null) ||
+    !same(a.attribution ?? null, b.attribution ?? null)
+  )
+    out.push('messages');
   if (!same(a.ai ?? null, b.ai ?? null) || !same(a.research ?? null, b.research ?? null)) out.push('writing');
-  if (!same(a.schedule, b.schedule) || !same(a.limits, b.limits) || !same(a.gradual ?? null, b.gradual ?? null))
+  if (
+    !same(a.schedule, b.schedule) ||
+    !same(a.limits, b.limits) ||
+    !same(a.gradual ?? null, b.gradual ?? null) ||
+    !same(a.pacing ?? null, b.pacing ?? null)
+  )
     out.push('schedule');
   return out;
 }

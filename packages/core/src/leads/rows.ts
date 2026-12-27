@@ -1,5 +1,6 @@
 import {
   LEAD_TEXT_FIELDS,
+  MAX_CUSTOM_TOTAL,
   MAX_CUSTOM_VALUE,
   MAX_LIST_NAME,
   MAX_LISTS_PER_LEAD,
@@ -30,6 +31,7 @@ export type RowWarning =
   | 'priority_unrecognised'
   | 'history_unclear'
   | 'too_many_tags'
+  | 'extra_too_large'
   | 'short_row'
   | 'long_row'
   | 'name_too_long';
@@ -59,6 +61,8 @@ export interface LeadCandidate {
   history: Partial<Record<HistoryTarget, string>>;
   prior: PriorOutreach;
   custom: Record<string, string>;
+  /** A priority value that is not high, medium or low, exactly as written. Kept with the source record. */
+  priorityRaw: string | null;
   /** Unmapped columns kept with the source row when the person asked for it. */
   retained: Record<string, string>;
   linkedinKey: string | null;
@@ -139,6 +143,8 @@ export function readRow(
   const retained: Record<string, string> = {};
   let emailRaw = '';
   let priority: Priority | null = null;
+  let priorityRaw: string | null = null;
+  let customUsed = 0;
   let tags: string[] = [];
   let sourceName: string | null = null;
   let stageName: string | null = null;
@@ -155,7 +161,11 @@ export function readRow(
       if (options.retainUnmapped) {
         const v = presentText(cell);
         const header = headers[column];
-        if (v && header) retained[header] = truncate(v, MAX_CUSTOM_VALUE).value;
+        if (v && header) {
+          const t = truncate(v, MAX_CUSTOM_VALUE);
+          if (t.truncated) warnings.push(`truncated:${header}`);
+          retained[header] = t.value;
+        }
       }
       return;
     }
@@ -164,7 +174,13 @@ export function readRow(
       const label = customFieldLabel(m.customLabel ?? '');
       if (v && label) {
         const t = truncate(v, MAX_CUSTOM_VALUE);
-        if (t.truncated) warnings.push(`truncated:${label}`);
+        if (t.truncated) warnings.push(`truncated:custom:${label}`);
+        // One lead's Extra Information is bounded in size; a field beyond it is reported, not kept silently.
+        if (customUsed + label.length + t.value.length > MAX_CUSTOM_TOTAL) {
+          if (!warnings.includes('extra_too_large')) warnings.push('extra_too_large');
+          return;
+        }
+        customUsed += label.length + t.value.length;
         custom[label] = t.value;
       }
       return;
@@ -183,7 +199,10 @@ export function readRow(
       out[target as LeadTextField] = value;
     } else if (target === 'priority') {
       priority = parsePriority(value);
-      if (priority === null) warnings.push('priority_unrecognised');
+      if (priority === null) {
+        warnings.push('priority_unrecognised');
+        priorityRaw = value;
+      }
     } else if (target === 'tags') {
       const split = splitTags(value);
       tags = split.tags;
@@ -196,7 +215,8 @@ export function readRow(
       listNames = split.lists;
       if (split.dropped) warnings.push('name_too_long');
     } else if (target === 'source') {
-      sourceName = value.slice(0, 80);
+      if (value.length > 80) warnings.push('truncated:source');
+      sourceName = value.slice(0, 80).trim();
     } else if (target.startsWith('history.')) {
       history[target as HistoryTarget] = value;
     } else {
@@ -235,6 +255,7 @@ export function readRow(
     history,
     prior,
     custom,
+    priorityRaw,
     retained,
     linkedinKey: linkedinKey(out.linkedinUrl),
     warnings,

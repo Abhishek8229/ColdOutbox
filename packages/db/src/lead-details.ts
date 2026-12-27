@@ -16,6 +16,8 @@ export interface LeadSourceView {
   sourceName: string | null;
   importId: string | null;
   importFileName: string | null;
+  /** The list or campaign the import was started from, by its name at the time. */
+  importDestination: string | null;
   rowNumber: number | null;
   originalEmail: string;
   sourceRecordId: string | null;
@@ -86,7 +88,7 @@ export async function getLeadDetail(
       join coldoutbox.tags t on t.workspace_id = lt.workspace_id and t.id = lt.tag_id
      where lt.workspace_id = ${workspaceId} and lt.lead_id = ${leadId} order by t.name_key`);
   const sources = await tx.execute<LeadSourceView & Record<string, unknown>>(sql`
-    select r.id, s.name as "sourceName", r.import_id as "importId", i.file_name as "importFileName",
+    select r.id, s.name as "sourceName", r.import_id as "importId", i.file_name as "importFileName", coalesce(i.options->'destination'->>'listName', i.options->'destination'->>'campaignName') as "importDestination",
            r.row_number as "rowNumber", r.original_email as "originalEmail", r.source_record_id as "sourceRecordId",
            r.supplier_label as "supplierLabel", r.supplier_class as "supplierClass",
            to_char(r.supplier_checked_on, 'YYYY-MM-DD') as "supplierCheckedOn",
@@ -180,7 +182,10 @@ export async function getLeadDetail(
 
 export interface LeadFacets {
   active: number;
+  /** The Archive: archived, not in the Recycle Bin. */
   archived: number;
+  /** The Recycle Bin. */
+  deleted: number;
   attention: Record<string, number>;
   prior: Record<string, number>;
   supplier: Record<string, number>;
@@ -194,7 +199,8 @@ export async function leadFacets(tx: Transaction, workspaceId: string): Promise<
   const [base] = (
     await tx.execute<Record<string, number>>(sql`
       select count(*) filter (where archived_at is null)::int as active,
-             count(*) filter (where archived_at is not null)::int as archived,
+             count(*) filter (where archived_at is not null and deleted_at is null)::int as archived,
+             count(*) filter (where deleted_at is not null)::int as deleted,
              count(*) filter (where archived_at is null and is_shared)::int as shared,
              count(*) filter (where archived_at is null and is_disposable)::int as disposable,
              count(*) filter (where archived_at is null and company_match = 'mismatch')::int as company_mismatch,
@@ -296,6 +302,7 @@ export async function leadFacets(tx: Transaction, workspaceId: string): Promise<
   return {
     active: base?.active ?? 0,
     archived: base?.archived ?? 0,
+    deleted: base?.deleted ?? 0,
     attention,
     prior: Object.fromEntries(priorRows.rows.map((r) => [r.prior_state, r.n])),
     supplier: Object.fromEntries(supplierRows.rows.map((r) => [r.supplier_class, r.n])),
