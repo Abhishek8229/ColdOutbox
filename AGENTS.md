@@ -41,6 +41,7 @@ Never push directly to `main`, force-push, bypass protection, weaken tests, lowe
 - Name branches by purpose in lower case with hyphens: `feat/<area>-<topic>`, `fix/<topic>`, `docs/<topic>`, `ci/<topic>`. Give pull requests a plain title describing the change and a description with summary, migrations, safeguards, testing and known limitations.
 - Merge pull requests with a merge commit so their individual commits stay in `main`'s history. Do not squash a multi-commit pull request unless the owner asks.
 - Before merging, confirm that CI passed for the exact current pull request head and its merge result. Results from an older commit never count.
+- CI enforces the naming: `scripts/check-titles.ts` (docs job) refuses pull request titles, manual run summaries and commit subjects that are longer than 72 characters or span several lines, and commit subjects that are not Conventional Commits. Merge with the pull request title only; never put a description in a merge commit title.
 
 ## Non-negotiable product behavior
 

@@ -1,13 +1,14 @@
 name: ColdOutbox — Continuous Integration
-# Pull requests show their number and title, pushes to main the merged commit, and manual runs the summary
-# given when starting them (or the branch). Job IDs and the required 'gate' check name stay unchanged.
+# Pull requests show their number and title, manual runs the summary given when starting them (or the
+# branch). Pushes return a single space, so GitHub uses its default: the first line of the commit message.
+# Commit descriptions never appear. Titles and commit subjects are checked in the docs job (at most 72
+# characters, one line). Job IDs and the required 'gate' check name stay unchanged.
 run-name: >-
   ${{ github.event_name == 'pull_request'
   && format('PR #{0} — {1}', github.event.pull_request.number, github.event.pull_request.title)
-  || github.event_name == 'push'
-  && format('Validate main: {0}', github.event.head_commit.message)
-  || inputs.summary
-  || format('Validate {0}', github.ref_name) }}
+  || github.event_name == 'workflow_dispatch'
+  && (inputs.summary || format('Validate {0}', github.ref_name))
+  || ' ' }}
 
 on:
   push:
@@ -38,6 +39,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -45,6 +47,13 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm docs:check
+      - name: Check run, pull request and commit titles
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          RUN_SUMMARY: ${{ inputs.summary }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-titles.ts
 
   quality:
     name: Code Quality and Type Checking
