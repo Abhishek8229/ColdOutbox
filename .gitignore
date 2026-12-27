@@ -17,6 +17,12 @@ Cold-Email-Platform-Features.docx
 *leads*.csv
 # Intentionally generated synthetic fixtures are allowed.
 !tests/fixtures/**
+# The owner's own simulated development mailboxes (pnpm dev:mailboxes). Copy
+# dev-mailboxes.example.json to create it; it stays on this machine like .env.
+dev-mailboxes.local.json
+*.local.json
+# Personal design reference material (screenshots and archives of other products).
+/Image ref/
 
 # Environment files and credentials
 .env

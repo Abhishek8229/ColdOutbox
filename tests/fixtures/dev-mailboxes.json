@@ -1,0 +1,5 @@
+{
+  "displayName": "Sam Fixture",
+  "domains": ["one-dev.test", "two-dev.test", "three-dev.test"],
+  "localParts": ["sam", "hello", "contact"]
+}
