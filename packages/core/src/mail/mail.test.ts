@@ -221,6 +221,7 @@ describe('retries', () => {
     expect([1, 2, 3, 7, 20].map((n) => retryDelaySeconds(n))).toEqual([60, 120, 240, 3600, 3600]);
     expect(retryDelaySeconds(1, 120)).toBe(120);
     expect(retryDelaySeconds(1, 5)).toBe(30);
-    expect(retryDelaySeconds(1, 99_999)).toBe(3600);
+    expect(retryDelaySeconds(1, 7200)).toBe(7200);
+    expect(retryDelaySeconds(1, 999_999)).toBe(86_400);
   });
 });
