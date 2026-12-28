@@ -1006,7 +1006,8 @@ export async function insertDecisions(
   campaignId: string,
   userId: string,
   decisions: NewDecision[],
-): Promise<void> {
+): Promise<string[]> {
+  const ids: string[] = [];
   for (let i = 0; i < decisions.length; i += 200) {
     const chunk = decisions.slice(i, i + 200);
     const values = chunk.map(
@@ -1015,12 +1016,55 @@ export async function insertDecisions(
         ${d.recipientEmail ?? null}, ${d.subject ?? null}, ${d.body ?? null}, ${d.audienceCount ?? null},
         ${d.note ?? null}, ${userId})`,
     );
-    await tx.execute(sql`
+    const inserted = await tx.execute<{ id: string }>(sql`
       insert into coldoutbox.campaign_decisions
         (workspace_id, campaign_id, scope, decision, mode, seq, revision, fingerprint, lead_id, step, batch_id,
          sender_email, recipient_email, subject, body, audience_count, note, decided_by)
-      values ${sql.join(values, sql`, `)}`);
+      values ${sql.join(values, sql`, `)}
+      returning id`);
+    ids.push(...inserted.rows.map((r) => r.id));
   }
+  return ids;
+}
+
+/** Record the version of every planned message that a plan approval covers. */
+export async function insertPlanDrafts(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  decisionId: string,
+  drafts: { leadId: string; step: SequenceStep; fingerprint: string }[],
+): Promise<void> {
+  for (let i = 0; i < drafts.length; i += 5000) {
+    const rows = JSON.stringify(drafts.slice(i, i + 5000));
+    await tx.execute(sql`
+      insert into coldoutbox.campaign_plan_drafts (workspace_id, campaign_id, decision_id, lead_id, step, fingerprint)
+      select ${workspaceId}, ${campaignId}, ${decisionId}, d."leadId", d.step, d.fingerprint
+        from jsonb_to_recordset(${rows}::jsonb) as d("leadId" uuid, step text, fingerprint text)`);
+  }
+}
+
+/**
+ * The approved versions of a plan decision, keyed `lead|step`, for the given people or everyone. Null when the
+ * decision recorded none (approved before versions were recorded).
+ */
+export async function planDraftFingerprints(
+  tx: Transaction,
+  workspaceId: string,
+  decisionId: string,
+  leadIds?: string[],
+): Promise<Map<string, string> | null> {
+  const only = leadIds ? sql`and lead_id = any(${uuidArray(leadIds)})` : sql``;
+  const rows = await tx.execute<{ lead_id: string; step: string; fingerprint: string }>(sql`
+    select lead_id, step, fingerprint from coldoutbox.campaign_plan_drafts
+     where workspace_id = ${workspaceId} and decision_id = ${decisionId} ${only}`);
+  if (rows.rows.length === 0) {
+    const any = await tx.execute(sql`
+      select 1 from coldoutbox.campaign_plan_drafts
+       where workspace_id = ${workspaceId} and decision_id = ${decisionId} limit 1`);
+    if (any.rows.length === 0) return null;
+  }
+  return new Map(rows.rows.map((r) => [`${r.lead_id}|${r.step}`, r.fingerprint]));
 }
 
 export interface AckRow {

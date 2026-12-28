@@ -36,7 +36,7 @@ Each campaign chooses its own mode; two campaigns in one workspace can differ.
 | ----------------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Individual, the default | One exact draft: step, delay, sender, recipient, subject and body (SHA-256 fingerprint).                  | Any change to those, including a change that is undone later.                                                           |
 | Batch                   | Exactly the selected versions, with the selected, left-out and remaining counts shown before confirming.  | Same as individual. One changed draft in the selection refuses the whole request.                                       |
-| Campaign                | The frozen plan: audience, senders, purpose, messages, follow-ups, schedule and limits (one fingerprint). | Any change to the plan, including adding a person. Hand-edited drafts are outside the plan and need their own approval. |
+| Campaign                | The frozen plan: audience, senders, purpose, messages, follow-ups, schedule and limits (one fingerprint). | Any change to the plan, including adding a person. Each approval records the exact version of every message: a later change that alters one person's message (their details, a mailbox's website link) returns only that message for review. Hand-edited drafts are outside the plan and need their own approval. |
 
 Rules that apply in every mode:
 

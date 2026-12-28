@@ -763,6 +763,8 @@ export const planView = z.object({
     followUps: z.number().int(),
     senders: z.number().int(),
     editedDrafts: z.number().int(),
+    /** Messages changed since the plan was approved and not reviewed again. */
+    changedSinceApproval: z.number().int(),
     schedule: z.string(),
   }),
 });

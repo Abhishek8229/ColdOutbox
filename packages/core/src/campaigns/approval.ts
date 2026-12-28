@@ -13,8 +13,9 @@ import type { ApprovalMode } from './settings.ts';
  *
  * - individual / batch: one exact message (step, delay, sender, recipient,
  *   subject and body, by fingerprint) approved by a person.
- * - campaign: the frozen plan (by fingerprint) approved by a person. A draft
- *   edited by hand is outside the plan and needs its own approval.
+ * - campaign: the frozen plan (by fingerprint) approved by a person, for the
+ *   exact message versions it covered. A draft edited by hand, or changed since
+ *   (a person's details, a mailbox's link), needs its own approval.
  * - Changing the mode starts approvals again; earlier decisions stay in the
  *   history but no longer count.
  * - Approval never overrides eligibility or a safety rule.
@@ -37,6 +38,8 @@ export interface DraftState {
   blocked: boolean;
   /** Advisory warnings for this version that nobody acknowledged yet. */
   openWarnings: number;
+  /** campaign mode: the plan is approved, but not for this version of the message. */
+  outsidePlan?: boolean;
 }
 
 export const DRAFT_APPROVAL_STATES = [
@@ -83,7 +86,8 @@ export function draftApprovalState(
   const applies = latest !== null && decisionApplies(latest, draft, ctx);
   if (applies && latest.decision === 'rejected') return 'rejected';
   if (applies && latest.decision === 'approved') return 'approved';
-  if (ctx.mode === 'campaign' && !draft.edited && ctx.planApproved && draft.openWarnings === 0) return 'approved';
+  const byPlan = ctx.mode === 'campaign' && ctx.planApproved && !draft.edited && !draft.outsidePlan;
+  if (byPlan && draft.openWarnings === 0) return 'approved';
   if (draft.openWarnings > 0) return 'needs_acknowledgment';
   return 'awaiting';
 }
@@ -98,9 +102,9 @@ export function approvalBlocker(state: DraftApprovalState): string | null {
 }
 
 /** Which approval actions a campaign's mode accepts. */
-export function modeAccepts(mode: ApprovalMode, action: 'single' | 'batch' | 'plan', edited: boolean): boolean {
+export function modeAccepts(mode: ApprovalMode, action: 'single' | 'batch' | 'plan', outsidePlan: boolean): boolean {
   if (mode === 'individual') return action === 'single';
   if (mode === 'batch') return action === 'single' || action === 'batch';
-  // Campaign approval covers drafts inside the plan; hand-edited drafts are approved one by one.
-  return action === 'plan' || (action === 'single' && edited);
+  // Campaign approval covers drafts inside the plan; edited or changed drafts are approved one by one.
+  return action === 'plan' || (action === 'single' && outsidePlan);
 }

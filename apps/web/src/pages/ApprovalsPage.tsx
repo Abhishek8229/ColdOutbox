@@ -566,7 +566,14 @@ function PlanApproval({
       {p.approved ? (
         <p className="notice notice--ok">
           Approved by {p.approved.decidedBy ?? 'a member'} on {formatDateTime(p.approved.decidedAt)}. Any change to the
-          audience, senders, messages, follow-ups, schedule or limits returns it for approval.
+          audience, senders, messages, follow-ups, schedule or limits returns it for approval. A change to one person's
+          details or a mailbox's link returns that person's message for review.
+        </p>
+      ) : null}
+      {p.approved && p.summary.changedSinceApproval > 0 ? (
+        <p className="notice notice--warn">
+          {plural(p.summary.changedSinceApproval, 'message', 'messages')} changed since this approval and will not be
+          sent. Review them below, or approve the plan again.
         </p>
       ) : p.staleApproval ? (
         <p className="notice notice--warn">

@@ -120,6 +120,7 @@ import {
   workspaceLeadIds,
   insertCampaign,
   insertDecisions,
+  insertPlanDrafts,
   insertEdit,
   listCampaigns,
   listMemberIds,
@@ -815,11 +816,15 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
     ctx.approval.planApproved && latest
       ? { decidedAt: iso(latest.decidedAt), decidedBy: latest.decidedByName, revision: latest.revision }
       : null;
+  // Messages whose content changed since the plan was approved and that nobody reviewed again.
+  const changed = evaluated
+    .filter((r) => r.eligibility.status !== 'blocked')
+    .reduce((n, r) => n + r.steps.filter((s) => s.changedSincePlan && s.state !== 'approved').length, 0);
   return {
     revision: c.revision,
     mode: c.approvalMode,
     fingerprint: ctx.planFingerprint,
-    approvable: blockers.length === 0 && !ctx.approval.planApproved,
+    approvable: blockers.length === 0 && (!ctx.approval.planApproved || changed > 0),
     blockers,
     approved,
     staleApproval:
@@ -836,6 +841,7 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
       followUps: ctx.settings.sequence.followUps,
       senders: ctx.senderIds.length,
       editedDrafts: evaluated.reduce((n, r) => n + r.steps.filter((s) => s.edited).length, 0),
+      changedSinceApproval: changed,
       schedule: scheduleText(ctx.settings),
     },
   };
@@ -2016,7 +2022,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const plan = planFor(ctx, evaluated);
         if (!plan.approvable)
           throw new AppError('cannot_approve', plan.blockers[0] ?? 'This plan is already approved.', 409);
-        await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
+        const [decisionId] = await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
           {
             scope: 'plan',
             decision: 'approved',
@@ -2027,6 +2033,15 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             audienceCount: evaluated.length,
           },
         ]);
+        await insertPlanDrafts(
+          tx,
+          access.workspaceId,
+          campaign.id,
+          decisionId ?? '',
+          evaluated.flatMap((r) =>
+            r.steps.map((s) => ({ leadId: r.row.leadId, step: s.step, fingerprint: s.fingerprint })),
+          ),
+        );
         await campaignActivity(
           tx,
           request,

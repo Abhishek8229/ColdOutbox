@@ -75,7 +75,7 @@ each mailbox's link next to its recipients (and daily limit in Step 5).
 
 The filled link is part of the message text, so the approval fingerprint
 covers it. A changed sender, a changed link or switching the option returns
-only the affected drafts for approval; a draft back to exactly the approved
+only the affected drafts for approval, in every approval mode; a draft back to exactly the approved
 text counts as approved again. A placeholder without the sender's own link (the
 option is off, or the mailbox has no link) makes the draft incomplete, so it
 cannot be approved or sent. Another mailbox's link (a `ref` link to a

@@ -76,6 +76,7 @@ describe('migrations on a fresh database', () => {
       'campaign_draft_edits',
       'campaign_enrollments',
       'campaign_external_batches',
+      'campaign_plan_drafts',
       'campaign_revisions',
       'campaign_variant_assignments',
       'campaigns',

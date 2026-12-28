@@ -39,6 +39,7 @@ import {
   latestEdits,
   latestMessageDecisions,
   latestPlanDecision,
+  planDraftFingerprints,
   senderAssignment,
   senderMailboxes,
   variantAssignments,
@@ -108,6 +109,8 @@ export interface EvaluatedStep {
   findings: (QualityFinding & { acknowledged: boolean })[];
   issues: TemplateIssue[];
   state: DraftApprovalState;
+  /** Campaign approval: the plan is approved but this message is not the version it covered. */
+  changedSincePlan: boolean;
   latest: DecisionRow | null;
   changedSeq: number;
   /**
@@ -307,6 +310,14 @@ export async function evaluate(
   const scope = options.leadIds && options.leadIds.length < 200 ? options.leadIds : undefined;
   const edits = await latestEdits(tx, c.workspaceId, c.id, scope);
   const decisions = await latestMessageDecisions(tx, c.workspaceId, c.id, scope);
+  // Which exact versions an approved plan covered. Plans approved before versions were recorded keep counting
+  // only for campaigns already launched, whose queued messages are held by their own fingerprints.
+  const planned =
+    ctx.approval.planApproved && ctx.latestPlan
+      ? await planDraftFingerprints(tx, c.workspaceId, ctx.latestPlan.id, scope)
+      : null;
+  const coveredByPlan = (leadId: string, step: SequenceStep, fingerprint: string): boolean =>
+    planned ? planned.get(`${leadId}|${step}`) === fingerprint : c.launchedAt !== null;
   const editMap = new Map(edits.map((e) => [`${e.leadId}|${e.step}`, e]));
   const decisionMap = new Map(decisions.map((d) => [`${d.leadId ?? ''}|${d.step ?? ''}`, d]));
   const marks = c.marks;
@@ -409,8 +420,9 @@ export async function evaluate(
       const changedSeq = Math.max(marks[step] ?? 0, r.addedSeq, rawEdit?.seq ?? 0, marks.reset ?? 0);
       const latest = decisionMap.get(`${r.leadId}|${step}`) ?? null;
       const complete = draft.missing.length === 0 && issues.length === 0 && linkProblems.length === 0;
+      const outsidePlan = ctx.approval.planApproved && !coveredByPlan(r.leadId, step, fp);
       const state = draftApprovalState(
-        { step, fingerprint: fp, changedSeq, edited: edit !== null, complete, blocked, openWarnings },
+        { step, fingerprint: fp, changedSeq, edited: edit !== null, complete, blocked, openWarnings, outsidePlan },
         latest
           ? { decision: latest.decision, fingerprint: latest.fingerprint, seq: latest.seq, mode: latest.mode }
           : null,
@@ -429,6 +441,7 @@ export async function evaluate(
         findings,
         issues,
         state,
+        changedSincePlan: outsidePlan && edit === null,
         latest,
         changedSeq,
         attribution,
@@ -468,11 +481,11 @@ export function approvalCheck(
   const s = r.steps.find((x) => x.step === step);
   if (!s) return 'This step is not part of the campaign’s plan.';
   if (ctx.campaign.status !== 'draft') return 'The campaign is archived. Restore it first.';
-  if (!modeAccepts(ctx.campaign.approvalMode, action, s.edited)) {
+  if (!modeAccepts(ctx.campaign.approvalMode, action, s.edited || s.changedSincePlan)) {
     return ctx.campaign.approvalMode === 'individual'
       ? 'This campaign uses individual approval: approve each draft on its own.'
       : ctx.campaign.approvalMode === 'campaign'
-        ? 'This campaign uses campaign approval: approve the plan. Only hand-edited drafts are approved one by one.'
+        ? 'This campaign uses campaign approval: approve the plan. Only hand-edited drafts, and messages that changed since the plan was approved, are approved one by one.'
         : 'This approval mode does not accept that action.';
   }
   if (r.eligibility.status === 'blocked')

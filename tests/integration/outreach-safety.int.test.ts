@@ -379,3 +379,85 @@ describe('a warning on a rejected draft', () => {
     expect((await approve()).status).toBe(200);
   });
 });
+
+describe('a message that changes after the campaign plan is approved', () => {
+  const states = async (base: string, ids: string[]) =>
+    Promise.all(
+      ids.map(async (id) => {
+        const d = (await world.ok('GET', `${base}/drafts/${id}`)) as { steps: { state: string }[] };
+        return d.steps[0]?.state;
+      }),
+    );
+
+  async function approved(name: string, body: string, prepare?: (base: string) => Promise<void>) {
+    const ids = [
+      await world.addLead(`x@${name}-co.test`, { firstName: 'Xa', company: 'Xco' }),
+      await world.addLead(`y@${name}-co.test`, { firstName: 'Ya', company: 'Yco' }),
+    ];
+    const c = await world.campaign({
+      name,
+      leadIds: ids,
+      mailboxes: [ONE, 'two@alpha.test'],
+      followUps: 0,
+      body,
+    });
+    await prepare?.(c.base);
+    expect((await world.permit(c.base)).status).toBe(200);
+    await world.acknowledgeTemplates(c.base);
+    const approval = await world.approvePlan(c.base);
+    expect(approval.status, JSON.stringify(approval.body)).toBe(200);
+    return { ...c, ids };
+  }
+
+  it('returns only the changed person to review and does not send the unreviewed text', async () => {
+    const c = await approved('field', 'Hi {{first_name}}, a note about {{company}}.');
+    const lead = await world.ok('GET', `/leads/${c.ids[0]}`);
+    await world.ok('PATCH', `/leads/${c.ids[0]}`, { version: lead.version, fields: { company: 'Renamed Co' } });
+    expect(await states(c.base, c.ids)).toEqual(['awaiting', 'approved']);
+    const plan = await world.ok('GET', `${c.base}/plan`);
+    expect(plan.summary.changedSinceApproval).toBe(1);
+    expect(plan.approvable).toBe(true);
+    // Launch takes only the approved person.
+    expect((await world.launch(c.base)).status).toBe(200);
+    const bodies = await world.sql<{ body: string }>(
+      'select body from coldoutbox.send_intents where campaign_id = $1',
+      [c.id],
+    );
+    expect(bodies.map((b) => b.body).join(' ')).not.toContain('Renamed Co');
+    expect(bodies).toHaveLength(1);
+    // Reviewing the changed message one by one approves it.
+    const d = await world.ok('GET', `${c.base}/drafts/${c.ids[0]}`);
+    expect(d.steps[0].canApprove).toBe(true);
+    await world.ok('POST', `${c.base}/drafts/${c.ids[0]}/initial/decision`, {
+      decision: 'approved',
+      fingerprint: d.steps[0].fingerprint,
+    });
+    expect(await states(c.base, c.ids)).toEqual(['approved', 'approved']);
+  });
+
+  it('keeps unaffected drafts approved when one mailbox link changes', async () => {
+    const link = (mailbox: string, code: string) =>
+      world.ok('PUT', `/website/mailboxes/${world.mailbox(mailbox)}/link`, {
+        url: `https://portfolio.example/?ref=${code}`,
+      });
+    await link(ONE, 'a1');
+    await link('two@alpha.test', 'a2');
+    const c = await approved('links', 'Hi {{first_name}}, my work: {{portfolio_link}}', async (base) => {
+      const d = await world.ok('GET', base);
+      await world.ok('PUT', base, {
+        expectedRevision: d.revision,
+        name: d.name,
+        settings: { ...d.settings, attribution: { enabled: true } },
+      });
+    });
+    await link(ONE, 'z9');
+    expect((await states(c.base, c.ids)).sort()).toEqual(['approved', 'awaiting']);
+    expect((await world.launch(c.base)).status).toBe(200);
+    const bodies = await world.sql<{ body: string }>(
+      'select body from coldoutbox.send_intents where campaign_id = $1',
+      [c.id],
+    );
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.body).toContain('ref=a2');
+  });
+});

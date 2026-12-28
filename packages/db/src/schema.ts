@@ -1824,6 +1824,38 @@ export const campaignDecisions = appSchema.table(
 );
 
 /**
+ * The exact version of every planned message when a campaign plan was approved. The approval covers only these:
+ * a message whose content changed since (a person's details, a mailbox's link) needs review again, and
+ * unchanged messages keep their approval. Append-only, like the decision it belongs to.
+ */
+export const campaignPlanDrafts = appSchema.table(
+  'campaign_plan_drafts',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    decisionId: uuid('decision_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>().notNull(),
+    fingerprint: text('fingerprint').notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'campaign_plan_drafts_pk', columns: [table.decisionId, table.leadId, table.step] }),
+    foreignKey({
+      name: 'campaign_plan_drafts_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_plan_drafts_decision_fk',
+      columns: [table.decisionId],
+      foreignColumns: [campaignDecisions.id],
+    }),
+    check('campaign_plan_drafts_step_check', inList('step', SEQUENCE_STEP_VALUES)),
+    check('campaign_plan_drafts_fingerprint_check', sha256Hex('fingerprint')),
+  ],
+);
+
+/**
  * "I reviewed this warning" for one rule on one exact version (2.14): a step's
  * template (lead_id null) or one person's hand-edited draft. Changing the text
  * changes the fingerprint, so the warning is asked again.
