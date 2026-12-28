@@ -176,7 +176,7 @@ const sameLink = (a: string, b: string): boolean => {
   return x !== null && y !== null && x.href.toLowerCase() === y.href.toLowerCase();
 };
 
-export type WebsiteLinkProblem = 'website_link_repeated' | 'website_link_foreign';
+export type WebsiteLinkProblem = 'website_link_repeated' | 'website_link_foreign' | 'website_link_missing';
 
 /**
  * Problems of a rendered message's website links. `own` is the sending

@@ -376,8 +376,10 @@ export const MISSING_LABEL = (field: string): string =>
             ? 'Website link of the sending mailbox'
             : field === 'website_link_repeated'
               ? 'Website link used only once'
-              : field === 'website_link_foreign'
-                ? 'Only this mailbox’s own website link'
-                : field.startsWith('custom.')
-                  ? `Custom field "${field.slice(7)}"`
-                  : ((PLACEHOLDER_LABELS as Record<string, string | undefined>)[field] ?? field);
+              : field === 'website_link_missing'
+                ? 'Website link in the first email'
+                : field === 'website_link_foreign'
+                  ? 'Only this mailbox’s own website link'
+                  : field.startsWith('custom.')
+                    ? `Custom field "${field.slice(7)}"`
+                    : ((PLACEHOLDER_LABELS as Record<string, string | undefined>)[field] ?? field);

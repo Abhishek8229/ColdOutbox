@@ -181,6 +181,11 @@ export function MessagePreview({
               own.
             </p>
           ) : null}
+          {attribution.problems.includes('website_link_missing') ? (
+            <p className="mailbox__problem">
+              Website attribution is on, but this first email has no link. Add {'{{portfolio_link}}'} once.
+            </p>
+          ) : null}
           {attribution.problems.includes('website_link_repeated') ? (
             <p className="mailbox__problem">The website link appears more than once. Keep it once.</p>
           ) : null}

@@ -18,6 +18,7 @@ import {
   stepTemplateFor,
   templateIssues,
   variantDiffers,
+  countWebsitePlaceholders,
   websiteLinkProblems,
   withoutPlaceholders,
   type ApprovalContext,
@@ -376,6 +377,9 @@ export async function evaluate(
       const ownLink = sender ? (ctx.attribution.links.get(sender.id) ?? null) : null;
       const url = ctx.attribution.on ? ownLink : null;
       const linkProblems = websiteLinkProblems(draft.body, ownLink, ctx.attribution.hosts);
+      // With attribution on, the first email carries the mailbox's link; a draft without it waits.
+      if (step === 'initial' && url !== null && linkProblems.length === 0 && !draft.body.includes(url))
+        if (countWebsitePlaceholders(draft.body) === 0) linkProblems.push('website_link_missing');
       const attribution = {
         url,
         used: url !== null && draft.body.includes(url),

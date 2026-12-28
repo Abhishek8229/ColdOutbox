@@ -62,6 +62,9 @@ When it is on:
 - For your own structures, an editable suggested sentence can be added.
   Manual drafts have **Insert website link** at the cursor.
 - Drafts written before keep their text. Nothing is rewritten or regenerated.
+- The first email needs the link. A draft without it (for example one written
+  before) is incomplete and waits until the placeholder is added or the option
+  is turned off.
 
 ## How the right link reaches each person
 

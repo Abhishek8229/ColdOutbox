@@ -438,6 +438,8 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       if (r.sender?.id !== intent.mailboxId)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sender_changed' }) };
       const step = r.steps.find((s) => s.step === intent.step);
+      if (step && step.attribution.problems.length > 0)
+        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'website_link_changed' }) };
       if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'approval_changed' }) };
       // Mailbox website attribution: the approved text is sent as written (plain text, no rewriting). The

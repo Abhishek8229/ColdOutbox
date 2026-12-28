@@ -335,3 +335,25 @@ describe('campaign attribution on', () => {
     expect(row).toEqual({ status: 'held', reason: 'website_link_changed' });
   });
 });
+
+describe('a first email without the link', () => {
+  it('is incomplete while attribution is on, as the requirement says a missing link holds', async () => {
+    const lead = await call('POST', ws('/leads'), { email: 'nolink@person.test', fields: { firstName: 'Noa' } });
+    const created = await call('POST', ws('/campaigns'), { name: 'No link' });
+    campaignId = campaignDetail.parse(created.json()).id;
+    const d = await detail();
+    await call('POST', `${base()}/audience`, {
+      expectedRevision: d.revision,
+      addLeadIds: [lead.json<{ id: string }>().id],
+    });
+    const saved = await save((next) => {
+      next.senders.mailboxIds = [box[BOXES[0]] ?? ''];
+      next.sequence.followUps = 0;
+      next.sequence.initial = { subject: 'Hello', body: 'Hi {{first_name}}, a note without a link.' };
+      next.attribution = { ...next.attribution, enabled: true };
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const s = await draft(lead.json<{ id: string }>().id);
+    expect(s.s.missing.map((m) => m.field)).toContain('website_link_missing');
+  });
+});
