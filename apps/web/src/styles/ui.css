@@ -456,7 +456,8 @@ legend {
   border-color: color-mix(in oklab, var(--color-accent) 22%, transparent);
 }
 .badge[data-tone='muted'] {
-  color: var(--color-muted);
+  /* The muted colour fell under 4.5:1 on tinted headings. */
+  color: var(--color-ink-2);
   background: transparent;
 }
 .badge__sub {

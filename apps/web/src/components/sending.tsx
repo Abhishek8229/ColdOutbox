@@ -246,7 +246,7 @@ export function StoppedBanner({ workspace }: { workspace: WorkspaceDetail }) {
               <li>{plural(preview.data.scheduled, 'scheduled message')} go back on the schedule.</li>
               <li>{plural(preview.data.held, 'message')} on hold stay held until their reason is resolved.</li>
               <li>{plural(preview.data.unknown, 'uncertain message')} stay held and are never resent.</li>
-              <li>{plural(preview.data.runningCampaigns, 'campaign')} are set to send.</li>
+              <li>{plural(preview.data.runningCampaigns, 'campaign is', 'campaigns are')} set to send.</li>
             </ul>
             <p className="faint">{preview.data.explanation}</p>
           </>

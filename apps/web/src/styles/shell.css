@@ -1250,11 +1250,15 @@ a.note__title:hover {
   .utility__button {
     width: 34px;
   }
+  /* Phones keep the stop, theme, notifications, credits and profile, so the send count is never covered;
+   * the bin and activity history are one tap away in the drawer's More group. */
+  .topbar__utilities a.utility__button {
+    display: none;
+  }
 }
 @media (max-width: 24rem) {
-  /* The narrowest phones keep the stop, theme, notifications, credits and profile; the bin and
-   * activity history stay one tap away in the drawer's More group. */
-  .topbar__utilities a.utility__button {
+  /* The menu button opens the drawer, which carries the home link. */
+  .topbar .topbar__brand {
     display: none;
   }
 }
