@@ -1322,3 +1322,28 @@ export async function assignVariantOnce(
        and experiment_id = ${input.experimentId} and lead_id = ${input.leadId}`);
   return rows.rows[0]?.variant ?? input.variant;
 }
+
+/** The named source each lead first came from, with the earliest date added, largest groups first. */
+export async function leadSourceBreakdown(
+  tx: Transaction,
+  workspaceId: string,
+  leadIds: string[],
+): Promise<{ name: string; count: number; oldestAddedOn: string | null }[]> {
+  if (leadIds.length === 0) return [];
+  const rows = await tx.execute<{ name: string; n: number; oldest: string | null }>(sql`
+    with first_row as (
+      select distinct on (r.lead_id) r.lead_id, r.source_id, r.import_id, r.added_at
+        from coldoutbox.lead_source_rows r
+       where r.workspace_id = ${workspaceId} and r.lead_id = any(${textArray(leadIds)}::uuid[])
+       order by r.lead_id, r.added_at
+    )
+    select coalesce(s.name, case when f.lead_id is null then 'No source recorded'
+                                 when f.import_id is not null then 'Imported without a source name'
+                                 else 'Added by hand' end) as name,
+           count(*)::int as n, to_char(min(f.added_at), 'YYYY-MM-DD') as oldest
+      from unnest(${textArray(leadIds)}::uuid[]) as t(lead_id)
+      left join first_row f on f.lead_id = t.lead_id
+      left join coldoutbox.sources s on s.workspace_id = ${workspaceId} and s.id = f.source_id
+     group by 1 order by n desc, name limit 20`);
+  return rows.rows.map((r) => ({ name: r.name, count: r.n, oldestAddedOn: r.oldest }));
+}

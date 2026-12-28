@@ -782,7 +782,7 @@ function PermissionSection({
   onUpdated: (d: DraftView) => void;
 }) {
   const client = useQueryClient();
-  const [basis, setBasis] = useState<PermissionBasis>('requested');
+  const [basis, setBasis] = useState<PermissionBasis | ''>('');
   const [reference, setReference] = useState('');
   const [withdrawing, setWithdrawing] = useState(false);
   const [note, setNote] = useState('');
@@ -792,15 +792,17 @@ function PermissionSection({
   const active = draft.permission.find((p) => !p.withdrawnAt) ?? null;
   const withdrawn = active ? null : (draft.permission.find((p) => p.withdrawnAt) ?? null);
   const [agreedAgain, setAgreedAgain] = useState(false);
-  const ready = reference.trim().length >= 3 && (!withdrawn || agreedAgain);
+  const ready = basis !== '' && reference.trim().length >= 3 && (!withdrawn || agreedAgain);
   const record = useMutation({
-    mutationFn: () =>
-      recordPermission(workspaceId, campaignId, {
+    mutationFn: () => {
+      if (!basis) throw new Error('Choose a basis first.');
+      return recordPermission(workspaceId, campaignId, {
         leadIds: [draft.lead.id],
         basis,
         reference: reference.trim(),
         ...(withdrawn ? { reinstateWithdrawn: true } : {}),
-      }),
+      });
+    },
     onSuccess: async () => {
       setReference('');
       setAgreedAgain(false);
@@ -876,16 +878,17 @@ function PermissionSection({
               className="select"
               value={basis}
               onChange={(e) => {
-                setBasis(e.target.value as PermissionBasis);
+                setBasis(e.target.value as PermissionBasis | '');
               }}
             >
+              <option value="">Choose a basis</option>
               {PERMISSION_BASES.map((b) => (
                 <option key={b} value={b}>
                   {PERMISSION_BASIS_TEXT[b].label}
                 </option>
               ))}
             </select>
-            <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p>
+            {basis ? <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p> : null}
           </div>
           <div className="field">
             <label htmlFor={refId}>

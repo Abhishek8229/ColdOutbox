@@ -499,7 +499,13 @@ export const campaignChecks = z.object({
    * The people a bulk permission confirmation would cover. The digest identifies exactly those people, so a
    * confirmation is refused when the set changed after it was shown. Withdrawn permissions are never included.
    */
-  permissionTargets: z.object({ count: z.number().int(), digest: z.string(), withdrawn: z.number().int() }),
+  permissionTargets: z.object({
+    count: z.number().int(),
+    digest: z.string(),
+    withdrawn: z.number().int(),
+    /** Where those people came from, largest first. */
+    sources: z.array(z.object({ name: z.string(), count: z.number().int(), oldestAddedOn: z.string().nullable() })),
+  }),
   senders: z.array(
     z.object({
       id: z.uuid(),

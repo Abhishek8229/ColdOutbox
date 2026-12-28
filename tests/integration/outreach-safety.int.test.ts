@@ -287,6 +287,10 @@ describe('bulk permission evidence', () => {
     const c = await world.campaign({ name: 'Audience', leadIds: [a, b] });
     const reviewed = (await world.ok('GET', `${c.base}/checks`)).permissionTargets;
     expect(reviewed.count).toBe(2);
+    // The confirmation shows where they came from.
+    expect(reviewed.sources).toEqual([
+      expect.objectContaining({ name: expect.any(String), count: 2, oldestAddedOn: expect.any(String) }),
+    ]);
     // One person is swapped for another after the review: the count stays 2.
     let d = await world.ok('GET', c.base);
     await world.ok('POST', `${c.base}/audience`, { expectedRevision: d.revision, removeLeadIds: [b] });

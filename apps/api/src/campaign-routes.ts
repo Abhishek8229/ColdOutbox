@@ -122,6 +122,7 @@ import {
   insertDecisions,
   insertPlanDrafts,
   insertEdit,
+  leadSourceBreakdown,
   listCampaigns,
   listMemberIds,
   listRevisions,
@@ -539,7 +540,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
       count: warningCount.get(w) ?? 0,
     })),
     content,
-    permissionTargets: ((t) => ({ count: t.people.length, digest: t.digest, withdrawn: t.withdrawn }))(
+    permissionTargets: ((t) => ({ count: t.people.length, digest: t.digest, withdrawn: t.withdrawn, sources: [] }))(
       permissionTargets(evaluated.map((r) => r.row)),
     ),
     missing: [...missing.entries()]
@@ -1536,7 +1537,15 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
-        return checksFor(ctx, await evaluate(tx, ctx), outbound);
+        const evaluated = await evaluate(tx, ctx);
+        const checks = checksFor(ctx, evaluated, outbound);
+        // Where the people without permission came from, so a bulk attestation is made knowing it.
+        const sources = await leadSourceBreakdown(
+          tx,
+          access.workspaceId,
+          permissionTargets(evaluated.map((e) => e.row)).people.map((p) => p.leadId),
+        );
+        return { ...checks, permissionTargets: { ...checks.permissionTargets, sources } };
       }),
   );
 

@@ -58,7 +58,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ExperimentEditor, WritingSection } from '../components/campaign-writing.tsx';
 import { CheckIcon, ImportIcon } from '../components/icons.ts';
 import { AudienceReviewDialog, categoryTone, historyText } from '../components/audience-review.tsx';
-import { Badge, n, plural } from '../components/leads.tsx';
+import { Badge, formatDay, n, plural } from '../components/leads.tsx';
 import { campaignsKey } from './CampaignsPage.tsx';
 import { ChangeMethodDialog, MethodChip } from '../components/writing-method.tsx';
 import { PersonalMessages } from '../components/writing-workspace.tsx';
@@ -2045,19 +2045,22 @@ function PermissionBulk({
   const missing = targets.count;
   const workspaceId = detail.workspaceId;
   const [open, setOpen] = useState(false);
-  const [basis, setBasis] = useState<PermissionBasis>('assessed');
+  // No preselection: the basis is chosen, not defaulted to.
+  const [basis, setBasis] = useState<PermissionBasis | ''>('');
   const [reference, setReference] = useState('');
   const id = useId();
   // The exact people shown when the dialog opened; the server refuses the confirmation if that set changed.
   const [reviewed, setReviewed] = useState(targets);
   const record = useMutation({
-    mutationFn: () =>
-      recordPermission(workspaceId, detail.id, {
+    mutationFn: () => {
+      if (!basis) throw new Error('Choose a basis first.');
+      return recordPermission(workspaceId, detail.id, {
         allMissing: true,
         audienceDigest: reviewed.digest,
         basis,
         reference: reference.trim(),
-      }),
+      });
+    },
     onSuccess: () => {
       setOpen(false);
       setReference('');
@@ -2087,6 +2090,7 @@ function PermissionBulk({
         disabled={missing === 0}
         onClick={() => {
           record.reset();
+          setBasis('');
           setReviewed(targets);
           setOpen(true);
         }}
@@ -2104,7 +2108,7 @@ function PermissionBulk({
         confirmLabel={`Record for ${n(reviewed.count)}`}
         tone="primary"
         busy={record.isPending}
-        confirmDisabled={reference.trim().length < 3}
+        confirmDisabled={basis === '' || reference.trim().length < 3}
         error={record.error ? errorText(record.error) : null}
         onConfirm={() => {
           record.mutate();
@@ -2117,6 +2121,19 @@ function PermissionBulk({
           You confirm that this basis applies to each of the {plural(reviewed.count, 'person', 'people')} without
           evidence, not only to some. The record names you and today’s date, and is due for review in a year.
         </p>
+        {reviewed.sources.length > 0 ? (
+          <div>
+            <p className="faint">Where they came from:</p>
+            <ul className="preview-list" aria-label="Where these people came from">
+              {reviewed.sources.map((s) => (
+                <li key={s.name}>
+                  <strong>{s.name}</strong>: {plural(s.count, 'person', 'people')}
+                  {s.oldestAddedOn ? `, added from ${formatDay(s.oldestAddedOn)}` : ''}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
         <div className="field">
           <label htmlFor={`${id}-basis`}>Basis</label>
           <select
@@ -2124,16 +2141,17 @@ function PermissionBulk({
             className="select"
             value={basis}
             onChange={(e) => {
-              setBasis(e.target.value as PermissionBasis);
+              setBasis(e.target.value as PermissionBasis | '');
             }}
           >
+            <option value="">Choose a basis</option>
             {PERMISSION_BASES.map((b) => (
               <option key={b} value={b}>
                 {PERMISSION_BASIS_TEXT[b].label}
               </option>
             ))}
           </select>
-          <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p>
+          {basis ? <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p> : null}
         </div>
         <div className="field">
           <label htmlFor={`${id}-ref`}>
