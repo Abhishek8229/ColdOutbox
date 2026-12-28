@@ -59,7 +59,7 @@ A refusal is a 429 with a plain message saying when to try again. Counters are k
 | `TRIAL_NETWORK_KEY`                                                                          | `app.env` | Changing it starts fresh network digests (one more trial per network is possible)                                                                                                                                                       |
 | Backup identity                                                                              | offline   | Make a new key pair, add the new recipient, keep the old identity until every backup made with it has expired                                                                                                                           |
 
-Logs redact tokens, cookies, keys and URLs with credentials. Keep `.env` and `app.env` mode 600, owned by the deploying user, and out of any repository.
+Logs redact tokens, cookies, keys and URLs with credentials. The compose files start PostgreSQL with `log_parameter_max_length=0`, `log_parameter_max_length_on_error=0` and `log_error_verbosity=terse`, so a failed statement does not copy addresses or message text into the database log; keep those settings if you run PostgreSQL yourself. Logs written before this change may still contain such values. Keep `.env` and `app.env` mode 600, owned by the deploying user, and out of any repository.
 
 **If a secret leaks:** stop the affected work (the emergency stop in affected workspaces, `ops maintenance:on`, `AI_EMERGENCY_STOP=true` or `PAYMENTS=off` as fits), revoke and rotate it at the provider, preserve sanitized logs, find what it could reach, and follow any notification duties that apply.
 
