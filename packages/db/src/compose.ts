@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import {
   MANUAL_TAIL,
-  attributeMessage,
+  composeWebsiteMessage,
+  otherMailboxReference,
   isSharedProvider,
   registrableDomain,
   type AttributionSite,
@@ -13,7 +14,7 @@ import {
 import type { Transaction } from './client.ts';
 import { COMPANY_GROUP } from './company-group.ts';
 import { armIntent } from './sending.ts';
-import { attributionContext } from './website.ts';
+import { getAttributionSettings, listAttributionCodes, mailboxWebsiteLinks } from './website.ts';
 
 /**
  * Compose (manual emails): drafts, the link from a confirmed email to its send intent, the exact text
@@ -288,18 +289,44 @@ export async function listManualEmails(
 
 export interface ManualAttribution {
   site: AttributionSite;
-  code: string;
+  /** The sending mailbox's own approved link. */
+  link: string;
 }
 
-/** Website attribution for a manual email from this mailbox, when the workspace turned it on. */
+/**
+ * Website attribution for a manual email: only when the workspace turned it on for Compose and this mailbox's
+ * own website link is on and points to the current website.
+ */
 export async function manualAttribution(
   tx: Transaction,
   workspaceId: string,
   mailboxId: string,
 ): Promise<ManualAttribution | null> {
-  const ctx = await attributionContext(tx, workspaceId);
-  const code = ctx?.codes.get(mailboxId);
-  return ctx && code ? { site: ctx.site, code } : null;
+  const settings = await getAttributionSettings(tx, workspaceId);
+  if (!settings?.enabled) return null;
+  const link = (await mailboxWebsiteLinks(tx, workspaceId)).links.get(mailboxId);
+  return link ? { site: { host: settings.siteHost, plainText: settings.plainText }, link } : null;
+}
+
+/** A link in a Compose email carrying another mailbox's reference code, or null. */
+export async function foreignReference(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  body: string,
+): Promise<string | null> {
+  const settings = await getAttributionSettings(tx, workspaceId);
+  const hosts = new Set((await mailboxWebsiteLinks(tx, workspaceId)).hosts);
+  if (settings) hosts.add(settings.siteHost);
+  if (hosts.size === 0) return null;
+  const codes = await listAttributionCodes(tx, workspaceId);
+  const own = codes.find((c) => c.mailboxId === mailboxId)?.code ?? null;
+  const others = new Set(codes.filter((c) => c.mailboxId !== mailboxId).map((c) => c.code));
+  for (const host of hosts) {
+    const found = otherMailboxReference(body, host, own, others);
+    if (found) return found;
+  }
+  return null;
 }
 
 export interface RenderedManual {
@@ -313,7 +340,7 @@ export interface RenderedManual {
 /** What the worker submits for a manual email: the confirmed text, the fixed opt-out line, website links. */
 export function renderManual(body: string, attribution: ManualAttribution | null): RenderedManual {
   const main = body.replace(/\s+$/, '');
-  if (attribution) return attributeMessage(main, MANUAL_TAIL, attribution.site, attribution.code);
+  if (attribution) return composeWebsiteMessage(main, MANUAL_TAIL, attribution.site, attribution.link);
   return { text: `${main}${MANUAL_TAIL}`, html: null, links: [] };
 }
 

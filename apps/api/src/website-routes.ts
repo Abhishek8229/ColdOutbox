@@ -144,6 +144,7 @@ async function settingsView(tx: Transaction, access: WorkspaceAccess, deps: Webs
       : null,
     codes: codes.map((c) => ({
       ...c,
+      outdated: c.url !== null && attribution !== null && !parseWebsiteLink(c.url, attribution.siteHost).ok,
       example: attribution ? (attributedLinks(attribution.siteHost, attribution.siteHost, c.code)[0] ?? null) : null,
     })),
     analytics: {

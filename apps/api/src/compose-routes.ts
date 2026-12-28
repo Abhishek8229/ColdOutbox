@@ -57,6 +57,7 @@ import {
   createManualLead,
   createComposeDraft,
   deleteComposeDraft,
+  foreignReference,
   emailHash,
   getCompose,
   getIntent,
@@ -559,6 +560,14 @@ async function prepare(
   }
 
   const body = composeBody(content.body, content.signature);
+  if (mailbox) {
+    const foreign = await foreignReference(tx, access.workspaceId, mailbox.id, body);
+    if (foreign)
+      blockers.push({
+        field: 'body',
+        text: `“${foreign}” carries another mailbox’s website code. Remove the code, or send from that mailbox.`,
+      });
+  }
   const attribution = mailbox ? await manualAttribution(tx, access.workspaceId, mailbox.id) : null;
   const rendered = renderManual(body, attribution);
   const fingerprint =

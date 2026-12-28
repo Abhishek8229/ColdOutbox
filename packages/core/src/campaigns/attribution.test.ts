@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   attributeMessage,
   attributedLinks,
+  composeWebsiteMessage,
   attributionFingerprintPart,
   findSiteMentions,
   normalizeSiteHost,
+  otherMailboxReference,
   suggestedCode,
 } from './attribution.ts';
 import { OPT_OUT_FOOTER } from './dispatch.ts';
@@ -130,5 +132,30 @@ describe('performance notes', () => {
       peers: { sent: 150, replies: 5, bounces: 1 },
     });
     expect(notes).toEqual(['high_bounce_rate', 'replies_below_peers', 'no_recorded_visits']);
+  });
+});
+
+describe('Compose under a mailbox link', () => {
+  const link = 'https://example.com/?ref=m1';
+  it('links a bare mention to exactly the approved link and leaves everything else as written', () => {
+    const out = composeWebsiteMessage(
+      'See example.com or http://www.example.com/ and example.com/cv?x=1 and other.example',
+      tail,
+      site,
+      link,
+    );
+    expect(out.links).toEqual([link]);
+    expect(out.html).toContain(`<a href="${link}">example.com</a>`);
+    expect(out.html).not.toContain('cv?x=1&');
+    expect(out.html).not.toContain('http://www.example.com/?ref');
+  });
+
+  it('names a link carrying another mailbox’s code', () => {
+    const others = new Set(['m2']);
+    expect(otherMailboxReference('At https://example.com/?ref=m2 now', 'example.com', 'm1', others)).toBe(
+      'https://example.com/?ref=m2',
+    );
+    expect(otherMailboxReference('At example.com/?ref=m1', 'example.com', 'm1', others)).toBeNull();
+    expect(otherMailboxReference('At example.com/?ref=friend', 'example.com', 'm1', others)).toBeNull();
   });
 });

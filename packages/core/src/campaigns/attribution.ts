@@ -195,10 +195,52 @@ export interface AttributedMessage {
  */
 export function attributeMessage(body: string, tail: string, site: AttributionSite, code: string): AttributedMessage {
   const mentions = findSiteMentions(body, site.host, code).filter((m) => m.href);
+  return linkMentions(body, tail, site.plainText, mentions);
+}
+
+/**
+ * A Compose email under the sending mailbox's own approved link: a mention of the website alone (no path or
+ * query of its own) links to exactly that link; anything else, and every other link, stays as written.
+ */
+export function composeWebsiteMessage(
+  body: string,
+  tail: string,
+  site: AttributionSite,
+  link: string,
+): AttributedMessage {
+  const bare = new RegExp(`^(https?://)?(www\\.)?${escapeRegex(site.host)}/?$`, 'i');
+  const mentions = findSiteMentions(body, site.host, 'x')
+    .filter((m) => m.href && bare.test(m.text))
+    .map((m) => ({ ...m, href: link }));
+  return linkMentions(body, tail, site.plainText, mentions);
+}
+
+/** A link to the website in the text that carries another mailbox's reference code, or null. */
+export function otherMailboxReference(
+  body: string,
+  host: string,
+  own: string | null,
+  others: ReadonlySet<string>,
+): string | null {
+  for (const m of findSiteMentions(body, host, 'x')) {
+    const ref = /[?&]ref=([^&#]*)/i.exec(m.text)?.[1];
+    if (ref === undefined) continue;
+    const code = decodeSafe(ref).toLowerCase();
+    if (code !== own && others.has(code)) return m.text;
+  }
+  return null;
+}
+
+function linkMentions(
+  body: string,
+  tail: string,
+  plainText: PlainTextMode,
+  mentions: SiteMention[],
+): AttributedMessage {
   const full = `${body}${tail}`;
   if (mentions.length === 0) return { text: full, html: null, links: [] };
   let text = body;
-  if (site.plainText === 'full_url') {
+  if (plainText === 'full_url') {
     for (const m of [...mentions].reverse()) text = text.slice(0, m.start) + (m.href ?? m.text) + text.slice(m.end);
   }
   // Mentions lie inside the body, which is the start of the full text, so their offsets hold for it.

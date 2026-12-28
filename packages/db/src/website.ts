@@ -4,7 +4,6 @@ import {
   parseWebsiteLink,
   suggestedCode,
   withReferenceCode,
-  type AttributionSite,
   type PlainTextMode,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
@@ -163,6 +162,8 @@ export interface MailboxWebsiteLinks {
 }
 
 export async function mailboxWebsiteLinks(tx: Transaction, workspaceId: string): Promise<MailboxWebsiteLinks> {
+  // Once the workspace names a website, a link to any other site (for example an earlier one) is not used.
+  const site = (await getAttributionSettings(tx, workspaceId))?.siteHost ?? null;
   const rows = await tx.execute<{ mailbox_id: string; url: string }>(sql`
     select mailbox_id, url from coldoutbox.mailbox_attribution_codes
      where workspace_id = ${workspaceId} and enabled and url is not null`);
@@ -170,7 +171,7 @@ export async function mailboxWebsiteLinks(tx: Transaction, workspaceId: string):
   const hosts = new Set<string>();
   for (const r of rows.rows) {
     // Stored links were checked when saved; one that no longer passes the rules is never used.
-    const parsed = parseWebsiteLink(r.url);
+    const parsed = parseWebsiteLink(r.url, site);
     if (!parsed.ok || parsed.url !== r.url) continue;
     links.set(r.mailbox_id, r.url);
     hosts.add(parsed.host);
@@ -222,23 +223,6 @@ export async function disableMailboxWebsiteLink(
     update coldoutbox.mailbox_attribution_codes set enabled = false, updated_at = now()
      where workspace_id = ${input.workspaceId} and mailbox_id = ${input.mailboxId} and enabled`);
   return (r.rowCount ?? 0) > 0;
-}
-
-export interface AttributionContext {
-  site: AttributionSite;
-  codes: Map<string, string>;
-}
-
-/** What evaluation and sending use: the site and every mailbox's code, or null when attribution is off. */
-export async function attributionContext(tx: Transaction, workspaceId: string): Promise<AttributionContext | null> {
-  const settings = await getAttributionSettings(tx, workspaceId);
-  if (!settings?.enabled) return null;
-  const rows = await tx.execute<{ mailbox_id: string; code: string }>(sql`
-    select mailbox_id, code from coldoutbox.mailbox_attribution_codes where workspace_id = ${workspaceId}`);
-  return {
-    site: { host: settings.siteHost, plainText: settings.plainText },
-    codes: new Map(rows.rows.map((r) => [r.mailbox_id, r.code])),
-  };
 }
 
 // ---------------------------------------------------------------------------

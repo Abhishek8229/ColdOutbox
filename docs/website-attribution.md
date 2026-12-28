@@ -105,10 +105,15 @@ the writer has its filled link replaced by the placeholder.
 ## Compose emails
 
 Compose keeps its own workspace setting in **Workspace settings, Website
-attribution**: when a Compose email mentions the website, the HTML part links
-it with the sending mailbox's code. Campaigns no longer do this; they use the
-mailbox links above. Campaign drafts that mentioned the website while that
-setting was on return for approval once after the upgrade.
+attribution**. It applies only when that setting is on **and** the sending
+mailbox's own link is on. A mention of the website alone (no path or query)
+then links to exactly that mailbox's link in the HTML part; anything else stays
+as written, and the preview lists every link. A link carrying another mailbox's
+code stops the email. Campaigns do not rewrite text; they use the mailbox links
+above.
+
+When the workspace website changes, a mailbox link to the old site is not used
+by campaigns or Compose until it is edited and saved again.
 
 ## Simple Analytics
 

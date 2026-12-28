@@ -27,7 +27,6 @@ import {
   spacingMinutes,
   withOptOutFooter,
   websiteLinkHold,
-  type AttributionSite,
   type EligibilityReason,
   type LimitPolicy,
   type SequenceStep,
@@ -70,6 +69,7 @@ import {
   lockReservations,
   mailboxForSending,
   manualAttribution,
+  type ManualAttribution,
   manualFingerprint,
   recipientRestriction,
   manualContactBasis,
@@ -193,7 +193,7 @@ type Decision =
       inReplyTo: string | null;
       references: string[];
       /** Compose only: website attribution of the confirmed manual email, or null. */
-      attribution: { site: AttributionSite; code: string } | null;
+      attribution: ManualAttribution | null;
     };
 
 async function activity(
@@ -364,7 +364,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
     let references: string[] = intent.referenceIds;
     let replyTo: string | null = intent.replyToProviderMessageId;
     let calendar: ReturnType<typeof normalizeSettings> | null = null;
-    let attribution: { site: AttributionSite; code: string } | null = null;
+    let attribution: ManualAttribution | null = null;
 
     if (intent.kind === 'campaign' && intent.campaignId && intent.leadId && intent.step) {
       const runState = await lockCampaignForDispatch(tx, workspaceId, intent.campaignId);

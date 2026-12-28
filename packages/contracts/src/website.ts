@@ -23,6 +23,8 @@ export const attributionCodeView = z.object({
   /** Mailbox-level website attribution: the mailbox's own link (kept when turned off) and whether it is on. */
   url: z.string().nullable(),
   enabled: z.boolean(),
+  /** The link points somewhere other than the workspace website, so it is not used until saved again. */
+  outdated: z.boolean(),
 });
 
 export const analyticsStatus = z.object({
