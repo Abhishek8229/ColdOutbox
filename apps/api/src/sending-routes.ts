@@ -42,6 +42,7 @@ import {
   can,
   limitNotChosenText,
   mailboxesWithoutChosenLimit,
+  sendingDomainNotes,
   cleanNote,
   domainOf,
   gradualDailyLimit,
@@ -90,6 +91,7 @@ import {
   leadAddressExists,
   leadIntents,
   listIntents,
+  listSenderDomains,
   hasChosenLimit,
   listMailboxOverview,
   listNotifications,
@@ -314,6 +316,24 @@ async function launchPlan(
       (await loadGlobalLimits(tx, c.workspaceId)).entries,
     );
     if (missing.length > 0) blockers.push(limitNotChosenText(missing));
+  }
+  // Authentication of the domains these messages would leave from, shown where the launch is confirmed.
+  const sendingFrom = new Set(fresh.flatMap((r) => (r.sender ? [r.sender.domain] : [])));
+  if (sendingFrom.size > 0) {
+    const domains = (await listSenderDomains(tx, c.workspaceId)).filter((d) => sendingFrom.has(d.domain));
+    const auth = sendingDomainNotes(
+      domains.map((d) => ({
+        domain: d.domain,
+        checkedAt: d.healthCheckedAt,
+        statuses: Object.fromEntries((d.health ?? []).map((h) => [h.check, h.status])),
+      })),
+      new Date(),
+    );
+    notes.push(...auth.notes);
+    if (outbound === 'live' && auth.unauthenticated.length > 0)
+      blockers.push(
+        `${auth.unauthenticated.join(', ')} ${auth.unauthenticated.length === 1 ? 'has' : 'have'} neither SPF nor DKIM set up. Receivers refuse or filter such mail; fix the records and check again before real sending.`,
+      );
   }
   const noSend = fresh.filter((r) => r.sender && !r.sender.canSend).length;
   if (noSend > 0)

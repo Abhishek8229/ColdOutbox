@@ -553,4 +553,16 @@ describe('deliverability readiness', () => {
     );
     expect(box?.readiness.items.find((i) => i.key === 'send_permission')?.status).toBe('ok');
   });
+
+  it('names sending domains that were never checked where the launch is confirmed', async () => {
+    const lead = await world.addLead('dns@notes-co.test', { firstName: 'Dee' });
+    const c = await world.campaign({ name: 'DNS notes', leadIds: [lead] });
+    expect((await world.permit(c.base)).status).toBe(200);
+    await world.acknowledgeTemplates(c.base);
+    expect((await world.approvePlan(c.base)).status).toBe(200);
+    const view = await world.ok('GET', `${c.base}/sending`);
+    expect((view.readiness.notes as string[]).join(' ')).toContain(
+      'alpha.test: SPF, DKIM and DMARC have not been checked yet',
+    );
+  });
 });

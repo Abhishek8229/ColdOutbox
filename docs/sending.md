@@ -24,6 +24,8 @@ Open a campaign and choose **Review and launch** in step 6, or **Sending** in th
 
 After launch, a person can **Pause**, **Resume** or **Cancel sending**. A changed draft or plan returns the affected messages for approval; once they are approved again, **Apply approvals** puts them back on the schedule. New list members and newly approved people join only through Apply approvals. A sending campaign cannot be archived; cancel its sending first.
 
+The launch page also names each sending domain whose SPF, DKIM or DMARC records are missing, wrong, unconfirmed, never checked or older than seven days. These are warnings, except that real sending is refused from a domain with neither SPF nor DKIM. A published record does not prove that a message passes; send a manual placement test as well.
+
 ## What the worker checks before each message
 
 The worker is the only code that submits mail: campaign steps, manual replies and placement tests all go through the same checks, inside one short transaction that serializes the workspace's reservations and locks the message:

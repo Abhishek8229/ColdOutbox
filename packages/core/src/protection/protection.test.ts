@@ -13,6 +13,7 @@ import {
   isDeliveryReportCandidate,
   grantsSend,
   mailboxReadiness,
+  sendingDomainNotes,
   parseReturnDate,
   canRelease,
   blocklistState,
@@ -332,5 +333,29 @@ describe('incomplete domain evidence', () => {
       evaluateDkim([{ selector: 'google', lookup: { kind: 'found', records: [record] } }]).status;
     expect(dkim('v=DKIM1; k=rsa')).toBe('incorrect');
     expect(dkim('v=DKIM1; k=rsa; p=MIIBIjANBg')).toBe('ok');
+  });
+});
+
+describe('domain evidence at launch', () => {
+  const now = new Date('2026-12-28T00:00:00Z');
+  it('names unchecked, failed, unknown and stale records, and domains with neither SPF nor DKIM', () => {
+    const r = sendingDomainNotes(
+      [
+        { domain: 'new.test', checkedAt: null, statuses: {} },
+        { domain: 'bare.test', checkedAt: now, statuses: { spf: 'missing', dkim: 'missing', dmarc: 'missing' } },
+        { domain: 'slow.test', checkedAt: now, statuses: { spf: 'ok', dkim: 'unknown', dmarc: 'ok' } },
+        {
+          domain: 'old.test',
+          checkedAt: new Date('2026-12-01T00:00:00Z'),
+          statuses: { spf: 'ok', dkim: 'ok', dmarc: 'ok' },
+        },
+      ],
+      now,
+    );
+    expect(r.unauthenticated).toEqual(['bare.test']);
+    expect(r.notes.join('\n')).toContain('new.test: SPF, DKIM and DMARC have not been checked yet');
+    expect(r.notes.join('\n')).toContain('bare.test: SPF is missing, DKIM is missing, DMARC is missing');
+    expect(r.notes.join('\n')).toContain('slow.test: DKIM could not be confirmed');
+    expect(r.notes.join('\n')).toContain('old.test: the records were last checked');
   });
 });

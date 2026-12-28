@@ -271,3 +271,44 @@ export function mailboxReadiness(input: ReadinessInput): Readiness {
         : 'no_known_problems';
   return { overall, items };
 }
+
+/** Domain records older than this are shown as stale where sending is approved. */
+export const DOMAIN_CHECK_STALE_DAYS = 7;
+
+/**
+ * What to say about each sending domain where a launch is confirmed. Missing, failed, unfinished and old checks
+ * are named; a domain whose SPF and DKIM are both missing or wrong is also listed as unauthenticated, which
+ * stops real sending (receivers require at least one of them).
+ */
+export function sendingDomainNotes(
+  domains: readonly {
+    domain: string;
+    checkedAt: Date | null;
+    statuses: Partial<Record<HealthCheck, CheckStatus>>;
+  }[],
+  now: Date,
+): { notes: string[]; unauthenticated: string[] } {
+  const notes: string[] = [];
+  const unauthenticated: string[] = [];
+  const bad = (s: CheckStatus | undefined) => s === 'missing' || s === 'incorrect';
+  for (const d of domains) {
+    if (!d.checkedAt) {
+      notes.push(`${d.domain}: SPF, DKIM and DMARC have not been checked yet. Check them under Deliverability.`);
+      continue;
+    }
+    const problems = (['spf', 'dkim', 'dmarc'] as const).flatMap((c) => {
+      const s = d.statuses[c];
+      const name = c.toUpperCase();
+      if (bad(s)) return [`${name} ${s === 'missing' ? 'is missing' : 'is set up incorrectly'}`];
+      return s === 'unknown' || s === undefined ? [`${name} could not be confirmed`] : [];
+    });
+    const stale = now.getTime() - d.checkedAt.getTime() > DOMAIN_CHECK_STALE_DAYS * DAY;
+    if (problems.length > 0) notes.push(`${d.domain}: ${problems.join(', ')}. See Deliverability.`);
+    if (stale)
+      notes.push(
+        `${d.domain}: the records were last checked more than ${String(DOMAIN_CHECK_STALE_DAYS)} days ago. Check them again under Deliverability.`,
+      );
+    if (bad(d.statuses.spf) && bad(d.statuses.dkim)) unauthenticated.push(d.domain);
+  }
+  return { notes, unauthenticated };
+}
