@@ -61,6 +61,7 @@ import {
 } from '@coldoutbox/core';
 import {
   addRecipientOptOut,
+  stopPendingOutreach,
   addTestAddress,
   armIntent,
   cancelOpenSteps,
@@ -1754,11 +1755,7 @@ export function registerSendingRoutes(
           await useOptOutToken(tx, tokenHash);
           await withWorkspace(tx, found.workspaceId, async () => {
             const added = await addRecipientOptOut(tx, found.workspaceId, found.emailHash);
-            await cancelOpenSteps(tx, {
-              workspaceId: found.workspaceId,
-              emailHash: found.emailHash,
-              reason: 'do_not_contact',
-            });
+            await stopPendingOutreach(tx, found.workspaceId, found.emailHash);
             if (added)
               await recordActivity(tx, {
                 workspaceId: found.workspaceId,

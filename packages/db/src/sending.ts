@@ -756,6 +756,20 @@ export async function stopPendingOutreach(tx: Transaction, workspaceId: string, 
   return cancelled.length + ids.length;
 }
 
+/** stopPendingOutreach for every address among these that still has queued or waiting work. */
+export async function stopPendingOutreachFor(
+  tx: Transaction,
+  workspaceId: string,
+  emailHashes: readonly string[],
+): Promise<void> {
+  if (emailHashes.length === 0) return;
+  const open = await tx.execute<{ email_hash: string }>(sql`
+    select distinct email_hash from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and email_hash = any(${textArray(emailHashes)})
+       and status in ('waiting', 'scheduled', 'held')`);
+  for (const r of open.rows) await stopPendingOutreach(tx, workspaceId, r.email_hash);
+}
+
 /** The addresses ColdOutbox wrote to that an incoming message answers: by its reply headers or its thread. */
 export async function recipientsAnswered(
   tx: Transaction,

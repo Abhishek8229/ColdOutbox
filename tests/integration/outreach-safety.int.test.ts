@@ -465,3 +465,45 @@ describe('a message that changes after the campaign plan is approved', () => {
     expect(bodies[0]?.body).toContain('ref=a2');
   });
 });
+
+describe('a do-not-contact entry and work already queued', () => {
+  it('stops scheduled and waiting steps and manual mail at once, for every way of adding it', async () => {
+    const emails = ['q1@queued-co.test', 'q2@queued-co.test', 'q3@queued-co.test', 'q4@queued-co.test'];
+    const ids: string[] = [];
+    for (const email of emails) ids.push(await world.addLead(email, { firstName: 'Quin' }));
+    const c = await world.campaign({ name: 'Queued', leadIds: ids });
+    await world.run(c.base);
+    const manual = await world.compose('q5@queued-co.test');
+    expect(manual.status, JSON.stringify(manual.body)).toBe(202);
+    const statuses = (email: string) =>
+      world.sql<{ kind: string; step: string | null; status: string }>(
+        `select kind, step, status from coldoutbox.send_intents where lower(recipient_email) = $1 order by kind, step`,
+        [email],
+      );
+    for (const email of emails) expect((await statuses(email)).map((r) => r.status)).not.toContain('cancelled');
+
+    await world.ok('POST', `/leads/${ids[0] ?? ''}/do-not-contact`, {});
+    await world.ok('POST', '/do-not-contact', { email: emails[1], reason: 'manual' });
+    await world.ok('POST', '/do-not-contact', { email: emails[2], reason: 'recipient_request' });
+    const selection = { kind: 'ids', ids: [ids[3]] };
+    const action = { type: 'do_not_contact' };
+    const preview = await world.ok('POST', '/leads/bulk/preview', { selection, action });
+    await world.ok('POST', '/leads/bulk', {
+      selection,
+      action,
+      expectedMatched: preview.matched,
+      selectionKey: preview.selectionKey,
+    });
+    await world.ok('POST', '/do-not-contact', { email: 'q5@queued-co.test', reason: 'manual' });
+
+    for (const email of emails)
+      expect((await statuses(email)).map((r) => r.status)).toEqual(['cancelled', 'cancelled']);
+    expect((await statuses('q5@queued-co.test')).map((r) => r.status)).toEqual(['held']);
+    expect(
+      await world.sql(
+        `select count(*)::int as n from coldoutbox.send_schedule s join coldoutbox.send_intents i on i.id = s.intent_id
+          where lower(i.recipient_email) like '%@queued-co.test'`,
+      ),
+    ).toEqual([{ n: 0 }]);
+  });
+});

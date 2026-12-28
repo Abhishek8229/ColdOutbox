@@ -593,6 +593,7 @@ export async function addSuppression(
     insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, created_by)
     values (${input.workspaceId}, ${input.emailHash}, ${input.reason}, ${input.note}, ${input.createdBy})
     on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
+  await stopPendingOutreach(tx, input.workspaceId, input.emailHash);
   return (res.rowCount ?? 0) > 0;
 }
 
@@ -654,6 +655,8 @@ export async function confirmOptOut(
        set released_at = now(), released_by = ${input.userId}, release_note = 'Opt-out confirmed; the address is blocked.'
      where workspace_id = ${input.workspaceId} and scope = 'lead' and target_key = ${input.emailHash}
        and reason = 'opt_out_review' and released_at is null`);
+  // Also when the address was already listed: anything still queued for it stops now.
+  await stopPendingOutreach(tx, input.workspaceId, input.emailHash);
   return { added, released: released.rowCount ?? 0 };
 }
 
