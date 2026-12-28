@@ -19,7 +19,8 @@ const PLACEHOLDER = /^(?:n\/?a|null|nil|none|nan|undefined|-+|\?+|#n\/a|#value!|
  * starts with one (after optional spaces or line breaks) or with a tab or CR.
  */
 const FORMULA_CHARS = '=+\\-@\\uFF1D\\uFF0B\\uFF0D\\uFF20\\uFE62\\uFE63\\uFE66\\uFE6B\\u2212';
-export const RISKY_CELL = new RegExp(`^(?:[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\r])`);
+// Apostrophes already in front do not make it safe: they are kept, and one more goes before them.
+export const RISKY_CELL = new RegExp(`^'*(?:[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\r])`);
 
 /**
  * Exports prefix risky cells with an apostrophe (see spreadsheet.ts). On the
@@ -27,7 +28,7 @@ export const RISKY_CELL = new RegExp(`^(?:[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\
  * be re-imported without changing any value. Only file cells go through this:
  * an apostrophe typed into the editor is kept.
  */
-const EXPORT_GUARD = new RegExp(`^'(?=[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\r])`);
+const EXPORT_GUARD = new RegExp(`^'(?='*(?:[ \\t\\r\\n]*[${FORMULA_CHARS}]|[\\t\\r]))`);
 
 export function unguardCell(value: string): string {
   return value.startsWith("'") ? value.replace(EXPORT_GUARD, '') : value;

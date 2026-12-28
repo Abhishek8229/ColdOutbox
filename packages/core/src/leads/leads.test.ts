@@ -602,3 +602,10 @@ describe('domain checks (1.19, 1.20)', () => {
     expect(classifyDomain({ kind: 'failed', code: 'X' }, null, 9).ttlHours).toBe(24);
   });
 });
+
+describe('literal apostrophes', () => {
+  it('round-trip beside guarded values without collapsing into them', () => {
+    for (const v of ['+Studio', "'+Studio", "''=x", "'plain", "it's"]) expect(unguardCell(safeCell(v))).toBe(v);
+    expect(safeCell("'+Studio")).not.toBe(safeCell('+Studio'));
+  });
+});
