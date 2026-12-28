@@ -124,6 +124,7 @@ const RESTRICTION_TEXT: Record<string, string> = {
   recipient_bounced: DISPATCH_REASON_TEXT.recipient_bounced,
   prior_refusal: DISPATCH_REASON_TEXT.prior_refusal,
   recipient_hold: DISPATCH_REASON_TEXT.recipient_hold,
+  company_hold: DISPATCH_REASON_TEXT.company_hold,
 };
 
 const PRIOR_TEXT: Record<string, string> = {
@@ -331,7 +332,7 @@ async function checkRecipient(
   };
   if (!parsed.ok) return { valid: false, problem: parsed.text, email: null, ...empty };
   const hash = emailHash(access.workspaceId, parsed.key);
-  const restriction = await recipientRestriction(tx, access.workspaceId, hash);
+  const restriction = await recipientRestriction(tx, access.workspaceId, hash, parsed.key);
   const h = await recipientHistory(tx, access.workspaceId, hash);
   const contacted = h.contacted.filter((c) => c.intentId !== excludeIntentId);
   const planned = h.planned.filter((c) => c.intentId !== excludeIntentId);

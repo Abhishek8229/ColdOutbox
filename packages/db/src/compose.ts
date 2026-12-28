@@ -3,11 +3,14 @@ import { sql } from 'drizzle-orm';
 import {
   MANUAL_TAIL,
   attributeMessage,
+  isSharedProvider,
+  registrableDomain,
   type AttributionSite,
   type IntentStatus,
   type SequenceStep,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { COMPANY_GROUP } from './company-group.ts';
 import { armIntent } from './sending.ts';
 import { attributionContext } from './website.ts';
 
@@ -342,17 +345,67 @@ export function manualFingerprint(input: {
 // The recipient
 // ---------------------------------------------------------------------------
 
-export type RecipientRestriction = 'do_not_contact' | 'recipient_bounced' | 'prior_refusal' | 'recipient_hold';
+export type RecipientRestriction =
+  'do_not_contact' | 'recipient_bounced' | 'prior_refusal' | 'recipient_hold' | 'company_hold';
+
+/**
+ * An active company hold covering this address: the company of its lead, of any lead sharing its work domain,
+ * or the domain itself, so people who are not leads (and are added later) are covered too. Public mail
+ * services never group strangers together.
+ */
+export async function companyHeld(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+  email: string,
+): Promise<boolean> {
+  const domain = email.slice(email.lastIndexOf('@') + 1).toLowerCase();
+  const work = domain !== '' && !isSharedProvider(domain);
+  const rows = await tx.execute<{ held: boolean }>(sql`
+    select exists (
+      select 1 from coldoutbox.protection_holds h
+       where h.workspace_id = ${workspaceId} and h.scope = 'company' and h.released_at is null
+         and (h.until_on is null or h.until_on >= current_date)
+         and (h.target_key in (
+                select ${COMPANY_GROUP} from coldoutbox.leads l
+                 where l.workspace_id = ${workspaceId}
+                   and (l.email_hash = ${emailHash}
+                     ${work ? sql`or (l.email_domain = ${domain} and l.company_match <> 'personal')` : sql``}))
+              ${work ? sql`or h.target_key in (${domain}, ${registrableDomain(domain)})` : sql``})
+    ) as held`);
+  return rows.rows[0]?.held ?? false;
+}
+
+/**
+ * Whether a manual reply in an existing conversation is held: a company hold, or a hold on the person that
+ * records a wish not to be contacted (placed by hand, or a possible stop request). An absence or delayed
+ * delivery hold concerns automatic reminders and does not stop someone answering a conversation.
+ */
+export async function replyHold(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+  email: string,
+): Promise<'recipient_hold' | 'company_hold' | null> {
+  const rows = await tx.execute<{ held: boolean }>(sql`
+    select exists (select 1 from coldoutbox.protection_holds h
+      where h.workspace_id = ${workspaceId} and h.scope = 'lead' and h.target_key = ${emailHash}
+        and h.released_at is null and h.reason in ('manual', 'opt_out_review')) as held`);
+  if (rows.rows[0]?.held) return 'recipient_hold';
+  return (await companyHeld(tx, workspaceId, emailHash, email)) ? 'company_hold' : null;
+}
 
 /**
  * A rule that forbids writing to this address now, or null. The same rules campaigns keep: the
  * do-not-contact list (opt-outs included), a permanent delivery failure, an imported bounce or refusal, and an
- * active hold on the person. A warning confirmation never overrides these; the worker checks them again.
+ * active hold on the person or their company. A warning confirmation never overrides these; the worker checks
+ * them again.
  */
 export async function recipientRestriction(
   tx: Transaction,
   workspaceId: string,
   emailHash: string,
+  email: string,
 ): Promise<RecipientRestriction | null> {
   const rows = await tx.execute<{ suppressed: boolean; bounced: boolean; refused: boolean; held: boolean }>(sql`
     select exists (select 1 from coldoutbox.suppressions s
@@ -373,6 +426,7 @@ export async function recipientRestriction(
   if (r.bounced) return 'recipient_bounced';
   if (r.refused) return 'prior_refusal';
   if (r.held) return 'recipient_hold';
+  if (await companyHeld(tx, workspaceId, emailHash, email)) return 'company_hold';
   return null;
 }
 

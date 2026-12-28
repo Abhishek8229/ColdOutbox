@@ -99,6 +99,7 @@ import {
   sharedScheduleLoad,
   markIntentSent,
   readableMailboxIds,
+  replyHold,
   rearmScheduled,
   reasonCounts,
   recordActivity,
@@ -1279,8 +1280,12 @@ export function registerSendingRoutes(
         blockers.push('The mailbox does not match this server’s sending mode.');
     }
     if (!recipient) blockers.push('There is no one to reply to in this conversation.');
-    else if (await isSuppressed(tx, access.workspaceId, emailHash(access.workspaceId, recipient)))
-      blockers.push('The address is on the do-not-contact list.');
+    else {
+      const hash = emailHash(access.workspaceId, recipient);
+      const hold = await replyHold(tx, access.workspaceId, hash, recipient);
+      if (await isSuppressed(tx, access.workspaceId, hash)) blockers.push('The address is on the do-not-contact list.');
+      else if (hold) blockers.push(DISPATCH_REASON_TEXT[hold]);
+    }
     const replies = await listIntents(tx, access.workspaceId, {
       kind: 'reply',
       conversationId,

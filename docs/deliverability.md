@@ -79,7 +79,7 @@ Confirming a stop request replaces a weaker active entry with the person's own r
 
 ## Company profiles (1.31)
 
-**Companies** groups leads by the registrable company domain, else the domain of a work address, else the company name for public mail addresses. A profile shows each person, their stage, outreach recorded before ColdOutbox, conversations from the mailboxes you may read, the holds that apply and recipient history. **Hold this company** stops contact with everyone there, including people added later. **Open in the lead tracker** filters the leads table to the company.
+**Companies** groups leads by the registrable company domain, else the domain of a work address, else the company name for public mail addresses. A profile shows each person, their stage, outreach recorded before ColdOutbox, conversations from the mailboxes you may read, the holds that apply and recipient history. **Hold this company** stops contact with everyone there, including people added later: campaign mail, Compose emails (also to colleagues who are not leads, by their work domain), scheduled mail and inbox replies. A hold on a person placed by hand or as a possible stop request also blocks inbox replies to them. **Open in the lead tracker** filters the leads table to the company.
 
 ## Recycle Bin (1.37)
 

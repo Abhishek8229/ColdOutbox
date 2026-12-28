@@ -2,6 +2,7 @@
  * Outreach safety on real PostgreSQL with the mailbox provider double: a recipient's refusal, late events just
  * before submission, company holds, permission and approval. Synthetic .test addresses only.
  */
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { dispatchIntent } from '../../apps/worker/src/jobs/dispatch.ts';
 import { OutreachWorld } from '../support/outreach-world.ts';
@@ -223,5 +224,44 @@ describe('the emergency stop while a campaign is being launched', () => {
     expect(planned?.n).toBe(0);
     expect(world.submissions('sam@running-co.test')).toBe(1);
     await world.ok('POST', '/sending/resume', { confirm: true });
+  });
+});
+describe('a company hold', () => {
+  const first = 'ida@held-co.test';
+  const colleague = 'joe@held-co.test';
+
+  it('stops Compose, scheduled mail and inbox replies for people there, including people added later', async () => {
+    await contacted('Held company', [first]);
+    // A manual email to a colleague who is not a lead is queued before the hold.
+    const queued = await world.compose(colleague);
+    expect(queued.status).toBe(202);
+    world.reply(first, 'Please talk to our team first.');
+    await world.sync(ONE);
+    await world.ok('POST', '/company/holds', { key: 'held-co.test', note: 'The company asked us to stop' });
+
+    // The queued email is stopped by the worker.
+    expect(await world.dispatchNow(String(queued.body.intentId))).toBe('held');
+    expect(world.submissions(colleague)).toBe(0);
+    // New mail to anyone there, listed or not, is refused.
+    await world.addLead('new.person@held-co.test');
+    for (const email of [first, colleague, 'new.person@held-co.test', 'unlisted@held-co.test'])
+      expect((await world.compose(email)).status).toBe(409);
+    const check = await world.ok('POST', '/do-not-contact/check', { email: 'unlisted@held-co.test' });
+    expect(check.activeHolds).toBeGreaterThan(0);
+    // The conversation cannot be answered either.
+    const [conversation] = await world.sql<{ id: string }>(
+      `select distinct conversation_id as id from coldoutbox.mail_messages where from_address = $1`,
+      [first],
+    );
+    const outbound = await world.ok('GET', `/inbox/conversations/${String(conversation?.id)}/outbound`);
+    expect(outbound.canReply).toBe(false);
+    const reply = await world.call('POST', `/inbox/conversations/${String(conversation?.id)}/reply`, {
+      body: 'Sorry to trouble you.',
+      operationKey: randomUUID(),
+      confirm: true,
+    });
+    expect(reply.status).toBe(409);
+    // Another company is unaffected.
+    expect((await world.compose('zed@free-co.test')).status).toBe(202);
   });
 });

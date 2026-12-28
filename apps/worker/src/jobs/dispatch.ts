@@ -69,6 +69,7 @@ import {
   manualAttribution,
   manualFingerprint,
   recipientRestriction,
+  replyHold,
   renderManual,
   mailboxSyncFreshness,
   markIntentSent,
@@ -556,6 +557,10 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       const allowed = member && isRole(member.role) && can(member.role, permission);
       if (!allowed && intent.kind === 'reply')
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'not_authorized' }) };
+      if (intent.kind === 'reply') {
+        const hold = await replyHold(tx, workspaceId, intent.emailHash, intent.recipientEmail);
+        if (hold) return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: hold }) };
+      }
       if (intent.kind === 'placement_test') {
         const ok =
           (await isTestAddress(tx, workspaceId, intent.recipientEmail)) &&
@@ -582,7 +587,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       if (!member || !isRole(member.role) || !can(member.role, 'compose.send'))
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'not_authorized' }) };
       // Bounce protection and holds on the person (do-not-contact was checked above).
-      const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash);
+      const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
       if (restriction)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: restriction }) };
       // Exactly what was confirmed: the sender, its display name, the text and the website links as previewed.
@@ -708,8 +713,12 @@ async function changedSinceDecision(
   if (mailbox.held) return { kind: 'hold', reason: 'sender_hold' };
   if (mailbox.domainHeld) return { kind: 'hold', reason: 'sender_domain_hold' };
 
+  if (intent.kind === 'reply') {
+    const hold = await replyHold(tx, workspaceId, intent.emailHash, intent.recipientEmail);
+    return hold ? { kind: 'hold', reason: hold } : null;
+  }
   if (intent.kind === 'manual') {
-    const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash);
+    const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
     return restriction ? { kind: 'hold', reason: restriction } : null;
   }
   if (intent.kind !== 'campaign' || !intent.campaignId || !intent.leadId || !intent.step) return null;

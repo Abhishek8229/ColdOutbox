@@ -29,6 +29,7 @@ import {
 } from '@coldoutbox/core';
 import {
   activeSuppression,
+  companyHeld,
   addSuppression,
   companyExists,
   confirmOptOut,
@@ -189,7 +190,7 @@ export function registerProtectionRoutes(app: ApiApp, deps: { tools: SessionTool
       reason: (entry?.reason as SuppressionReasonValue | undefined) ?? null,
       since: iso(entry?.createdAt ?? null),
       lead: await leadByHash(tx, workspaceId, hash),
-      activeHolds: holds.length,
+      activeHolds: holds.length + ((await companyHeld(tx, workspaceId, hash, parsed.key)) ? 1 : 0),
       hash,
     };
   };
