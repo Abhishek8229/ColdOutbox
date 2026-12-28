@@ -90,6 +90,7 @@ import {
   type EligibilityReason,
   type SequenceStep,
   type Variant,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   activeEnrollments,
@@ -283,7 +284,7 @@ const campaignActivity = (
   request: FastifyRequest,
   access: WorkspaceAccess,
   campaign: { id: string; name: string },
-  action: string,
+  action: ActivityAction,
   reason: string,
 ) =>
   recordActivity(tx, {

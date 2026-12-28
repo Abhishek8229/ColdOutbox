@@ -51,6 +51,7 @@ import {
   scheduleInstant,
   type IntentStatus,
   type PermissionBasis,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   armIntent,
@@ -700,7 +701,7 @@ export function registerComposeRoutes(
     tx: Transaction,
     request: FastifyRequest,
     access: WorkspaceAccess,
-    action: string,
+    action: ActivityAction,
     reason: string,
     mailboxId: string,
   ) =>

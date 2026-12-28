@@ -31,6 +31,7 @@ import {
   type LimitPolicy,
   type SequenceStep,
   needsContactBasis,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   addSentIdentifiers,
@@ -199,7 +200,7 @@ type Decision =
 async function activity(
   tx: Transaction,
   workspaceId: string,
-  action: string,
+  action: ActivityAction,
   reason: string,
   subject: { type: 'campaign' | 'mailbox' | 'conversation' | 'workspace'; id: string; label: string },
   correlation: string,

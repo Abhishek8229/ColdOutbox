@@ -61,6 +61,7 @@ import {
   type BusyPoint,
   type IntentStatus,
   type PlacementFolder,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   addRecipientOptOut,
@@ -220,7 +221,7 @@ const activity = (
   tx: Transaction,
   request: FastifyRequest,
   access: WorkspaceAccess,
-  action: string,
+  action: ActivityAction,
   reason: string,
   subject: { type: 'campaign' | 'workspace' | 'conversation' | 'mailbox'; id: string; label: string },
 ) =>

@@ -46,6 +46,7 @@ import {
   splitTags,
   type LeadTextField,
   type Priority,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   Conflict,
@@ -325,7 +326,7 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
     request: FastifyRequest,
     access: WorkspaceAccess,
     entry: {
-      action: string;
+      action: ActivityAction;
       reason: string;
       subjectType: 'lead' | 'leads' | 'tag' | 'source' | 'list' | 'stage' | 'view';
       subjectId: string;

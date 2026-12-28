@@ -133,6 +133,11 @@ export const ACTIVITY_ACTIONS = [
   'postmaster.connected',
   'postmaster.disconnected',
   'postmaster.access_lost',
+  'website.attribution_changed',
+  'website.mailbox_link_changed',
+  'stage.changed',
+  'lead.list_added',
+  'lead.list_removed',
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -284,6 +289,11 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'order.refunded': 'Refund recorded',
   'order.disputed': 'Payment dispute recorded',
   'ai.task_resolved': 'Uncertain AI request closed',
+  'website.attribution_changed': 'Website attribution changed',
+  'website.mailbox_link_changed': 'Mailbox website link changed',
+  'stage.changed': 'Stage changed',
+  'lead.list_added': 'Added to a list',
+  'lead.list_removed': 'Removed from a list',
 };
 
 /** Fixed reasons, so no free text from a person or a provider ever reaches the history. */

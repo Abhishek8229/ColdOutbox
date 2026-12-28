@@ -1,3 +1,4 @@
+import type { ActivityAction } from '@coldoutbox/core';
 import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
 import type { WorkspaceRole } from './accounts.ts';
@@ -17,7 +18,7 @@ export interface ActivityEntry {
   workspaceId: string;
   actorUserId: string | null;
   actorName: string;
-  action: string;
+  action: ActivityAction;
   reason: string;
   subjectType:
     | 'workspace'
