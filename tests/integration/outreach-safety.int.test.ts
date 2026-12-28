@@ -335,3 +335,47 @@ describe('bulk permission evidence', () => {
     expect(await active(left)).toBe(1);
   });
 });
+
+describe('a warning on a rejected draft', () => {
+  it.each(['individual', 'batch'] as const)('must still be acknowledged before %s approval', async (mode) => {
+    const lead = await world.addLead(`${mode}@warn-co.test`, { firstName: 'Wu' });
+    const c = await world.campaign({ name: `Warn ${mode}`, leadIds: [lead], approvalMode: mode, followUps: 0 });
+    type Step = { fingerprint: string; state: string; findings: { code: string }[] };
+    const draft = async () =>
+      ((await world.ok('GET', `${c.base}/drafts/${lead}`)) as { steps: Step[] }).steps[0] as Step;
+    let step = await draft();
+    await world.ok('POST', `${c.base}/drafts/${lead}/initial/edit`, {
+      fingerprint: step.fingerprint,
+      subject: 'HELLO FROM SAM',
+      body: 'Hi,\n\nA short note.',
+    });
+    step = await draft();
+    const approve = () =>
+      mode === 'individual'
+        ? world.call('POST', `${c.base}/drafts/${lead}/initial/decision`, {
+            decision: 'approved',
+            fingerprint: step.fingerprint,
+          })
+        : world.call('POST', `${c.base}/batch-approvals`, {
+            items: [{ leadId: lead, step: 'initial', fingerprint: step.fingerprint }],
+          });
+    expect((await approve()).status).toBe(409);
+    await world.ok('POST', `${c.base}/drafts/${lead}/initial/decision`, {
+      decision: 'rejected',
+      fingerprint: step.fingerprint,
+      note: 'Not yet',
+    });
+    const second = await approve();
+    expect(second.status, JSON.stringify(second.body)).toBe(409);
+    expect((await draft()).state).toBe('rejected');
+    // Once reviewed, the rejection can be reversed deliberately.
+    for (const { code } of (await draft()).findings)
+      await world.ok('POST', `${c.base}/acknowledgments`, {
+        step: 'initial',
+        leadId: lead,
+        fingerprint: step.fingerprint,
+        code,
+      });
+    expect((await approve()).status).toBe(200);
+  });
+});

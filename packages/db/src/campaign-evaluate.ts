@@ -479,6 +479,8 @@ export function approvalCheck(
     return 'This person is blocked. Approval cannot override a do-not-contact entry or another block.';
   const blocker = approvalBlocker(s.state);
   if (blocker) return blocker;
+  // A rejection shows as its own state, but the warnings of this version still need their own review.
+  if (s.findings.some((f) => !f.blocking && !f.acknowledged)) return approvalBlocker('needs_acknowledgment');
   if (s.state === 'approved') return 'This exact version is already approved.';
   // Steps are reviewed in order: Follow-up 1 after the initial email, Follow-up 2 after Follow-up 1.
   const index = ctx.steps.indexOf(step);
