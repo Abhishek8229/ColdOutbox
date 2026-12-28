@@ -1249,6 +1249,10 @@ export const mailMessages = appSchema.table(
     }).onDelete('cascade'),
     index('mail_messages_conversation_idx').on(table.conversationId, table.receivedAt),
     index('mail_messages_internet_id_idx').on(table.mailboxId, table.internetMessageId),
+    // Replies from a person, for Results and first-contact checks, without reading every message.
+    index('mail_messages_inbound_sender_idx')
+      .on(table.workspaceId, table.fromAddress, table.receivedAt)
+      .where(sql`direction = 'inbound'`),
     index('mail_messages_pending_body_idx')
       .on(table.mailboxId)
       .where(sql`body_state = 'pending'`),

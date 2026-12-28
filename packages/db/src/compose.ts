@@ -777,7 +777,7 @@ export async function manualContactBasis(
              where p.workspace_id = ${workspaceId} and p.email_hash = ${emailHash} and p.withdrawn_at is not null) as withdrawn,
            exists (select 1 from coldoutbox.mail_messages m
              where m.workspace_id = ${workspaceId} and m.direction = 'inbound' and m.auto_kind is null
-               and m.removed_at is null and lower(m.from_address) = lower(${email})) as wrote`);
+               and m.removed_at is null and m.from_address = lower(${email})) as wrote`);
   const r = rows.rows[0];
   if (r?.permission === 'valid') return 'recorded';
   if (r?.withdrawn && !r.permission) return 'withdrawn';

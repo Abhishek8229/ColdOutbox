@@ -56,9 +56,13 @@ function initialScope(s: ResultsScope): SQL {
 
 /** Evidence per person in scope: whether and when they replied, failed, opted out or showed interest. */
 function evidence(s: ResultsScope): SQL {
+  return sql`ini as (${initialScope(s)}), ${evidenceFor(s, sql`ini`)}`;
+}
+
+/** `acc` and `ev` for the initial intents in `people` (the whole scope, or just the rows of one page). */
+function evidenceFor(s: ResultsScope, people: SQL): SQL {
   return sql`
-    ini as (${initialScope(s)}),
-    acc as (select * from ini where status in ('accepted', 'sent') and submitted_at is not null),
+    acc as (select * from ${people} where status in ('accepted', 'sent') and submitted_at is not null),
     ev as (
       select a.campaign_id, a.lead_id, a.variant, a.experiment_id, a.mailbox_id, a.submitted_at,
              coalesce(a.accepted_at, a.sent_at, a.submitted_at) as accepted_at,
@@ -349,6 +353,14 @@ export async function resultContacts(
               : filter === 'uncertain'
                 ? sql`exists (select 1 from coldoutbox.send_intents f where f.workspace_id = ${s.workspaceId} and f.campaign_id = ini.campaign_id and f.lead_id = ini.lead_id and f.status = 'unknown')`
                 : sql`true`;
+  const byEvidence = ['replied', 'positive', 'no_reply', 'bounced'].includes(filter);
+  /** One page of the scope, newest first, with the total. */
+  const pageOf = (join: SQL) => sql`
+    select ini.*, count(*) over ()::int as total
+      from ini ${join}
+     where ${where}
+     order by ini.submitted_at desc nulls last, ini.lead_id
+     limit ${pageSize} offset ${(page - 1) * pageSize}`;
   const rows = await tx.execute<{
     campaign_id: string;
     campaign_name: string;
@@ -365,7 +377,12 @@ export async function resultContacts(
     opted_out: boolean;
     total: number;
   }>(sql`
-    with ${evidence(s)}
+    with ${
+      byEvidence
+        ? sql`${evidence(s)}, page as (${pageOf(sql`left join ev on ev.campaign_id = ini.campaign_id and ev.lead_id = ini.lead_id`)})`
+        : // Evidence costs several lookups per person: read it for the rows of this page only.
+          sql`ini as (${initialScope(s)}), page as (${pageOf(sql``)}), ${evidenceFor(s, sql`page`)}`
+    }
     select ini.campaign_id, c.name as campaign_name, ini.lead_id, l.email,
            coalesce(l.full_name, nullif(concat_ws(' ', l.first_name, l.last_name), '')) as name, l.company,
            (select y.sender_email from coldoutbox.send_intents y where y.workspace_id = ${s.workspaceId}
@@ -376,14 +393,12 @@ export async function resultContacts(
               from coldoutbox.send_intents y where y.workspace_id = ${s.workspaceId}
                and y.campaign_id = ini.campaign_id and y.lead_id = ini.lead_id and y.kind = 'campaign' and ${current('y')}) as steps,
            ev.replied_at::text as replied_at, ev.positive_at is not null as positive, coalesce(ev.bounced, false) as bounced,
-           coalesce(ev.opted_out, false) as opted_out, count(*) over ()::int as total
-      from ini
+           coalesce(ev.opted_out, false) as opted_out, ini.total
+      from page ini
       join coldoutbox.leads l on l.workspace_id = ${s.workspaceId} and l.id = ini.lead_id
       join coldoutbox.campaigns c on c.workspace_id = ${s.workspaceId} and c.id = ini.campaign_id
       left join ev on ev.campaign_id = ini.campaign_id and ev.lead_id = ini.lead_id
-     where ${where}
-     order by ini.submitted_at desc nulls last, ini.lead_id
-     limit ${pageSize} offset ${(page - 1) * pageSize}`);
+     order by ini.submitted_at desc nulls last, ini.lead_id`);
   return {
     total: rows.rows[0]?.total ?? 0,
     rows: rows.rows.map((r) => ({
