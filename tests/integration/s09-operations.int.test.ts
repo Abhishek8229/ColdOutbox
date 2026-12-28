@@ -205,7 +205,7 @@ describe('restore of an older snapshot', () => {
       [],
     );
     await runtimePool.end();
-    const h = await apiHarness(runtimeUrl);
+    const h = await apiHarness(runtimeUrl, { env: { WEBSITE_ANALYTICS: 'simulated' } });
     try {
       const a = await signIn(h, 'restored');
       const ws = `/api/v1/workspaces/${a.ws}`;
@@ -215,6 +215,9 @@ describe('restore of an older snapshot', () => {
 
       const trial = await a.browser.request('POST', `${ws}/credits/trial`, { payload: { confirm: true } });
       expect(trial.statusCode, trial.body).toBe(503);
+      // A manual analytics refresh calls a paid provider, so it waits too.
+      const refresh = await a.browser.request('POST', `${ws}/website/analytics/refresh`);
+      expect(refresh.statusCode, refresh.body).toBe(503);
       // Reading, the emergency stop and imports keep working.
       expect((await a.browser.request('GET', `${ws}/sending`)).statusCode).toBe(200);
       expect((await a.browser.request('POST', `${ws}/sending/stop`, { payload: {} })).statusCode).toBe(200);
@@ -249,6 +252,7 @@ describe('holds, quarantine, limits and quotas', () => {
     h = await apiHarness(database.url, {
       env: {
         LIMIT_EXPORTS_PER_HOUR: '2',
+        WEBSITE_ANALYTICS: 'simulated',
         WORKSPACE_MAX_LEADS: '3',
         SIGNUP_LIMIT_PER_HOUR: '3',
         OPERATOR_CONTACT: 'abuse@coldoutbox.example.com',
@@ -291,6 +295,7 @@ describe('holds, quarantine, limits and quotas', () => {
         payload: { email: 'friend@example.com', role: 'viewer' },
       }),
       await a.browser.request('POST', `${ws}/sending/resume`, { payload: { confirm: true } }),
+      await a.browser.request('POST', `${ws}/website/analytics/refresh`),
     ];
     for (const res of refused) {
       expect(res.statusCode, res.body).toBe(423);

@@ -433,7 +433,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
                 ) : null}
               </div>
             </form>
-          ) : a.connected ? (
+          ) : a.connected && s.can.refresh ? (
             <button
               type="button"
               className="btn btn--secondary"
@@ -445,7 +445,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
               <RefreshIcon aria-hidden />
               Refresh now
             </button>
-          ) : (
+          ) : a.connected ? null : (
             <p className="faint">An owner connects Simple Analytics.</p>
           )}
           {connect.isError ? <ErrorNotice error={connect.error} /> : null}

@@ -159,7 +159,7 @@ async function settingsView(tx: Transaction, access: WorkspaceAccess, deps: Webs
       connectedBy: conn?.connectedByName ?? null,
       nextRefreshAt: iso(next),
     },
-    can: { manage },
+    can: { manage, refresh: can(access.role, 'deliverability.check') },
   };
 }
 
@@ -226,7 +226,9 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
   const sync = async (request: Parameters<SessionTools['inWorkspace']>[0], workspaceId: string, manual: boolean) => {
     const client = statsClient(deps);
     if (!client) throw new AppError('analytics_off', 'Website analytics are not set up on this server.', 409);
-    const prepared = await tools.inWorkspace(request, workspaceId, 'results.view', async (tx, access) => {
+    // A person asking for fresh numbers calls a paid provider, so it needs the permission to run checks.
+    const permission = manual ? 'deliverability.check' : 'results.view';
+    const prepared = await tools.inWorkspace(request, workspaceId, permission, async (tx, access) => {
       const conn = await getAnalyticsConnection(tx, access.workspaceId, { lock: true });
       if (!conn) throw new AppError('analytics_not_connected', 'Connect Simple Analytics first.', 409);
       if (manual && conn.lastAttemptAt && Date.now() - conn.lastAttemptAt.getTime() < REFRESH_SECONDS * 1000)
@@ -567,7 +569,7 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
     },
     async (request) => {
       await sync(request, request.params.workspaceId, true);
-      return tools.inWorkspace(request, request.params.workspaceId, 'results.view', (tx, access) =>
+      return tools.inWorkspace(request, request.params.workspaceId, 'deliverability.check', (tx, access) =>
         settingsView(tx, access, deps),
       );
     },

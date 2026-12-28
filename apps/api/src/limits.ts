@@ -13,7 +13,15 @@ import { AppError } from '@coldoutbox/runtime';
  */
 
 export type OperationLimit =
-  'imports' | 'exports' | 'ai' | 'mailbox_consent' | 'invitations' | 'manual_sends' | 'purchases' | 'leads';
+  | 'imports'
+  | 'exports'
+  | 'ai'
+  | 'mailbox_consent'
+  | 'invitations'
+  | 'manual_sends'
+  | 'purchases'
+  | 'leads'
+  | 'analytics';
 
 export interface GuardedRoute {
   category: OperationCategory;
@@ -43,6 +51,8 @@ export const GUARDED_ROUTES: Readonly<Record<string, GuardedRoute>> = {
   [`POST ${ws}/campaigns/:campaignId/research`]: { category: 'spending', limit: 'ai' },
   [`POST ${ws}/credits/trial`]: { category: 'spending', limit: 'purchases' },
   [`POST ${ws}/billing/checkout`]: { category: 'spending', limit: 'purchases' },
+  // A call to a paid provider with the workspace's saved key.
+  [`POST ${ws}/website/analytics/refresh`]: { category: 'spending', limit: 'analytics' },
   [`POST ${ws}/imports`]: { category: 'growth', limit: 'imports' },
   [`POST ${ws}/imports/:importId/confirm`]: { category: 'growth', limit: 'imports' },
   [`POST ${ws}/imports/:importId/retry`]: { category: 'growth', limit: 'imports' },
@@ -143,6 +153,8 @@ export function limitRules(config: LimitSettings): Record<OperationLimit, LimitR
     manual_sends: { max: config.LIMIT_MANUAL_SENDS_PER_HOUR, windowMs: HOUR },
     purchases: { max: config.LIMIT_PURCHASES_PER_HOUR, windowMs: HOUR },
     leads: { max: config.LIMIT_NEW_LEADS_PER_HOUR, windowMs: HOUR },
+    // The refresh itself also waits between successful reads.
+    analytics: { max: 30, windowMs: HOUR },
   };
 }
 
@@ -155,6 +167,7 @@ export const LIMIT_MESSAGES: Record<OperationLimit, string> = {
   manual_sends: 'This workspace launched, resumed or sent by hand many times in the last hour.',
   purchases: 'This workspace started many purchases in the last hour.',
   leads: 'This workspace added many leads by hand in the last hour.',
+  analytics: 'This workspace refreshed website visits many times in the last hour.',
 };
 
 export const leadQuotaReached = (max: number, adding: number | null = null) =>

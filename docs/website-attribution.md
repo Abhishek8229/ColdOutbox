@@ -127,8 +127,10 @@ ColdOutbox reads the Stats API at `https://simpleanalytics.com/<website>.json`
 only: daily pageviews for the last 60 days for the whole site and for each
 mailbox code (`referrer=<code>`), and event totals for 7, 14 and 30 days.
 Simple Analytics records `?ref=` as the visit's referrer, so no change is needed
-on the website for visits. Events must be sent by the website itself. A refresh
-is accepted at most every five minutes. A failure keeps the last numbers and
+on the website for visits. Events must be sent by the website itself. A manual
+refresh needs the permission to run checks (owners and operators), is paused by
+maintenance and quarantine like other paid calls, and is accepted at most every
+five minutes. A failure keeps the last numbers and
 says so; disconnecting deletes the key and the cached counts.
 
 Results, **Mailboxes and domains**, shows the numbers per mailbox and domain for

@@ -156,3 +156,15 @@ describe('unrelated mail involving a saved lead', () => {
     ).toEqual([{ n: 0 }]);
   });
 });
+
+describe('manual analytics refresh', () => {
+  it('needs permission to run checks, before any provider call', async () => {
+    await world.ok('PUT', '/website/analytics', { hostname: 'portfolio.example', events: [] });
+    const before = await world.sql(`select last_attempt_at from coldoutbox.analytics_connections`);
+    const refused = await world.call('POST', '/website/analytics/refresh', undefined, viewer);
+    expect(refused.status).toBe(403);
+    expect(await world.sql(`select last_attempt_at from coldoutbox.analytics_connections`)).toEqual(before);
+    expect((await world.ok('GET', '/website', undefined, viewer)).can.refresh).toBe(false);
+    expect((await world.ok('GET', '/website')).can.refresh).toBe(true);
+  });
+});

@@ -54,7 +54,7 @@ export const websiteSettings = z.object({
     .nullable(),
   codes: z.array(attributionCodeView),
   analytics: analyticsStatus,
-  can: z.object({ manage: z.boolean() }),
+  can: z.object({ manage: z.boolean(), refresh: z.boolean() }),
 });
 export type WebsiteSettingsView = z.infer<typeof websiteSettings>;
 
