@@ -47,6 +47,9 @@ export interface CampaignOptions {
   approvalMode?: 'individual' | 'batch' | 'campaign';
 }
 
+/** Senders on .outlook.test use the simulated Microsoft provider, all others Google. */
+const providerOf = (email: string) => (email.endsWith('.outlook.test') ? 'microsoft' : 'google');
+
 export class OutreachWorld {
   database!: TestDatabase;
   sim!: MailSimulator;
@@ -73,12 +76,12 @@ export class OutreachWorld {
   async start(label: string): Promise<void> {
     this.database = await createTestDatabase(this.cluster);
     this.sim = await startSimulator();
-    for (const email of this.senders) this.sim.addMailbox('google', email, { displayName: 'Sam Sender' });
+    for (const email of this.senders) this.sim.addMailbox(providerOf(email), email, { displayName: 'Sam Sender' });
     this.env = mailEnv(this.sim, testKeys(), { OUTBOUND_SENDING: 'simulated', ...this.extraEnv });
     this.h = await apiHarness(this.database.url, { env: this.env });
     this.owner = await this.signIn(`${label}-owner`);
     for (const email of this.senders) {
-      const start = await this.ok('POST', '/mailboxes/connect', { provider: 'google', sending: true });
+      const start = await this.ok('POST', '/mailboxes/connect', { provider: providerOf(email), sending: true });
       this.sim.nextConsent = { account: email };
       const consent = await fetch(start.authorizationUrl, { redirect: 'manual' });
       const back = new URL(consent.headers.get('location') ?? '');

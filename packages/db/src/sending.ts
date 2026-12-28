@@ -770,6 +770,21 @@ export async function stopPendingOutreachFor(
   for (const r of open.rows) await stopPendingOutreach(tx, workspaceId, r.email_hash);
 }
 
+/** Which of these addresses this mailbox has submitted a message to (lower-cased comparison). */
+export async function writtenToByMailbox(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  addresses: readonly string[],
+): Promise<Set<string>> {
+  if (addresses.length === 0) return new Set();
+  const rows = await tx.execute<{ recipient: string }>(sql`
+    select distinct lower(i.recipient_email) as recipient from coldoutbox.send_intents i
+     where i.workspace_id = ${workspaceId} and i.mailbox_id = ${mailboxId} and i.submitted_at is not null
+       and lower(i.recipient_email) = any(${textArray(addresses.map((a) => a.toLowerCase()))})`);
+  return new Set(rows.rows.map((r) => r.recipient));
+}
+
 /** The addresses ColdOutbox wrote to that an incoming message answers: by its reply headers or its thread. */
 export async function recipientsAnswered(
   tx: Transaction,

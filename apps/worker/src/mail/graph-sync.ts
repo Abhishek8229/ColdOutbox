@@ -4,6 +4,7 @@ import {
   saveFolderPosition,
   saveSyncPosition,
   syncFolderList,
+  writtenToByMailbox,
   withDbContext,
   type FolderRecord,
 } from '@coldoutbox/db';
@@ -160,9 +161,21 @@ async function detailsFor(
   const first = await classify(ctx, messages);
   const bodies = new Map<string, MessageBody | null>();
   const detailed = new Map<string, NormalizedMessage>();
+  // A reply in a new conversation may be linked only by its headers: read them (never the body) for mail from
+  // an address this mailbox wrote to.
+  const excluded = first.filter((c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work' && !c.report);
+  const written = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, (tx) =>
+    writtenToByMailbox(
+      tx,
+      ctx.workspaceId,
+      ctx.mailboxId,
+      excluded.flatMap((c) => (c.meta.from ? [c.meta.from.address] : [])),
+    ),
+  );
+  const answering = new Set(excluded.filter((c) => c.meta.from && written.has(c.meta.from.address)));
   await mapLimit(
     // S04: delivery reports outside kept conversations are read too, to find their recipient (never stored).
-    first.filter((c) => c.decision.kind !== 'exclude' || needsReportBody(c)),
+    first.filter((c) => c.decision.kind !== 'exclude' || needsReportBody(c) || answering.has(c)),
     DETAIL_PARALLEL,
     async (c) => {
       const withBody = (c.decision.kind === 'include' && c.stored?.bodyState !== 'stored') || needsReportBody(c);
