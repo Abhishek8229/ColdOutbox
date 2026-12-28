@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { dispatchIntent } from '../../apps/worker/src/jobs/dispatch.ts';
+import { allWorkspaceIds, purgeStaleImports, withDbContext } from '@coldoutbox/db';
 import { OutreachWorld } from '../support/outreach-world.ts';
 
 const world = new OutreachWorld(inject('testCluster'));
@@ -681,5 +682,32 @@ describe('contact history totals', () => {
     expect(check.contactCount).toBe(61);
     expect(check.planned[0].at).not.toBeNull();
     expect(Date.parse(check.planned[0].at as string)).toBeLessThan(Date.now() + 62 * 86_400_000);
+  });
+});
+
+describe('import retention', () => {
+  it('removes an unfinished upload after a day without waiting for another upload', async () => {
+    const [row] = await world.sql<{ id: string }>(
+      `insert into coldoutbox.imports (workspace_id, file_name, file_kind, file_bytes, file_sha256, headers, row_count,
+         status, mapping, created_by, updated_at)
+       values ($1, 'old.csv', 'csv', 10, repeat('a', 64), '["email"]', 1, 'uploaded', '[]', $2,
+         now() - interval '2 days')
+       returning id`,
+      [world.owner.ws, world.owner.userId],
+    );
+    await world.sql(
+      `insert into coldoutbox.import_rows (workspace_id, import_id, row_number, line, values) values ($1, $2, 1, 2, '["a@b.test"]')`,
+      [world.owner.ws, row?.id],
+    );
+    const workspaces = await withDbContext(world.h.db, { scheduler: 'on' }, (tx) => allWorkspaceIds(tx));
+    expect(workspaces).toContain(world.owner.ws);
+    await withDbContext(world.h.db, { workspaceId: world.owner.ws }, (tx) => purgeStaleImports(tx, world.owner.ws));
+    expect(
+      await world.sql(
+        `select status, (select count(*)::int from coldoutbox.import_rows where import_id = $1) as rows
+           from coldoutbox.imports where id = $1`,
+        [row?.id],
+      ),
+    ).toEqual([{ status: 'cancelled', rows: 0 }]);
   });
 });
