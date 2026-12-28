@@ -330,19 +330,14 @@ export function LandingPage() {
                 <li>
                   <CheckIcon aria-hidden />
                   <span>
-                    <strong>AI drafting:</strong> optional. Ten trial drafts where the operator enables them.
+                    <strong>Your own AI tool:</strong> copy a prepared prompt into it and import the answer. Free in
+                    ColdOutbox.
                   </span>
                 </li>
                 <li>
                   <CheckIcon aria-hidden />
                   <span>
-                    <strong>Your own AI key:</strong> billed by the provider, never by ColdOutbox.
-                  </span>
-                </li>
-                <li>
-                  <CheckIcon aria-hidden />
-                  <span>
-                    <strong>Drafting packs:</strong> one-time. No subscription, nothing charged per send.
+                    <strong>Built-in AI drafting:</strong> optional, only where the operator of a server turns it on.
                   </span>
                 </li>
               </ul>
