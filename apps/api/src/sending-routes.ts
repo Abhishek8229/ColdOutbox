@@ -67,9 +67,11 @@ import {
   stopPendingOutreach,
   addTestAddress,
   armIntent,
+  armIntents,
+  assignVariantsOnce,
+  claimOutreachMany,
+  insertIntentRows,
   cancelOpenSteps,
-  assignVariantOnce,
-  claimOutreach,
   claimedElsewhere,
   emailHash,
   evaluate,
@@ -179,6 +181,8 @@ export const sendingOff = () =>
     'Sending is turned off on this server (OUTBOUND_SENDING=off). Nothing can be launched or sent.',
     409,
   );
+/** People written per batch during a launch; the emergency stop is checked between batches. */
+const LAUNCH_BATCH = 500;
 const stoppedDuringLaunch = () =>
   new AppError(
     'sending_stopped',
@@ -876,68 +880,74 @@ export function registerSendingRoutes(
         for (const [mailboxId, people] of byMailbox) {
           const domain = people[0]?.sender?.domain ?? '';
           const times = plannedAt ? [] : spreadDueTimes(ctx.settings, now, people.length, perMailbox(domain));
-          for (const [k, r] of people.entries()) {
-            const m = r.sender;
-            if (!m) continue;
-            if (k % 200 === 0) await checkStop('none');
-            if (
-              !(await claimOutreach(tx, {
-                workspaceId: access.workspaceId,
-                emailHash: r.row.emailHash,
-                campaignId: campaign.id,
-                leadId: r.row.leadId,
-              }))
-            )
-              continue;
-            const planned = plannedAt ? plannedAt.get(r.row.leadId) : times[k];
-            const due = planned ?? undefined;
-            // S07: write the person's A/B variant down once; every step below carries it.
-            const experiment = ctx.settings.experiment ?? null;
-            let variant: 'a' | 'b' | null = null;
-            if (experiment && r.variant) {
-              variant = await assignVariantOnce(tx, {
-                workspaceId: access.workspaceId,
-                campaignId: campaign.id,
-                experimentId: experiment.id,
-                leadId: r.row.leadId,
-                variant: r.variant,
-              });
+          const experiment = ctx.settings.experiment ?? null;
+          // Written in batches, so a large launch costs a few queries per batch instead of several per person.
+          for (let start = 0; start < people.length; start += LAUNCH_BATCH) {
+            await checkStop('none');
+            const batch = people.slice(start, start + LAUNCH_BATCH).map((r, j) => ({ r, k: start + j }));
+            const claimed = await claimOutreachMany(tx, {
+              workspaceId: access.workspaceId,
+              campaignId: campaign.id,
+              people: batch.map(({ r }) => ({ emailHash: r.row.emailHash, leadId: r.row.leadId })),
+            });
+            const mine = batch.filter(({ r }) => r.sender && claimed.has(r.row.emailHash));
+            // S07: write each person's A/B variant down once; every step below carries it.
+            const variants = experiment
+              ? await assignVariantsOnce(tx, {
+                  workspaceId: access.workspaceId,
+                  campaignId: campaign.id,
+                  experimentId: experiment.id,
+                  people: mine.flatMap(({ r }) => (r.variant ? [{ leadId: r.row.leadId, variant: r.variant }] : [])),
+                })
+              : new Map<string, 'a' | 'b'>();
+            const items: NewIntent[] = [];
+            for (const { r, k } of mine) {
+              const m = r.sender;
+              if (!m) continue;
+              const planned = plannedAt ? plannedAt.get(r.row.leadId) : times[k];
+              const due = planned ?? undefined;
+              const variant = experiment && r.variant ? (variants.get(r.row.leadId) ?? r.variant) : null;
               // A different variant on record means these drafts were reviewed for the other text.
-              if (variant !== r.variant)
+              if (variant !== null && variant !== r.variant)
                 throw new AppError(
                   'launch_changed',
                   'A person’s A/B variant on record differs from the reviewed drafts. Reload and review again; nothing was launched.',
                   409,
                 );
+              for (const s of r.steps) {
+                if (!steps.includes(s.step)) continue;
+                items.push({
+                  kind: 'campaign',
+                  campaignId: campaign.id,
+                  leadId: r.row.leadId,
+                  step: s.step,
+                  mailboxId,
+                  senderEmail: m.email,
+                  senderDomain: m.domain,
+                  recipientEmail: r.row.email,
+                  emailHash: r.row.emailHash,
+                  companyKey: r.row.personal ? null : r.row.companyGroup,
+                  subject: s.subject,
+                  body: s.body,
+                  fingerprint: s.fingerprint,
+                  status: s.step === 'initial' ? (due === undefined ? 'held' : 'scheduled') : 'waiting',
+                  reason: s.step === 'initial' && due === undefined ? 'schedule_ended' : null,
+                  dueAt: s.step === 'initial' && due !== undefined ? new Date(due) : null,
+                  simulated: m.simulated,
+                  experimentId: variant ? (experiment?.id ?? null) : null,
+                  variant,
+                });
+              }
             }
-            const items: NewIntent[] = r.steps
-              .filter((s) => steps.includes(s.step))
-              .map((s) => ({
-                kind: 'campaign' as const,
-                campaignId: campaign.id,
-                leadId: r.row.leadId,
-                step: s.step,
-                mailboxId,
-                senderEmail: m.email,
-                senderDomain: m.domain,
-                recipientEmail: r.row.email,
-                emailHash: r.row.emailHash,
-                companyKey: r.row.personal ? null : r.row.companyGroup,
-                subject: s.subject,
-                body: s.body,
-                fingerprint: s.fingerprint,
-                status: s.step === 'initial' ? (due === undefined ? 'held' : 'scheduled') : 'waiting',
-                reason: s.step === 'initial' && due === undefined ? 'schedule_ended' : null,
-                dueAt: s.step === 'initial' && due !== undefined ? new Date(due) : null,
-                simulated: m.simulated,
-                experimentId: variant ? (experiment?.id ?? null) : null,
-                variant,
-              }));
-            const ids = await insertIntents(tx, access.workspaceId, items);
-            if (ids.length > 0) added += 1;
-            const initial = await leadIntents(tx, access.workspaceId, campaign.id, r.row.leadId);
-            const first = initial.find((i) => i.step === 'initial' && i.status === 'scheduled');
-            if (first?.dueAt) toArm.push({ id: first.id, at: new Date(first.dueAt) });
+            const inserted = await insertIntentRows(tx, access.workspaceId, items);
+            added += new Set(inserted.map((i) => i.leadId)).size;
+            const dueByLead = new Map(
+              items.flatMap((i) => (i.step === 'initial' && i.dueAt ? [[i.leadId ?? '', i.dueAt] as const] : [])),
+            );
+            for (const i of inserted) {
+              const at = dueByLead.get(i.leadId ?? '');
+              if (i.step === 'initial' && i.status === 'scheduled' && at) toArm.push({ id: i.id, at });
+            }
           }
         }
         let refreshed = 0;
@@ -999,7 +1009,7 @@ export function registerSendingRoutes(
             launch: true,
           });
         const runningNow = first || campaign.runState === 'running';
-        if (runningNow) for (const a of toArm) await armIntent(tx, access.workspaceId, a.id, a.at);
+        if (runningNow) await armIntents(tx, access.workspaceId, toArm);
         await activity(
           tx,
           request,

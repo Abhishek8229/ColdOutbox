@@ -353,7 +353,16 @@ export interface NewIntent {
  * new. Returns the IDs written.
  */
 export async function insertIntents(tx: Transaction, workspaceId: string, items: NewIntent[]): Promise<string[]> {
-  const ids: string[] = [];
+  return (await insertIntentRows(tx, workspaceId, items)).map((r) => r.id);
+}
+
+/** insertIntents, returning which person each new intent is for. */
+export async function insertIntentRows(
+  tx: Transaction,
+  workspaceId: string,
+  items: NewIntent[],
+): Promise<{ id: string; leadId: string | null; step: SequenceStep | null; status: IntentStatus }[]> {
+  const out: { id: string; leadId: string | null; step: SequenceStep | null; status: IntentStatus }[] = [];
   for (let i = 0; i < items.length; i += 200) {
     const chunk = items.slice(i, i + 200);
     const values = chunk.map(
@@ -365,7 +374,12 @@ export async function insertIntents(tx: Transaction, workspaceId: string, items:
         ${n.dueAt ? n.dueAt.toISOString() : null}::timestamptz, ${n.simulated}, ${n.experimentId ?? null}::uuid,
         ${n.variant ?? null})`,
     );
-    const res = await tx.execute<{ id: string }>(sql`
+    const res = await tx.execute<{
+      id: string;
+      lead_id: string | null;
+      step: SequenceStep | null;
+      status: IntentStatus;
+    }>(sql`
       insert into coldoutbox.send_intents
         (workspace_id, kind, campaign_id, lead_id, step, operation_key, requested_by, mailbox_id, sender_email,
          sender_domain, recipient_email, email_hash, company_key, subject, body, fingerprint, conversation_id,
@@ -373,10 +387,27 @@ export async function insertIntents(tx: Transaction, workspaceId: string, items:
          experiment_id, variant)
       values ${sql.join(values, sql`, `)}
       on conflict do nothing
-      returning id`);
-    ids.push(...res.rows.map((r) => r.id));
+      returning id, lead_id, step, status`);
+    out.push(...res.rows.map((r) => ({ id: r.id, leadId: r.lead_id, step: r.step, status: r.status })));
   }
-  return ids;
+  return out;
+}
+
+/** armIntent for many intents at once. */
+export async function armIntents(
+  tx: Transaction,
+  workspaceId: string,
+  items: readonly { id: string; at: Date }[],
+): Promise<void> {
+  for (let i = 0; i < items.length; i += 1000) {
+    const chunk = items.slice(i, i + 1000);
+    await tx.execute(sql`
+      insert into coldoutbox.send_schedule (intent_id, workspace_id, due_at)
+      select v.id, ${workspaceId}, v.due_at
+        from jsonb_to_recordset(${JSON.stringify(chunk.map((c) => ({ id: c.id, due_at: c.at.toISOString() })))}::jsonb)
+             as v(id uuid, due_at timestamptz)
+      on conflict (intent_id) do update set due_at = excluded.due_at`);
+  }
 }
 
 /** Put an intent on the dispatch schedule (or move its due time). */
@@ -911,6 +942,25 @@ export async function claimOutreach(
     select campaign_id from coldoutbox.outreach_claims
      where workspace_id = ${input.workspaceId} and email_hash = ${input.emailHash} and released_at is null`);
   return rows.rows[0]?.campaign_id === input.campaignId;
+}
+
+/** claimOutreach for many people: the address hashes this campaign now holds. */
+export async function claimOutreachMany(
+  tx: Transaction,
+  input: { workspaceId: string; campaignId: string; people: readonly { emailHash: string; leadId: string }[] },
+): Promise<Set<string>> {
+  if (input.people.length === 0) return new Set();
+  const rows = JSON.stringify(input.people.map((p) => ({ email_hash: p.emailHash, lead_id: p.leadId })));
+  await tx.execute(sql`
+    insert into coldoutbox.outreach_claims (workspace_id, email_hash, campaign_id, lead_id)
+    select ${input.workspaceId}, v.email_hash, ${input.campaignId}, v.lead_id
+      from jsonb_to_recordset(${rows}::jsonb) as v(email_hash text, lead_id uuid)
+    on conflict (workspace_id, email_hash) where released_at is null do nothing`);
+  const held = await tx.execute<{ email_hash: string }>(sql`
+    select email_hash from coldoutbox.outreach_claims
+     where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId} and released_at is null
+       and email_hash = any(${textArray(input.people.map((p) => p.emailHash))})`);
+  return new Set(held.rows.map((r) => r.email_hash));
 }
 
 export async function releaseClaims(

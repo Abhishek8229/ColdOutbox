@@ -1333,6 +1333,31 @@ export async function assignVariantOnce(
   return rows.rows[0]?.variant ?? input.variant;
 }
 
+/** assignVariantOnce for many people: the variant on record per lead. */
+export async function assignVariantsOnce(
+  tx: Transaction,
+  input: {
+    workspaceId: string;
+    campaignId: string;
+    experimentId: string;
+    people: readonly { leadId: string; variant: 'a' | 'b' }[];
+  },
+): Promise<Map<string, 'a' | 'b'>> {
+  if (input.people.length === 0) return new Map();
+  const rows = JSON.stringify(input.people.map((p) => ({ lead_id: p.leadId, variant: p.variant })));
+  await tx.execute(sql`
+    insert into coldoutbox.campaign_variant_assignments (workspace_id, campaign_id, experiment_id, lead_id, variant)
+    select ${input.workspaceId}, ${input.campaignId}, ${input.experimentId}, v.lead_id, v.variant
+      from jsonb_to_recordset(${rows}::jsonb) as v(lead_id uuid, variant text)
+    on conflict (campaign_id, experiment_id, lead_id) do nothing`);
+  const stored = await tx.execute<{ lead_id: string; variant: 'a' | 'b' }>(sql`
+    select lead_id, variant from coldoutbox.campaign_variant_assignments
+     where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId}
+       and experiment_id = ${input.experimentId}
+       and lead_id = any(${textArray(input.people.map((p) => p.leadId))}::uuid[])`);
+  return new Map(stored.rows.map((r) => [r.lead_id, r.variant]));
+}
+
 /** The named source each lead first came from, with the earliest date added, largest groups first. */
 export async function leadSourceBreakdown(
   tx: Transaction,
