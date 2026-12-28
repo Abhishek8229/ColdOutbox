@@ -425,10 +425,15 @@ export type BulkAction =
 export const MAX_BULK = 25_000;
 
 /** The selected leads that exist in this workspace, as a SQL set of IDs. */
-function selectionSql(workspaceId: string, selection: Selection) {
+/** Whether lead `l` is in the selection. A direct test, so a long list of IDs is not joined row by row. */
+function selectedSql(workspaceId: string, selection: Selection) {
   return selection.kind === 'ids'
-    ? sql`select l.id from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.id = any(${uuidArray(selection.ids)})`
-    : sql`select l.id from coldoutbox.leads l where ${leadWhere(workspaceId, selection.filter)}`;
+    ? sql`l.id = any(${uuidArray(selection.ids)})`
+    : sql`(${leadWhere(workspaceId, selection.filter)})`;
+}
+
+function selectionSql(workspaceId: string, selection: Selection) {
+  return sql`select l.id from coldoutbox.leads l where l.workspace_id = ${workspaceId} and ${selectedSql(workspaceId, selection)}`;
 }
 
 /** How many leads a change would actually change; the rest already match. */
@@ -511,7 +516,7 @@ export async function previewBulk(
     await tx.execute<{ matched: number; change: number; key: string }>(sql`
       select count(*)::int as matched, count(*) filter (where ${changesSql(workspaceId, action)})::int as change,
              ${SELECTION_KEY} as key
-        from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})`)
+        from coldoutbox.leads l where l.workspace_id = ${workspaceId} and ${selectedSql(workspaceId, selection)}`)
   ).rows;
   const matched = row?.matched ?? 0;
   const willChange = row?.change ?? 0;
@@ -709,7 +714,7 @@ export async function deletionImpact(
   selection: Selection,
 ): Promise<DeletionImpact> {
   const ids = sql`select l.id from coldoutbox.leads l where l.workspace_id = ${workspaceId} and l.deleted_at is null
-    and l.id in (${selectionSql(workspaceId, selection)})`;
+    and ${selectedSql(workspaceId, selection)}`;
   const [row] = (
     await tx.execute<{
       campaigns: number;
@@ -823,7 +828,7 @@ export async function exportCustomLabels(
 ): Promise<string[]> {
   const rows = await tx.execute<{ label: string }>(sql`
     select distinct jsonb_object_keys(l.custom_fields) as label from coldoutbox.leads l
-     where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)})
+     where l.workspace_id = ${workspaceId} and ${selectedSql(workspaceId, selection)}
      order by 1`);
   return rows.rows.map((r) => r.label);
 }
@@ -877,7 +882,7 @@ export async function exportRows(
       from coldoutbox.leads l
       left join coldoutbox.lead_stages st on st.workspace_id = l.workspace_id and st.id = l.stage_id
       left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
-     where l.workspace_id = ${workspaceId} and l.id in (${selectionSql(workspaceId, selection)}) ${after}
+     where l.workspace_id = ${workspaceId} and ${selectedSql(workspaceId, selection)} ${after}
      order by l.created_at, l.id
      limit ${page.limit}`);
   return rows.rows.map((r) => ({

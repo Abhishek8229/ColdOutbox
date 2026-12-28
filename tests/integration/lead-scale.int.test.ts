@@ -274,6 +274,25 @@ describe('12,000 synthetic rows', () => {
       .map((line) => line.split(',')[0]);
     expect(new Set(emails).size).toBe(file.distinct);
 
+    // The same people chosen by ID: the same rows, in the same order, in comparable time.
+    const ids = (
+      await adminQuery<{ id: string }>(
+        cluster.adminUrl,
+        database.name,
+        `select id from coldoutbox.leads where workspace_id = $1`,
+        [a.ws],
+      )
+    ).rows.map((r) => r.id);
+    t = performance.now();
+    const byId = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/leads/export`, {
+      payload: { selection: { kind: 'ids', ids } },
+    });
+    const byIdMs = performance.now() - t;
+    console.log(`export by ${String(ids.length)} IDs: ${String(Math.round(byIdMs))} ms`);
+    expect(byId.statusCode, byId.body.slice(0, 300)).toBe(200);
+    expect(byId.body).toBe(exported.body);
+    expect(byIdMs).toBeLessThan(15_000);
+
     // The same export over a real HTTP connection, read as it arrives and not kept, to see how much
     // memory the server itself needs while writing it (S02 cleanup: exports are streamed).
     const address = await h.app.listen({ port: 0, host: '127.0.0.1' });
