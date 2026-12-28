@@ -489,6 +489,10 @@
   outline: 2px solid var(--color-focus);
   outline-offset: 2px;
 }
+/* Without a checkbox column (Reviewer, Viewer) the name column sticks to the edge itself. */
+.grid--leads tr > .cell-lead:first-child {
+  left: 0;
+}
 .grid--leads .cell-lead {
   min-width: 280px;
   max-width: 320px;
