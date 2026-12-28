@@ -658,6 +658,13 @@ describe('results for someone written to twice', () => {
       [world.owner.ws, lead],
     );
     expect((await world.ok('GET', `/results?campaignId=${second.id}`)).people.optedOut).toBe(0);
+    // The trend is one request whose daily totals match the mailbox activity.
+    const trend = (await world.ok('GET', '/results/trend')).days as Record<string, number>[];
+    const activity = (await world.ok('GET', '/results/mailboxes')).mailboxes as Record<string, number>[];
+    const sum = (rows: Record<string, number>[], field: string) => rows.reduce((n, r) => n + (r[field] ?? 0), 0);
+    for (const field of ['accepted', 'refused', 'humanReplies', 'automaticReplies'])
+      expect([field, sum(trend, field)]).toEqual([field, sum(activity, field)]);
+    expect(sum(trend, 'accepted')).toBeGreaterThan(0);
   });
 });
 
@@ -720,5 +727,33 @@ describe('approvals for an older campaign', () => {
     const ids = async (path: string) => ((await world.ok('GET', path)).campaigns as { id: string }[]).map((c) => c.id);
     expect(await ids('/approvals')).not.toContain(oldest.id);
     expect(await ids(`/approvals?campaign=${String(oldest.id)}`)).toContain(oldest.id);
+  });
+});
+
+describe('one draft of a campaign', () => {
+  it('still warns about a possible duplicate elsewhere in the audience', async () => {
+    const pat = await world.addLead('pat@twin-co.test', {
+      firstName: 'Pat',
+      fullName: 'Pat Twin',
+      company: 'Twin Co',
+      companyDomain: 'twin-co.test',
+    });
+    const again = await world.addLead('p.twin@twin-co.test', {
+      firstName: 'Pat',
+      fullName: 'Pat Twin',
+      company: 'Twin Co',
+      companyDomain: 'twin-co.test',
+    });
+    const solo = await world.addLead('lee@twin-co.test', {
+      firstName: 'Lee',
+      fullName: 'Lee Solo',
+      company: 'Twin Co',
+      companyDomain: 'twin-co.test',
+    });
+    const c = await world.campaign({ name: 'Twins', leadIds: [pat, again, solo] });
+    const reasons = async (id: string) => JSON.stringify((await world.ok('GET', `${c.base}/drafts/${id}`)).reasons);
+    expect(await reasons(pat)).toContain('possible_duplicate');
+    expect(await reasons(again)).toContain('possible_duplicate');
+    expect(await reasons(solo)).not.toContain('possible_duplicate');
   });
 });

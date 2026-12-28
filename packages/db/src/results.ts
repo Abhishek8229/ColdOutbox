@@ -539,3 +539,51 @@ export async function mailboxActivity(
     deliveryReports: r.reports,
   }));
 }
+
+/** Daily totals for the Results trend, in one pass: the same counts mailboxActivity shows, by UTC day. */
+export async function activityByDay(
+  tx: Transaction,
+  input: { workspaceId: string; from: string; to: string; mailboxId: string | null },
+): Promise<{ day: string; accepted: number; refused: number; humanReplies: number; automaticReplies: number }[]> {
+  const sentFrom = input.mailboxId ? sql`and i.mailbox_id = ${input.mailboxId}` : sql``;
+  const receivedBy = input.mailboxId ? sql`and m.mailbox_id = ${input.mailboxId}` : sql``;
+  const rows = await tx.execute<{
+    day: string;
+    accepted: number;
+    refused: number;
+    human: number;
+    automatic: number;
+  }>(sql`
+    with att as (
+      select (a.finished_at at time zone 'UTC')::date as day,
+             count(*) filter (where a.outcome = 'accepted')::int as accepted,
+             count(*) filter (where a.outcome = 'refused')::int as refused
+        from coldoutbox.send_attempts a
+        join coldoutbox.send_intents i on i.workspace_id = a.workspace_id and i.id = a.intent_id
+       where a.workspace_id = ${input.workspaceId} and a.finished_at >= ${input.from}::timestamptz
+         and a.finished_at < ${input.to}::timestamptz ${sentFrom}
+       group by 1
+    ),
+    inb as (
+      select (m.received_at at time zone 'UTC')::date as day,
+             count(*) filter (where m.auto_kind is null and exists (select 1 from coldoutbox.conversation_leads cl
+               where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id))::int as human,
+             count(*) filter (where m.auto_kind in ('out_of_office', 'auto_reply'))::int as automatic
+        from coldoutbox.mail_messages m
+       where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.removed_at is null
+         and m.received_at >= ${input.from}::timestamptz and m.received_at < ${input.to}::timestamptz ${receivedBy}
+       group by 1
+    )
+    select coalesce(att.day, inb.day)::text as day, coalesce(att.accepted, 0) as accepted,
+           coalesce(att.refused, 0) as refused, coalesce(inb.human, 0) as human,
+           coalesce(inb.automatic, 0) as automatic
+      from att full join inb on att.day = inb.day
+     order by 1`);
+  return rows.rows.map((r) => ({
+    day: r.day,
+    accepted: r.accepted,
+    refused: r.refused,
+    humanReplies: r.human,
+    automaticReplies: r.automatic,
+  }));
+}

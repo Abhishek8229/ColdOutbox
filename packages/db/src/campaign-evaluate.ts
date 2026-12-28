@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import {
   QUALITY_TEXT,
   TEMPLATE_ISSUE_TEXT,
@@ -52,6 +53,7 @@ import {
   type SenderMailboxRow,
 } from './campaigns.ts';
 import type { Transaction } from './client.ts';
+import { textArray } from './leads.ts';
 import { mailboxWebsiteLinks } from './website.ts';
 
 /**
@@ -271,8 +273,13 @@ const senderFacts = (m: SenderMailboxRow | null, ctx: CampaignContext): SenderFa
       }
     : null;
 
+type DuplicateFacts = Pick<
+  RecipientRow,
+  'leadId' | 'linkedinKey' | 'companyKey' | 'fullName' | 'firstName' | 'lastName'
+>;
+
 /** People in the same audience with the same LinkedIn profile, or the same name at the same company. */
-function duplicateSet(rows: RecipientRow[]): Set<string> {
+function duplicateSet(rows: DuplicateFacts[]): Set<string> {
   const groups = new Map<string, string[]>();
   for (const r of rows) {
     const keys: string[] = [];
@@ -294,6 +301,48 @@ export interface EvaluateOptions {
    * before sending stays a handful of indexed lookups.
    */
   only?: boolean;
+  /**
+   * With `only`, still check the given people against the rest of the audience, reading just the people who
+   * share a profile or company with them: one draft's page, edit and approval.
+   */
+  duplicates?: boolean;
+}
+
+/** The given people, plus everyone else in the audience who could be a duplicate of one of them. */
+async function duplicateCandidates(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  rows: RecipientRow[],
+): Promise<DuplicateFacts[]> {
+  const profiles = rows.flatMap((r) => (r.linkedinKey ? [r.linkedinKey] : []));
+  const companies = rows.flatMap((r) => (r.companyKey ? [r.companyKey] : []));
+  if (profiles.length === 0 && companies.length === 0) return rows;
+  const others = await tx.execute<{
+    lead_id: string;
+    linkedin_key: string | null;
+    company_key: string | null;
+    full_name: string | null;
+    first_name: string | null;
+    last_name: string | null;
+  }>(sql`
+    select l.id as lead_id, l.linkedin_key, l.company_key, l.full_name, l.first_name, l.last_name
+      from coldoutbox.campaign_enrollments e
+      join coldoutbox.leads l on l.workspace_id = e.workspace_id and l.id = e.lead_id
+     where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} and e.removed_at is null
+       and not (l.id = any(${sql.param(rows.map((r) => r.leadId))}::uuid[]))
+       and (l.linkedin_key = any(${textArray(profiles)}) or l.company_key = any(${textArray(companies)}))`);
+  return [
+    ...rows,
+    ...others.rows.map((o) => ({
+      leadId: o.lead_id,
+      linkedinKey: o.linkedin_key,
+      companyKey: o.company_key,
+      fullName: o.full_name,
+      firstName: o.first_name,
+      lastName: o.last_name,
+    })),
+  ];
 }
 
 /** Evaluate every person (or the given ones) in the campaign. */
@@ -307,7 +356,11 @@ export async function evaluate(
     options.only && options.leadIds
       ? await campaignRecipients(tx, c.workspaceId, c.id, { leadIds: options.leadIds })
       : await campaignRecipients(tx, c.workspaceId, c.id);
-  const duplicates = options.only ? new Set<string>() : duplicateSet(all);
+  const duplicates = !options.only
+    ? duplicateSet(all)
+    : options.duplicates
+      ? duplicateSet(await duplicateCandidates(tx, c.workspaceId, c.id, all))
+      : new Set<string>();
   const rows = options.leadIds ? all.filter((r) => options.leadIds?.includes(r.leadId)) : all;
   const scope = options.leadIds && options.leadIds.length < 200 ? options.leadIds : undefined;
   const edits = await latestEdits(tx, c.workspaceId, c.id, scope);

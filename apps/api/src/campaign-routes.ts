@@ -656,7 +656,7 @@ async function draftFor(
   ctx: CampaignContext,
   leadId: string,
 ): Promise<DraftView> {
-  const [r] = await evaluate(tx, ctx, { leadIds: [leadId] });
+  const [r] = await evaluate(tx, ctx, { leadIds: [leadId], only: true, duplicates: true });
   if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
   const history = await decisionHistory(tx, access.workspaceId, ctx.campaign.id, { leadId, limit: 60 });
   const permission = await permissionsFor(tx, access.workspaceId, r.row.emailHash);
@@ -1657,7 +1657,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
         requireDraftCampaign(campaign);
         const ctx = await loadContext(tx, campaign);
-        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId] });
+        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId], only: true, duplicates: true });
         if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
         const s = r.steps.find((x) => x.step === request.params.step);
         if (!s) throw new AppError('step_not_planned', 'This step is not part of the campaign’s plan.', 422);
@@ -1716,7 +1716,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
         requireDraftCampaign(campaign);
         const ctx = await loadContext(tx, campaign);
-        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId] });
+        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId], only: true, duplicates: true });
         if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
         const s = r.steps.find((x) => x.step === request.params.step);
         if (!s) throw new AppError('step_not_planned', 'This step is not part of the campaign’s plan.', 422);
@@ -1792,7 +1792,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           if (!t) throw staleDraft();
           finding = t.findings.find((f) => f.code === input.code);
         } else {
-          const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId] });
+          const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId], only: true, duplicates: true });
           const s = r?.steps.find((x) => x.step === input.step);
           if (!r || !s) throw new AppError('recipient_not_found', 'This draft is not part of the campaign.', 404);
           if (!s.edited)

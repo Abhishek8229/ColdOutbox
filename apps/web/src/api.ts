@@ -115,6 +115,7 @@ import {
   draftAiPreview,
   factView,
   leadTimelineView,
+  activityTrendView,
   mailboxActivityView,
   outcomeList,
   researchOverview,
@@ -1129,6 +1130,8 @@ export const getResults = (
   workspaceId: string,
   params: { campaignId?: string; mailboxId?: string; from?: string; to?: string },
 ) => request(`/workspaces/${workspaceId}/results${resultsQueryString(params)}`, resultsView);
+export const getActivityTrend = (workspaceId: string, params: { from?: string; to?: string; mailboxId?: string }) =>
+  request(`/workspaces/${workspaceId}/results/trend${resultsQueryString(params)}`, activityTrendView);
 export const getMailboxActivity = (workspaceId: string, params: { from?: string; to?: string; mailboxId?: string }) =>
   request(`/workspaces/${workspaceId}/results/mailboxes${resultsQueryString(params)}`, mailboxActivityView);
 export const getResultContacts = (
