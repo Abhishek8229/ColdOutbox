@@ -192,3 +192,18 @@ describe('access to a mailbox whose connector has left', () => {
     expect(granted.status).toBe(204);
   });
 });
+
+describe('website attribution by role', () => {
+  it('lets only people who manage deliverability change sites, codes and mailbox links', async () => {
+    const before = await world.ok('GET', '/website');
+    for (const who of [viewer, reviewer]) {
+      const site = { enabled: true, site: 'portfolio.example', plainText: 'as_written' };
+      expect((await world.call('PUT', '/website/attribution', site, who)).status).toBe(403);
+      const link = `/website/mailboxes/${world.mailbox(ALPHA)}/link`;
+      expect((await world.call('PUT', link, { url: 'https://portfolio.example/?ref=x1' }, who)).status).toBe(403);
+      expect((await world.call('DELETE', link, undefined, who)).status).toBe(403);
+      expect((await world.call('PUT', `/website/codes/${world.mailbox(ALPHA)}`, { code: 'x2' }, who)).status).toBe(403);
+    }
+    expect((await world.ok('GET', '/website')).attribution).toEqual(before.attribution);
+  });
+});
