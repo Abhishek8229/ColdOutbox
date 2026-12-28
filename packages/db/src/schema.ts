@@ -3544,6 +3544,28 @@ export const websiteAttribution = appSchema.table(
  * is renamed, reordered or removed, so history keeps its meaning. No foreign
  * key to mailboxes on purpose: the code outlives a removed mailbox.
  */
+/**
+ * Every website code a mailbox has ever used. A code stays with its first mailbox, so past visits counted under
+ * it never move to another mailbox. Append-only.
+ */
+export const attributionCodeHistory = appSchema.table(
+  'attribution_code_history',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    code: text('code').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    firstUsedAt: timestamp('first_used_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'attribution_code_history_pk', columns: [table.workspaceId, table.code] }),
+    foreignKey({
+      name: 'attribution_code_history_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+  ],
+);
+
 export const mailboxAttributionCodes = appSchema.table(
   'mailbox_attribution_codes',
   {

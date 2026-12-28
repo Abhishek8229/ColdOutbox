@@ -71,6 +71,7 @@ describe('migrations on a fresh database', () => {
       'analytics_connections',
       'analytics_daily',
       'analytics_events',
+      'attribution_code_history',
       'campaign_acknowledgments',
       'campaign_decisions',
       'campaign_draft_edits',

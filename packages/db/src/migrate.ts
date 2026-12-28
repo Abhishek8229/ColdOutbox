@@ -209,6 +209,8 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
       'campaign_decisions',
       'campaign_plan_drafts',
       'campaign_acknowledgments',
+      // A website code's owner never changes (past visits keep their mailbox).
+      'attribution_code_history',
     ].map(
       (t) =>
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke update, delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,

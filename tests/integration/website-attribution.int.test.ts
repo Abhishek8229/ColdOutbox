@@ -370,3 +370,23 @@ describe('a long but allowed link', () => {
     }
   });
 });
+
+describe('a code a mailbox has used', () => {
+  it('stays with that mailbox, so its past visits never move', async () => {
+    const set = (mailbox: string, code: string) => call('PUT', ws(`/website/codes/${box[mailbox] ?? ''}`), { code });
+    // The earlier test left a 300-character link: a longer code would not fit it.
+    expect((await set(BOXES[0], 'a-much-longer-code')).statusCode).toBe(422);
+    expect((await setLink(BOXES[0], 'https://portfolio.example/?ref=short')).statusCode).toBe(200);
+    const one = await set(BOXES[0], 'first-code');
+    expect(one.statusCode, one.body).toBe(200);
+    expect((await set(BOXES[0], 'second-code')).statusCode).toBe(200);
+    expect((await set(BOXES[1], 'first-code')).statusCode).toBe(409);
+    expect((await setLink(BOXES[1], 'https://portfolio.example/?ref=first-code')).statusCode).toBe(409);
+    expect((await set(BOXES[0], 'first-code')).statusCode).toBe(200);
+    const owned = await admin<{ code: string }>(
+      `select code from coldoutbox.attribution_code_history where mailbox_id = $1 and code like '%-code' order by code`,
+      [box[BOXES[0]]],
+    );
+    expect(owned.map((r) => r.code)).toEqual(expect.arrayContaining(['first-code', 'second-code']));
+  });
+});
