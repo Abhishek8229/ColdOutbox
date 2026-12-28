@@ -46,6 +46,8 @@ Fixes from an independent review of the merged product, one commit per change on
 - **Interface.** Phone layouts, the top bar, reviewer views, activity labels and the entry bundle.
 - **Operations.** The schema compatibility floor is 54, so earlier releases refuse this schema and rolling back means restoring the pre-upgrade backup ([backup and recovery](docs/backup-and-recovery.md#upgrade-and-rollback)). The project is released under the [MIT License](LICENSE).
 
+Local checks before the pull request: unit 652, integration 513, smoke 13 and browser 129 tests with none failed or skipped; a 12,000-contact, 9-mailbox, 3-domain lifecycle rehearsal under test limits; and a self-hosting upgrade and rollback rehearsal from the previous release.
+
 ## Final revamp after S10
 
 Work after S10, first backed up on `feat/final-revamp` and then merged into `main` through PR #16. Nothing is deployed; no real mail, provider, AI or payment call was made. The table records its state before that merge. "Built locally" means the code and its tests are on the branch. Before that push none of it had run in CI, and code being present does not show that it works. Unless listed under **Checks in the pre-publication cleanup**, the tests named here were not rerun for this record. Migrations 0035–0046 add the storage.
