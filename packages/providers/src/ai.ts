@@ -1,5 +1,11 @@
 import { createHmac, randomInt } from 'node:crypto';
-import { REPLY_LABEL_TEXT, suggestLabelLocally, type DraftRequest, type LabelRequest } from '@coldoutbox/core';
+import {
+  REPLY_LABEL_TEXT,
+  suggestLabelLocally,
+  type DraftRequest,
+  type LabelRequest,
+  WEBSITE_LINK_PLACEHOLDER,
+} from '@coldoutbox/core';
 
 /**
  * AI text providers (S07, KEY). Two adapters behind one small interface:
@@ -79,6 +85,8 @@ export function simulatedDraft(r: DraftRequest): { subject: string; body: string
       lines.push('', `I read on ${host}: “${fact.text}”`);
     }
     if (r.brief.trim()) lines.push('', firstSentence(r.brief));
+    // The campaign's website attribution: the placeholder once, filled with the sending mailbox's link later.
+    if (r.websiteLink) lines.push('', `My work: ${WEBSITE_LINK_PLACEHOLDER}`);
     lines.push(
       '',
       company ? `Would a short conversation about ${company} be useful?` : 'Would a short conversation be useful?',

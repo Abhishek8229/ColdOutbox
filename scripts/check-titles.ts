@@ -15,7 +15,7 @@ const base = env('BASE_SHA');
 const head = env('HEAD_SHA');
 let checked = 0;
 if (/^[0-9a-f]{40}$/.test(base) && /^[0-9a-f]{40}$/.test(head)) {
-  const subjects = execFileSync('git', ['log', '--format=%s', `${base}..${head}`], { encoding: 'utf8' })
+  const subjects = execFileSync('git', ['log', '--no-merges', '--format=%s', `${base}..${head}`], { encoding: 'utf8' })
     .split('\n')
     .filter((s) => s !== '');
   checked = subjects.length;

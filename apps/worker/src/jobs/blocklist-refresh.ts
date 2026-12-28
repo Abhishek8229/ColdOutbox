@@ -1,6 +1,7 @@
 import { activityReason, blocklistState, sealingContext, type BlocklistError } from '@coldoutbox/core';
 import {
   getIntegration,
+  leastRecentlyChecked,
   listSenderDomains,
   placeHold,
   recordActivity,
@@ -61,7 +62,7 @@ export function createBlocklistHandler(
 
     let read = 0;
     let failure: BlocklistError | null = null;
-    for (const d of domains.slice(0, MAX_DOMAINS)) {
+    for (const d of leastRecentlyChecked(domains, (x) => x.blocklistFetchedAt).slice(0, MAX_DOMAINS)) {
       if (job.signal.aborted) break;
       if (read > 0 && monitor.mode === 'live') await pause(GAP_MS);
       try {

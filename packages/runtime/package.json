@@ -2,6 +2,7 @@
   "name": "@coldoutbox/runtime",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Shared Node.js process plumbing for the API and worker: configuration, logging and shutdown.",
   "type": "module",
   "exports": {

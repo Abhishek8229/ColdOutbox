@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useId, useState } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import type { QueueRow } from '@coldoutbox/contracts';
@@ -47,8 +47,9 @@ export function ApprovalsPage() {
   const [params, setParams] = useSearchParams();
   const selected = params.get('campaign');
   const overview = useQuery({
-    queryKey: [...workspaceKey(workspace.id), 'approvals'],
-    queryFn: () => getApprovalsOverview(workspace.id),
+    queryKey: [...workspaceKey(workspace.id), 'approvals', selected],
+    queryFn: () => getApprovalsOverview(workspace.id, selected),
+    placeholderData: keepPreviousData,
   });
   const campaigns = overview.data?.campaigns ?? [];
   const current = campaigns.find((c) => c.id === selected) ?? null;
@@ -138,7 +139,11 @@ export function ApprovalsPage() {
               <span className="campaigns-empty__icon" aria-hidden="true">
                 <ApprovalsIcon />
               </span>
-              <p className="approvals__idle-title">Choose a campaign</p>
+              <p className="approvals__idle-title">
+                {selected && !overview.isFetching
+                  ? 'This campaign is not available for approvals'
+                  : 'Choose a campaign'}
+              </p>
               <p className="faint">Its drafts open here, one exact version at a time.</p>
             </section>
           )}
@@ -488,13 +493,13 @@ function CampaignReview({
           {plural(Math.max(0, awaitingTotal - picked.size), 'draft')} awaiting approval stay unapproved, and anyone
           added later needs their own approval. If any selected draft changed in the meantime, nothing is approved.
         </p>
-        <ul className="plain-list batch-list">
-          {[...picked.values()].slice(0, 50).map((r) => (
+        {/* Every selected version, scrollable and reachable by keyboard. */}
+        <ul className="plain-list batch-list" tabIndex={0} aria-label="Selected versions">
+          {[...picked.values()].map((r) => (
             <li key={keyOf(r)}>
               {r.email} · {STEP_LABELS[r.step]} · <span className="cell-mono">{r.fingerprint.slice(0, 8)}</span>
             </li>
           ))}
-          {picked.size > 50 ? <li className="faint">and {n(picked.size - 50)} more</li> : null}
         </ul>
       </ConfirmDialog>
       <DraftDrawer
@@ -566,7 +571,14 @@ function PlanApproval({
       {p.approved ? (
         <p className="notice notice--ok">
           Approved by {p.approved.decidedBy ?? 'a member'} on {formatDateTime(p.approved.decidedAt)}. Any change to the
-          audience, senders, messages, follow-ups, schedule or limits returns it for approval.
+          audience, senders, messages, follow-ups, schedule or limits returns it for approval. A change to one person's
+          details or a mailbox's link returns that person's message for review.
+        </p>
+      ) : null}
+      {p.approved && p.summary.changedSinceApproval > 0 ? (
+        <p className="notice notice--warn">
+          {plural(p.summary.changedSinceApproval, 'message', 'messages')} changed since this approval and will not be
+          sent. Review them below, or approve the plan again.
         </p>
       ) : p.staleApproval ? (
         <p className="notice notice--warn">

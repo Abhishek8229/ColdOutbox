@@ -62,6 +62,9 @@ When it is on:
 - For your own structures, an editable suggested sentence can be added.
   Manual drafts have **Insert website link** at the cursor.
 - Drafts written before keep their text. Nothing is rewritten or regenerated.
+- The first email needs the link. A draft without it (for example one written
+  before) is incomplete and waits until the placeholder is added or the option
+  is turned off.
 
 ## How the right link reaches each person
 
@@ -75,7 +78,7 @@ each mailbox's link next to its recipients (and daily limit in Step 5).
 
 The filled link is part of the message text, so the approval fingerprint
 covers it. A changed sender, a changed link or switching the option returns
-only the affected drafts for approval; a draft back to exactly the approved
+only the affected drafts for approval, in every approval mode; a draft back to exactly the approved
 text counts as approved again. A placeholder without the sender's own link (the
 option is off, or the mailbox has no link) makes the draft incomplete, so it
 cannot be approved or sent. Another mailbox's link (a `ref` link to a
@@ -105,10 +108,15 @@ the writer has its filled link replaced by the placeholder.
 ## Compose emails
 
 Compose keeps its own workspace setting in **Workspace settings, Website
-attribution**: when a Compose email mentions the website, the HTML part links
-it with the sending mailbox's code. Campaigns no longer do this; they use the
-mailbox links above. Campaign drafts that mentioned the website while that
-setting was on return for approval once after the upgrade.
+attribution**. It applies only when that setting is on **and** the sending
+mailbox's own link is on. A mention of the website alone (no path or query)
+then links to exactly that mailbox's link in the HTML part; anything else stays
+as written, and the preview lists every link. A link carrying another mailbox's
+code stops the email. Campaigns do not rewrite text; they use the mailbox links
+above.
+
+When the workspace website changes, a mailbox link to the old site is not used
+by campaigns or Compose until it is edited and saved again.
 
 ## Simple Analytics
 
@@ -127,8 +135,10 @@ ColdOutbox reads the Stats API at `https://simpleanalytics.com/<website>.json`
 only: daily pageviews for the last 60 days for the whole site and for each
 mailbox code (`referrer=<code>`), and event totals for 7, 14 and 30 days.
 Simple Analytics records `?ref=` as the visit's referrer, so no change is needed
-on the website for visits. Events must be sent by the website itself. A refresh
-is accepted at most every five minutes. A failure keeps the last numbers and
+on the website for visits. Events must be sent by the website itself. A manual
+refresh needs the permission to run checks (owners and operators), is paused by
+maintenance and quarantine like other paid calls, and is accepted at most every
+five minutes. A failure keeps the last numbers and
 says so; disconnecting deletes the key and the cached counts.
 
 Results, **Mailboxes and domains**, shows the numbers per mailbox and domain for

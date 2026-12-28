@@ -1,10 +1,5 @@
-import {
-  hostFromInput,
-  isDisposableDomain,
-  isSharedProvider,
-  registrableDomain,
-  DISPOSABLE_LIST_VERSION,
-} from './domains.ts';
+import { isDisposableDomain, isSharedProvider, registrableDomain, DISPOSABLE_LIST_VERSION } from './domains.ts';
+import { hostFromInput } from './host.ts';
 
 /**
  * Lead quality checks that need no network: shared mailboxes (1.22),

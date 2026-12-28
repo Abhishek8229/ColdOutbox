@@ -125,6 +125,12 @@ describe('S09 schema compatibility', () => {
 
   it('declares a floor this release itself satisfies, and withholds hold and quarantine changes from the runtime role', () => {
     expect(SCHEMA_COMPAT_FLOOR).toBeLessThanOrEqual(readMigrationJournal().length);
+    // A release from before this floor (47 migrations) refuses the schema instead of running on it.
+    const all = readMigrationJournal();
+    const applied = all.map(({ hash, createdAt }) => ({ hash, createdAt }));
+    expect(compareHistoryForRuntime(all.slice(0, 47), applied, SCHEMA_COMPAT_FLOOR).problems[0]).toMatch(
+      /newer than the code/,
+    );
     const grants = runtimeGrantStatements('coldoutbox_app').join('\n');
     expect(grants).toMatch(/revoke insert, update, delete, truncate on "coldoutbox"\."installation_state"/);
     expect(grants).toMatch(/revoke insert, update, delete, truncate on "coldoutbox"\."workspace_quarantines"/);

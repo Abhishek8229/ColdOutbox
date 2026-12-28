@@ -436,13 +436,18 @@ export function parseReturnDate(body: string | null, subject: string, receivedAt
   return `${String(latest.getUTCFullYear())}-${pad(latest.getUTCMonth() + 1)}-${pad(latest.getUTCDate())}`;
 }
 
-/** The person's own words in a reply: quoted lines and everything after "On ... wrote:" removed. */
+/** The person's own words in a reply: quoted lines and everything after the quoted original removed. */
 export function ownWords(body: string | null): string {
   if (!body) return '';
+  const all = body.slice(0, 20_000).split(/\r?\n/);
   const lines: string[] = [];
-  for (const line of body.slice(0, 20_000).split(/\r?\n/)) {
+  for (const [i, line] of all.entries()) {
     if (/^\s*>/.test(line)) continue;
-    if (/^\s*(on .{3,200} wrote:|-{2,}\s*original message|from:\s.+@|sent from my )/i.test(line)) break;
+    if (/^\s*(on .{3,200} wrote:|-{2,}\s*original message|_{10,}|from:\s.+@|sent from my )/i.test(line)) break;
+    // A long "On <date>, <name> <address>" attribution that the mail program wrapped onto a second line.
+    if (/^\s*on .{3,200}(\d{4}|@).{0,200}$/i.test(line) && /wrote:\s*$/i.test(all[i + 1] ?? '')) break;
+    // ColdOutbox's own opt-out line, quoted back without a quote marker, is never the person's wording.
+    if (/if you would rather not hear from me again/i.test(line)) continue;
     lines.push(line);
     if (lines.length > 200) break;
   }
@@ -452,28 +457,99 @@ export function ownWords(body: string | null): string {
 const STOP =
   /\b(unsubscribe|remove me|take me off|stop (e-?mailing|contacting|sending|writing)|do not (contact|e-?mail|email|write to) me|don'?t (contact|e-?mail|email|write to) me|no (more|further) (e-?mails|emails|messages|contact)|no longer (wish|want) to (receive|be contacted|hear)|opt[- ]?out|please stop|not interested,? (please )?(stop|remove))\b/i;
 
-/** Wording that may be a request to stop contact. Held for a person to confirm, never ignored. */
-export function looksLikeStopRequest(subject: string, body: string | null): boolean {
-  return STOP.test(subject) || STOP.test(ownWords(body));
+/** A message that is nothing but the instruction, such as the "stop" every campaign footer asks for. */
+const BARE_STOP =
+  /^(stop|just stop|stop it|stop this|stop now|stop stop|stop( all| these| the)? (e ?mails?|messages?|mails?|contact|contacting|mailing|e ?mailing|emailing|messaging|writing)( to)?( me| us)?|stop sending( me| us)?( these| any( more)?)?( e ?mails?| messages?)?|unsubscribe( me| us)?|remove( me| us)?|remove my (e ?mail|email|address|name|e ?mail address|email address)|(remove|take) (me|us) (off|from)( (your|this|the))?( (mailing|e ?mail|email|contact|distribution))?( (list|database))?|opt ?out|opt me out|no more( e ?mails?| emails?| messages?| mails?)?|(do not|dont|never) (e ?mail|email|contact|message|mail|write to) (me|us)( again| anymore| any more)?)$/;
+
+const FILLER =
+  /^(?:(?:please|pls|plz|kindly|thanks|thank you|thank u|thx|cheers|regards|no|nope|ok|okay|sorry|sir|madam|hi|hello|hey)\b ?)+|(?: ?\b(?:please|pls|plz|kindly|thanks|thank you|thank u|thx|cheers|regards|sir|madam))+$/g;
+
+/** Explicit requests inside a longer message. Each names the sender or their address, so ordinary prose is not matched. */
+const DIRECTED: RegExp[] = [
+  /\b(please|pls|kindly) (stop|quit|cease) (e-?mailing|emailing|mailing|contacting|messaging|writing|sending)\b/,
+  /\b(stop|quit|cease) (e-?mailing|emailing|mailing|contacting|messaging|writing to|sending)( (me|us))\b/,
+  /\b(do not|don't|dont|never) (e-?mail|email|contact|message|mail|write to) (me|us)\b(?! (until|before|after|on|at|with|about)\b)/,
+  /\b(remove|take|delete) (me|us|my (e-?mail|email|address|name|details|contact)( address| details)?) (off|from) (your|this|the|these|all|any)\b/,
+  /\bunsubscribe (me|us)\b/,
+  /\b(please|pls|kindly) remove me\b/,
+  /\bno (more|further) (e-?mails|emails|messages|contact),? please\b/,
+  /\bplease,? no (more|further) (e-?mails|emails|messages|contact)\b/,
+  /\bi (do not|don't|dont) (want|wish) to (receive|get|hear)\b.{0,40}\b(e-?mails|emails|messages|from you)\b/,
+  /\bi no longer (wish|want) to (receive|be contacted|hear from you)\b/,
+];
+/** "Don't stop", "please don't remove me": the opposite of a request to stop. */
+const NEGATED = /\b(don'?t|do not|never|no need to|not) (\w+ ){0,2}(stop|quit|cease|remove|unsubscribe|take me)\b/;
+/** A short decline, held for a person rather than recorded as a refusal of all future contact. */
+const SHORT_REFUSAL = /\b(not interested|no thank(s| you)|no thanks)\b/;
+
+const plain = (value: string) =>
+  value
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/'/g, '')
+    .replace(/[^a-z0-9@ ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/** The first line that says something, after a greeting. */
+function firstStatement(words: string): string {
+  for (const raw of words.split('\n')) {
+    const line = raw
+      .trim()
+      .replace(/^(hi|hello|hey|dear|good (morning|afternoon|evening))\b[^,:!.\n]{0,40}([,:!.\-–—]\s*|$)/i, '');
+    if (plain(line)) return line;
+  }
+  return '';
 }
 
+const isBare = (value: string): boolean => {
+  const text = plain(value);
+  if (BARE_STOP.test(text)) return true;
+  const trimmed = text.replace(FILLER, '').trim();
+  return trimmed !== '' && BARE_STOP.test(trimmed);
+};
+
+/**
+ * `explicit`: the person clearly asked not to be written to again; the refusal is recorded at once.
+ * `possible`: wording that may be such a request; contact is held until a person decides.
+ */
+export type StopRequest = 'explicit' | 'possible';
+
+export function stopRequestIn(subject: string, body: string | null): StopRequest | null {
+  const words = ownWords(body);
+  const bareSubject = subject.replace(/^\s*((re|fwd?|aw|sv)\s*:\s*)+/i, '');
+  if (isBare(firstStatement(words)) || (plain(words) === '' && isBare(bareSubject))) return 'explicit';
+  for (const sentence of words
+    .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
+    .split(/[.!?;\n]+/)) {
+    // "If you no longer want these, ..." describes a choice; it is not this person making it.
+    if (/\bif you\b/.test(sentence)) continue;
+    if (
+      NEGATED.test(sentence) &&
+      !/\b(do not|don't|dont|never) (e-?mail|email|contact|message|mail|write)/.test(sentence)
+    )
+      continue;
+    if (DIRECTED.some((p) => p.test(sentence))) return 'explicit';
+  }
+  if (STOP.test(subject) || STOP.test(words)) return 'possible';
+  const short = plain(words);
+  if (short.split(' ').length <= 12 && SHORT_REFUSAL.test(short)) return 'possible';
+  return null;
+}
 export type MessageSignal =
   | { kind: 'none' }
   | { kind: 'delivery_report'; verdict: FailureVerdict; recipients: string[] }
   | { kind: 'out_of_office'; returnOn: string | null }
   | { kind: 'auto_reply' }
-  | { kind: 'stop_request' };
+  | { kind: 'stop_request'; explicit: boolean };
 
 /**
  * One message's signal, from its headers, subject and (when it was read) its
- * text. `fromLead` says whether the sender is a lead of the workspace; only a
- * lead's own human reply can be a stop request.
+ * text. A person's own request to stop counts whether or not they are a lead:
+ * someone written to from Compose can refuse just the same.
  */
-export function analyseMessage(
-  m: SignalMessage & { receivedAt: Date },
-  body: string | null,
-  options: { fromLead: boolean },
-): MessageSignal {
+export function analyseMessage(m: SignalMessage & { receivedAt: Date }, body: string | null): MessageSignal {
   if (m.direction !== 'inbound') return { kind: 'none' };
   if (isDeliveryReportCandidate(m)) {
     const text = reportText(body);
@@ -487,10 +563,10 @@ export function analyseMessage(
   if (auto === 'out_of_office')
     return { kind: 'out_of_office', returnOn: parseReturnDate(body, m.subject, m.receivedAt) };
   if (auto === 'auto_reply') return { kind: 'auto_reply' };
-  if (options.fromLead && looksLikeStopRequest(m.subject, body)) return { kind: 'stop_request' };
+  const stop = stopRequestIn(m.subject, body);
+  if (stop) return { kind: 'stop_request', explicit: stop === 'explicit' };
   return { kind: 'none' };
 }
-
 /** How a kept message is labelled in the inbox: not a human reply. */
 export const AUTO_KINDS = ['delivery_report', 'out_of_office', 'auto_reply'] as const;
 export type AutoKind = (typeof AUTO_KINDS)[number];

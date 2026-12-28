@@ -13,11 +13,12 @@ import {
   prepareShareValue,
   recommendedBatchSize,
   redactShareValue,
+  scrubEarlierText,
   shareObject,
   shareValues,
   type ShareFacts,
 } from './share.ts';
-import { buildExternalPrompt, readBatchSnapshot, sharedFingerprint } from './writing.ts';
+import { buildExternalPrompt, importedDraftConcerns, readBatchSnapshot, sharedFingerprint } from './writing.ts';
 import { normalizeSettings } from './settings.ts';
 
 const person = (over: Partial<ShareFacts> = {}): ShareFacts => ({
@@ -286,5 +287,60 @@ describe('frozen batches', () => {
       writing: { ...saved.writing, extraFields: ['Area', 'Mobile Phone', 'area'] },
     });
     expect(withExtra.writing?.extraFields).toEqual(['Area']);
+  });
+});
+
+describe('earlier email text quoted to a writer', () => {
+  const person = {
+    email: 'jordan@zzqmail.test',
+    firstName: 'Jordan',
+    lastName: 'Lee',
+    fullName: 'Jordan Lee',
+    title: null,
+    company: 'Zzqcorp Holdings',
+    companyDomain: null,
+    website: null,
+    city: 'Leeds',
+    region: null,
+    country: null,
+    location: null,
+    industry: null,
+    category: null,
+    custom: { 'Street Address': '77 Zzqstreet Lane', Hired: 'Yes' },
+  };
+
+  it('removes every unselected detail as whole words and keeps the selected ones', () => {
+    const shared = shareValues(person, { fields: ['first_name'], extraFields: [] });
+    const out = scrubEarlierText(
+      'Hi Jordan,\nYes, I saw zzqcorp  holdings in Leeds (77 Zzqstreet Lane). Leedsgate is nice. Call +91 90000 17777.',
+      person,
+      shared,
+    );
+    expect(out).toEqual({
+      value:
+        'Hi Jordan,\nYes, I saw [not shared] in [not shared] ([not shared]). Leedsgate is nice. Call [phone removed].',
+      removed: true,
+    });
+  });
+
+  it('leaves a selected company and plain text alone', () => {
+    const shared = shareValues(person, { fields: ['first_name', 'company'], extraFields: [] });
+    expect(scrubEarlierText('Hi Jordan, about Zzqcorp Holdings.', person, shared)).toEqual({
+      value: 'Hi Jordan, about Zzqcorp Holdings.',
+      removed: false,
+    });
+  });
+});
+
+describe('checks on imported drafts', () => {
+  const facts = { names: ['Ada', 'Lovelace'], approvedLinks: ['https://portfolio.example/work'] };
+  it('names another greeting and links the campaign never mentions', () => {
+    expect(importedDraftConcerns({ subject: 'Hi', body: 'Hi Grace,\n\nA note.' }, facts)).toHaveLength(1);
+    expect(importedDraftConcerns({ subject: 'Hi', body: 'Hi Ada,\n\nSee www.portfolio.example/work.' }, facts)).toEqual(
+      [],
+    );
+    expect(
+      importedDraftConcerns({ subject: 'Hi', body: 'Hello there, see https://invented.example/apply' }, facts),
+    ).toEqual(['It adds a link that is not in your campaign: invented.example/apply.']);
   });
 });

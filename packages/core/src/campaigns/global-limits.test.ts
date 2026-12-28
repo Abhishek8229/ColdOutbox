@@ -6,6 +6,8 @@ import {
   effectiveGlobalLimit,
   globalLimitProblem,
   isLargeIncrease,
+  limitNotChosenText,
+  mailboxesWithoutChosenLimit,
   remainingCapacity,
   reportingDay,
   safeLimit,
@@ -226,5 +228,22 @@ describe('reporting days', () => {
     const kolkata = reportingDay('Asia/Kolkata', Date.parse('2030-01-01T20:00:00Z'));
     expect(kolkata.date).toBe('2030-01-02');
     expect(new Date(kolkata.from).toISOString()).toBe('2030-01-01T18:30:00.000Z');
+  });
+});
+
+describe('limits chosen before real sending', () => {
+  it('names each mailbox with neither its own nor a domain limit', () => {
+    const boxes = [
+      { email: 'A@one.test', domain: 'one.test' },
+      { email: 'b@two.test', domain: 'two.test' },
+      { email: 'c@three.test', domain: 'Three.test.' },
+    ];
+    expect(
+      mailboxesWithoutChosenLimit(boxes, [
+        { scope: 'mailbox', key: 'a@one.test' },
+        { scope: 'domain', key: 'three.test' },
+      ]),
+    ).toEqual(['b@two.test']);
+    expect(limitNotChosenText(['b@two.test'])).toContain('b@two.test (or its domain)');
   });
 });

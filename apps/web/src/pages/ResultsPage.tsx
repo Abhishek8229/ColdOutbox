@@ -1,9 +1,9 @@
-import { keepPreviousData, useQueries, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import type { ResultsView } from '@coldoutbox/contracts';
 import { STEP_LABELS } from '@coldoutbox/core';
-import { getMailboxActivity, getResultContacts, getResults } from '../api.ts';
+import { getActivityTrend, getResultContacts, getResults } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { Pager } from '../components/campaigns.tsx';
 import { ErrorNotice, SkeletonRows, formatDate, formatDateTime, useDocumentTitle } from '../components/common.tsx';
@@ -379,22 +379,23 @@ interface Drawn {
 /** Messages accepted, human replies and refusals over time, summed across the mailboxes in scope. */
 function ActivityTrend({ workspaceId, mailboxId, days }: { workspaceId: string; mailboxId: string; days: number }) {
   const ranges = useMemo(() => buckets(days), [days]);
-  const parts = useQueries({
-    queries: ranges.map((b) => ({
-      queryKey: ['workspace', workspaceId, 'results', 'trend', mailboxId, b.from, b.to],
-      queryFn: () => getMailboxActivity(workspaceId, { from: b.from, to: b.to, ...(mailboxId ? { mailboxId } : {}) }),
-      staleTime: 5 * 60_000,
-    })),
+  // One request for the whole period; the buckets are summed here.
+  const from = ranges[0]?.from ?? '';
+  const to = ranges.at(-1)?.to ?? '';
+  const trend = useQuery({
+    queryKey: ['workspace', workspaceId, 'results', 'trend', mailboxId, from, to],
+    queryFn: () => getActivityTrend(workspaceId, { from, to, ...(mailboxId ? { mailboxId } : {}) }),
+    staleTime: 5 * 60_000,
   });
-  const ready = parts.every((p) => p.data);
-  const failed = parts.find((p) => p.isError);
   let current: Drawn | null = null;
-  if (ready) {
+  if (trend.data) {
     const series: Series[] = TREND_SERIES.map((s) => ({
       key: s.key,
       label: s.label,
       color: s.color,
-      values: parts.map((p) => (p.data?.mailboxes ?? []).reduce((sum, m) => sum + m[s.field], 0)),
+      values: ranges.map((b) =>
+        trend.data.days.reduce((sum, d) => (d.day >= b.from && d.day <= b.to ? sum + d[s.field] : sum), 0),
+      ),
     }));
     current = {
       signature: `${String(days)}:${mailboxId}:${series.map((s) => s.values.join(',')).join('|')}`,
@@ -419,8 +420,8 @@ function ActivityTrend({ workspaceId, mailboxId, days }: { workspaceId: string; 
         </div>
         <p className="readout">Last {days} days</p>
       </div>
-      {failed ? (
-        <ErrorNotice error={failed.error} onRetry={() => void failed.refetch()} />
+      {trend.isError ? (
+        <ErrorNotice error={trend.error} onRetry={() => void trend.refetch()} />
       ) : !view ? (
         <div className="trend trend--loading" aria-busy="true">
           <span className="skeleton trend__skeleton" aria-hidden="true" />
@@ -570,7 +571,7 @@ function ResultsBody({
             ? 'Nothing planned yet'
             : p.contacted === 0
               ? `None handed over yet, ${n(p.inScope)} planned`
-              : `of ${n(p.contacted)} handed over, ${n(p.inScope)} planned`
+              : `of ${n(p.contacted)} handed over${p.uniqueContacted < p.contacted ? ` (${n(p.uniqueContacted)} different people)` : ''}, ${n(p.inScope)} planned`
         }
         tone="accepted"
         title="People whose first email a provider accepted. Acceptance is not proof of delivery."

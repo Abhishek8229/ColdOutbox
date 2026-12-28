@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { sql } from 'drizzle-orm';
 import {
   QUALITY_TEXT,
   TEMPLATE_ISSUE_TEXT,
@@ -18,6 +19,7 @@ import {
   stepTemplateFor,
   templateIssues,
   variantDiffers,
+  countWebsitePlaceholders,
   websiteLinkProblems,
   withoutPlaceholders,
   type ApprovalContext,
@@ -39,6 +41,7 @@ import {
   latestEdits,
   latestMessageDecisions,
   latestPlanDecision,
+  planDraftFingerprints,
   senderAssignment,
   senderMailboxes,
   variantAssignments,
@@ -50,6 +53,7 @@ import {
   type SenderMailboxRow,
 } from './campaigns.ts';
 import type { Transaction } from './client.ts';
+import { textArray } from './leads.ts';
 import { mailboxWebsiteLinks } from './website.ts';
 
 /**
@@ -108,6 +112,8 @@ export interface EvaluatedStep {
   findings: (QualityFinding & { acknowledged: boolean })[];
   issues: TemplateIssue[];
   state: DraftApprovalState;
+  /** Campaign approval: the plan is approved but this message is not the version it covered. */
+  changedSincePlan: boolean;
   latest: DecisionRow | null;
   changedSeq: number;
   /**
@@ -155,6 +161,7 @@ function templateState(
   const raw = checkMessage(
     ownSubject ? withoutPlaceholders(t.subject) : '',
     withoutPlaceholders(`${t.body}\n\n${settings.sequence.signature}`.trim()),
+    { first: step === 'initial' },
   );
   const findings = raw.map((f) => ({
     ...f,
@@ -266,8 +273,13 @@ const senderFacts = (m: SenderMailboxRow | null, ctx: CampaignContext): SenderFa
       }
     : null;
 
+type DuplicateFacts = Pick<
+  RecipientRow,
+  'leadId' | 'linkedinKey' | 'companyKey' | 'fullName' | 'firstName' | 'lastName'
+>;
+
 /** People in the same audience with the same LinkedIn profile, or the same name at the same company. */
-function duplicateSet(rows: RecipientRow[]): Set<string> {
+function duplicateSet(rows: DuplicateFacts[]): Set<string> {
   const groups = new Map<string, string[]>();
   for (const r of rows) {
     const keys: string[] = [];
@@ -289,6 +301,48 @@ export interface EvaluateOptions {
    * before sending stays a handful of indexed lookups.
    */
   only?: boolean;
+  /**
+   * With `only`, still check the given people against the rest of the audience, reading just the people who
+   * share a profile or company with them: one draft's page, edit and approval.
+   */
+  duplicates?: boolean;
+}
+
+/** The given people, plus everyone else in the audience who could be a duplicate of one of them. */
+async function duplicateCandidates(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  rows: RecipientRow[],
+): Promise<DuplicateFacts[]> {
+  const profiles = rows.flatMap((r) => (r.linkedinKey ? [r.linkedinKey] : []));
+  const companies = rows.flatMap((r) => (r.companyKey ? [r.companyKey] : []));
+  if (profiles.length === 0 && companies.length === 0) return rows;
+  const others = await tx.execute<{
+    lead_id: string;
+    linkedin_key: string | null;
+    company_key: string | null;
+    full_name: string | null;
+    first_name: string | null;
+    last_name: string | null;
+  }>(sql`
+    select l.id as lead_id, l.linkedin_key, l.company_key, l.full_name, l.first_name, l.last_name
+      from coldoutbox.campaign_enrollments e
+      join coldoutbox.leads l on l.workspace_id = e.workspace_id and l.id = e.lead_id
+     where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} and e.removed_at is null
+       and not (l.id = any(${sql.param(rows.map((r) => r.leadId))}::uuid[]))
+       and (l.linkedin_key = any(${textArray(profiles)}) or l.company_key = any(${textArray(companies)}))`);
+  return [
+    ...rows,
+    ...others.rows.map((o) => ({
+      leadId: o.lead_id,
+      linkedinKey: o.linkedin_key,
+      companyKey: o.company_key,
+      fullName: o.full_name,
+      firstName: o.first_name,
+      lastName: o.last_name,
+    })),
+  ];
 }
 
 /** Evaluate every person (or the given ones) in the campaign. */
@@ -302,11 +356,23 @@ export async function evaluate(
     options.only && options.leadIds
       ? await campaignRecipients(tx, c.workspaceId, c.id, { leadIds: options.leadIds })
       : await campaignRecipients(tx, c.workspaceId, c.id);
-  const duplicates = options.only ? new Set<string>() : duplicateSet(all);
+  const duplicates = !options.only
+    ? duplicateSet(all)
+    : options.duplicates
+      ? duplicateSet(await duplicateCandidates(tx, c.workspaceId, c.id, all))
+      : new Set<string>();
   const rows = options.leadIds ? all.filter((r) => options.leadIds?.includes(r.leadId)) : all;
   const scope = options.leadIds && options.leadIds.length < 200 ? options.leadIds : undefined;
   const edits = await latestEdits(tx, c.workspaceId, c.id, scope);
   const decisions = await latestMessageDecisions(tx, c.workspaceId, c.id, scope);
+  // Which exact versions an approved plan covered. Plans approved before versions were recorded keep counting
+  // only for campaigns already launched, whose queued messages are held by their own fingerprints.
+  const planned =
+    ctx.approval.planApproved && ctx.latestPlan
+      ? await planDraftFingerprints(tx, c.workspaceId, ctx.latestPlan.id, scope)
+      : null;
+  const coveredByPlan = (leadId: string, step: SequenceStep, fingerprint: string): boolean =>
+    planned ? planned.get(`${leadId}|${step}`) === fingerprint : c.launchedAt !== null;
   const editMap = new Map(edits.map((e) => [`${e.leadId}|${e.step}`, e]));
   const decisionMap = new Map(decisions.map((d) => [`${d.leadId ?? ''}|${d.step ?? ''}`, d]));
   const marks = c.marks;
@@ -335,6 +401,7 @@ export async function evaluate(
         possibleDuplicate: duplicates.has(r.leadId),
         previousFailure: r.previousFailure,
         permission: r.permission,
+        freshness: r.freshness,
       },
       senderIndex < 0
         ? null
@@ -365,6 +432,9 @@ export async function evaluate(
       const ownLink = sender ? (ctx.attribution.links.get(sender.id) ?? null) : null;
       const url = ctx.attribution.on ? ownLink : null;
       const linkProblems = websiteLinkProblems(draft.body, ownLink, ctx.attribution.hosts);
+      // With attribution on, the first email carries the mailbox's link; a draft without it waits.
+      if (step === 'initial' && url !== null && linkProblems.length === 0 && !draft.body.includes(url))
+        if (countWebsitePlaceholders(draft.body) === 0) linkProblems.push('website_link_missing');
       const attribution = {
         url,
         used: url !== null && draft.body.includes(url),
@@ -389,7 +459,7 @@ export async function evaluate(
           body: edit.body,
           signature: personal ? ctx.settings.sequence.signature : '',
         });
-        findings = checkMessage(draft.subject, draft.body).map((f) => ({
+        findings = checkMessage(draft.subject, draft.body, { first: step === 'initial' }).map((f) => ({
           ...f,
           acknowledged: !f.blocking && ctx.ackKeys.has(ackKey(step, r.leadId, fp, f.code)),
         }));
@@ -409,8 +479,9 @@ export async function evaluate(
       const changedSeq = Math.max(marks[step] ?? 0, r.addedSeq, rawEdit?.seq ?? 0, marks.reset ?? 0);
       const latest = decisionMap.get(`${r.leadId}|${step}`) ?? null;
       const complete = draft.missing.length === 0 && issues.length === 0 && linkProblems.length === 0;
+      const outsidePlan = ctx.approval.planApproved && !coveredByPlan(r.leadId, step, fp);
       const state = draftApprovalState(
-        { step, fingerprint: fp, changedSeq, edited: edit !== null, complete, blocked, openWarnings },
+        { step, fingerprint: fp, changedSeq, edited: edit !== null, complete, blocked, openWarnings, outsidePlan },
         latest
           ? { decision: latest.decision, fingerprint: latest.fingerprint, seq: latest.seq, mode: latest.mode }
           : null,
@@ -429,6 +500,7 @@ export async function evaluate(
         findings,
         issues,
         state,
+        changedSincePlan: outsidePlan && edit === null,
         latest,
         changedSeq,
         attribution,
@@ -468,17 +540,19 @@ export function approvalCheck(
   const s = r.steps.find((x) => x.step === step);
   if (!s) return 'This step is not part of the campaign’s plan.';
   if (ctx.campaign.status !== 'draft') return 'The campaign is archived. Restore it first.';
-  if (!modeAccepts(ctx.campaign.approvalMode, action, s.edited)) {
+  if (!modeAccepts(ctx.campaign.approvalMode, action, s.edited || s.changedSincePlan)) {
     return ctx.campaign.approvalMode === 'individual'
       ? 'This campaign uses individual approval: approve each draft on its own.'
       : ctx.campaign.approvalMode === 'campaign'
-        ? 'This campaign uses campaign approval: approve the plan. Only hand-edited drafts are approved one by one.'
+        ? 'This campaign uses campaign approval: approve the plan. Only hand-edited drafts, and messages that changed since the plan was approved, are approved one by one.'
         : 'This approval mode does not accept that action.';
   }
   if (r.eligibility.status === 'blocked')
     return 'This person is blocked. Approval cannot override a do-not-contact entry or another block.';
   const blocker = approvalBlocker(s.state);
   if (blocker) return blocker;
+  // A rejection shows as its own state, but the warnings of this version still need their own review.
+  if (s.findings.some((f) => !f.blocking && !f.acknowledged)) return approvalBlocker('needs_acknowledgment');
   if (s.state === 'approved') return 'This exact version is already approved.';
   // Steps are reviewed in order: Follow-up 1 after the initial email, Follow-up 2 after Follow-up 1.
   const index = ctx.steps.indexOf(step);

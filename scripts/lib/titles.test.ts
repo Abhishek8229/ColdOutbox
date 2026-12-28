@@ -14,17 +14,18 @@ describe('titles', () => {
     expect(titleProblems('Title', 'x'.repeat(MAX_TITLE_LENGTH + 1))[0]).toMatch(/73 characters/);
   });
 
-  it('requires Conventional Commit subjects and skips merges', () => {
-    expect(
-      subjectProblems([
-        'feat(compose): add manual email drafting and scheduling',
-        'ci: improve workflow naming and validation',
-        'Merge PR #16: anything',
-      ]),
-    ).toEqual([]);
+  it('requires a scoped Conventional Commit subject of a listed type', () => {
+    expect(subjectProblems(['feat(compose): add manual email drafting and scheduling'])).toEqual([]);
     expect(subjectProblems(['Add things'])[0]).toMatch(/Conventional Commits/);
+    expect(subjectProblems(['ci: improve workflow naming'])[0]).toMatch(/Conventional Commits/);
+    expect(subjectProblems(['perf(web): split chunks'])[0]).toMatch(/Conventional Commits/);
     expect(subjectProblems(['feat(Compose): add x'])[0]).toMatch(/Conventional Commits/);
-    expect(subjectProblems(['fix: updates'])[0]).toMatch(/too vague/);
-    expect(subjectProblems([`docs: ${'x'.repeat(70)}`])[0]).toMatch(/characters/);
+    expect(subjectProblems(['fix(web): updates'])[0]).toMatch(/too vague/);
+    expect(subjectProblems([`docs(readme): ${'x'.repeat(70)}`])[0]).toMatch(/characters/);
+  });
+
+  it('checks a wording that only looks like a merge', () => {
+    // Real merge commits are left out by check-titles.ts (git log --no-merges).
+    expect(subjectProblems(['Merge the sending fixes'])[0]).toMatch(/Conventional Commits/);
   });
 });

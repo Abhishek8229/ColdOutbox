@@ -4,7 +4,7 @@ import {
   parseWebsiteLink,
   suggestedCode,
   withReferenceCode,
-  type AttributionSite,
+  WEBSITE_LINK_MAX,
   type PlainTextMode,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
@@ -105,7 +105,10 @@ export async function ensureAttributionCodes(tx: Transaction, workspaceId: strin
   const existing = await tx.execute<{ code: string; domain: string; created_at: Date }>(sql`
     select code, domain, created_at from coldoutbox.mailbox_attribution_codes
      where workspace_id = ${workspaceId} order by created_at, code`);
-  const taken = new Set(existing.rows.map((r) => r.code));
+  const taken = new Set([
+    ...existing.rows.map((r) => r.code),
+    ...(await attributionCodeOwners(tx, workspaceId)).keys(),
+  ]);
   const domainOrder: string[] = [];
   const perDomain = new Map<string, number>();
   for (const r of existing.rows) {
@@ -128,10 +131,32 @@ export async function ensureAttributionCodes(tx: Transaction, workspaceId: strin
     select ${workspaceId}, v.mailbox_id, v.code, v.domain
       from jsonb_to_recordset(${JSON.stringify(made)}::jsonb) as v(mailbox_id uuid, code text, domain text)
     on conflict do nothing`);
+  await recordCodeOwners(
+    tx,
+    workspaceId,
+    made.map((m) => ({ code: m.code, mailboxId: m.mailbox_id })),
+  );
   return made.length;
 }
 
-export type SetCodeResult = 'changed' | 'unchanged' | 'taken' | 'invalid' | 'not_found';
+/** Every code each mailbox has used: visits counted under any of them belong to that mailbox. */
+export async function attributionCodeOwners(tx: Transaction, workspaceId: string): Promise<Map<string, string>> {
+  const rows = await tx.execute<{ code: string; mailbox_id: string }>(sql`
+    select code, mailbox_id from coldoutbox.attribution_code_history where workspace_id = ${workspaceId}`);
+  return new Map(rows.rows.map((r) => [r.code, r.mailbox_id]));
+}
+
+async function recordCodeOwners(tx: Transaction, workspaceId: string, items: { code: string; mailboxId: string }[]) {
+  if (items.length === 0) return;
+  await tx.execute(sql`
+    insert into coldoutbox.attribution_code_history (workspace_id, code, mailbox_id)
+    select ${workspaceId}, v.code, v.mailbox_id
+      from jsonb_to_recordset(${JSON.stringify(items.map((i) => ({ code: i.code, mailbox_id: i.mailboxId })))}::jsonb)
+           as v(code text, mailbox_id uuid)
+    on conflict do nothing`);
+}
+
+export type SetCodeResult = 'changed' | 'unchanged' | 'taken' | 'invalid' | 'too_long' | 'not_found';
 
 export async function setAttributionCode(
   tx: Transaction,
@@ -148,8 +173,13 @@ export async function setAttributionCode(
     select 1 from coldoutbox.mailbox_attribution_codes
      where workspace_id = ${input.workspaceId} and code = ${input.code}`);
   if (clash.rows.length > 0) return 'taken';
+  // A code another mailbox used keeps its past visits there, so it cannot move here.
+  const owner = (await attributionCodeOwners(tx, input.workspaceId)).get(input.code);
+  if (owner && owner !== input.mailboxId) return 'taken';
+  await recordCodeOwners(tx, input.workspaceId, [{ code: input.code, mailboxId: input.mailboxId }]);
   // The mailbox's website link carries the code: it changes with it, so there is one source of truth.
   const url = row.url ? withReferenceCode(row.url, input.code) : null;
+  if (url && url.length > WEBSITE_LINK_MAX) return 'too_long';
   await tx.execute(sql`
     update coldoutbox.mailbox_attribution_codes set code = ${input.code}, url = ${url}, updated_at = now()
      where workspace_id = ${input.workspaceId} and mailbox_id = ${input.mailboxId}`);
@@ -163,6 +193,8 @@ export interface MailboxWebsiteLinks {
 }
 
 export async function mailboxWebsiteLinks(tx: Transaction, workspaceId: string): Promise<MailboxWebsiteLinks> {
+  // Once the workspace names a website, a link to any other site (for example an earlier one) is not used.
+  const site = (await getAttributionSettings(tx, workspaceId))?.siteHost ?? null;
   const rows = await tx.execute<{ mailbox_id: string; url: string }>(sql`
     select mailbox_id, url from coldoutbox.mailbox_attribution_codes
      where workspace_id = ${workspaceId} and enabled and url is not null`);
@@ -170,7 +202,7 @@ export async function mailboxWebsiteLinks(tx: Transaction, workspaceId: string):
   const hosts = new Set<string>();
   for (const r of rows.rows) {
     // Stored links were checked when saved; one that no longer passes the rules is never used.
-    const parsed = parseWebsiteLink(r.url);
+    const parsed = parseWebsiteLink(r.url, site);
     if (!parsed.ok || parsed.url !== r.url) continue;
     links.set(r.mailbox_id, r.url);
     hosts.add(parsed.host);
@@ -200,6 +232,9 @@ export async function setMailboxWebsiteLink(
       left join coldoutbox.mailboxes m on m.workspace_id = c.workspace_id and m.id = c.mailbox_id
      where c.workspace_id = ${input.workspaceId} and c.code = ${input.code} and c.mailbox_id <> ${input.mailboxId}`);
   if (clash.rows.length > 0) return { kind: 'taken', email: clash.rows[0]?.email ?? null };
+  const owner = (await attributionCodeOwners(tx, input.workspaceId)).get(input.code);
+  if (owner && owner !== input.mailboxId) return { kind: 'taken', email: null };
+  await recordCodeOwners(tx, input.workspaceId, [{ code: input.code, mailboxId: input.mailboxId }]);
   const before = await tx.execute<{ url: string | null; enabled: boolean }>(sql`
     select url, enabled from coldoutbox.mailbox_attribution_codes
      where workspace_id = ${input.workspaceId} and mailbox_id = ${input.mailboxId} for update`);
@@ -222,23 +257,6 @@ export async function disableMailboxWebsiteLink(
     update coldoutbox.mailbox_attribution_codes set enabled = false, updated_at = now()
      where workspace_id = ${input.workspaceId} and mailbox_id = ${input.mailboxId} and enabled`);
   return (r.rowCount ?? 0) > 0;
-}
-
-export interface AttributionContext {
-  site: AttributionSite;
-  codes: Map<string, string>;
-}
-
-/** What evaluation and sending use: the site and every mailbox's code, or null when attribution is off. */
-export async function attributionContext(tx: Transaction, workspaceId: string): Promise<AttributionContext | null> {
-  const settings = await getAttributionSettings(tx, workspaceId);
-  if (!settings?.enabled) return null;
-  const rows = await tx.execute<{ mailbox_id: string; code: string }>(sql`
-    select mailbox_id, code from coldoutbox.mailbox_attribution_codes where workspace_id = ${workspaceId}`);
-  return {
-    site: { host: settings.siteHost, plainText: settings.plainText },
-    codes: new Map(rows.rows.map((r) => [r.mailbox_id, r.code])),
-  };
 }
 
 // ---------------------------------------------------------------------------

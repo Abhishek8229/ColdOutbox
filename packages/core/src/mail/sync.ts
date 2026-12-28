@@ -70,10 +70,13 @@ export type SyncPhase = (typeof SYNC_PHASES)[number];
 export const SYNC_COVERAGE = ['none', 'partial', 'complete'] as const;
 export type SyncCoverage = (typeof SYNC_COVERAGE)[number];
 
-/** Delay before the next attempt after `failures` consecutive failures: 1, 2, 4 ... minutes, at most 60. */
+/**
+ * Delay before the next attempt after `failures` consecutive failures: 1, 2, 4 ... minutes, at most 60. A wait the
+ * provider asks for is kept even when it is longer, up to a day.
+ */
 export function retryDelaySeconds(failures: number, retryAfterSeconds?: number | null): number {
   const exponential = Math.min(3600, 60 * 2 ** Math.max(0, Math.min(failures - 1, 6)));
-  if (retryAfterSeconds && retryAfterSeconds > 0) return Math.min(3600, Math.max(30, retryAfterSeconds));
+  if (retryAfterSeconds && retryAfterSeconds > 0) return Math.min(86_400, Math.max(30, retryAfterSeconds));
   return exponential;
 }
 

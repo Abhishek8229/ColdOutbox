@@ -38,14 +38,18 @@ async function ensureSendingRow(tx: Transaction, workspaceId: string): Promise<v
     insert into coldoutbox.workspace_sending (workspace_id) values (${workspaceId}) on conflict (workspace_id) do nothing`);
 }
 
-/** The workspace's stop and limit. `lock` takes a share lock (dispatch) or an update lock (stop, resume). */
+/**
+ * The workspace's stop and limit. `lock` takes a share lock (dispatch) or an update lock (stop, resume); only a
+ * short transaction may take one, or the emergency stop would have to wait for it. A read without a lock writes
+ * nothing, so it can never make another request wait.
+ */
 export async function getSendingState(
   tx: Transaction,
   workspaceId: string,
   lock: 'none' | 'share' | 'update' = 'none',
 ): Promise<SendingStateRow> {
-  await ensureSendingRow(tx, workspaceId);
   if (lock !== 'none') {
+    await ensureSendingRow(tx, workspaceId);
     await tx.execute(sql`
       select 1 from coldoutbox.workspace_sending where workspace_id = ${workspaceId}
       ${lock === 'share' ? sql`for share` : sql`for update`}`);
@@ -349,7 +353,16 @@ export interface NewIntent {
  * new. Returns the IDs written.
  */
 export async function insertIntents(tx: Transaction, workspaceId: string, items: NewIntent[]): Promise<string[]> {
-  const ids: string[] = [];
+  return (await insertIntentRows(tx, workspaceId, items)).map((r) => r.id);
+}
+
+/** insertIntents, returning which person each new intent is for. */
+export async function insertIntentRows(
+  tx: Transaction,
+  workspaceId: string,
+  items: NewIntent[],
+): Promise<{ id: string; leadId: string | null; step: SequenceStep | null; status: IntentStatus }[]> {
+  const out: { id: string; leadId: string | null; step: SequenceStep | null; status: IntentStatus }[] = [];
   for (let i = 0; i < items.length; i += 200) {
     const chunk = items.slice(i, i + 200);
     const values = chunk.map(
@@ -361,7 +374,12 @@ export async function insertIntents(tx: Transaction, workspaceId: string, items:
         ${n.dueAt ? n.dueAt.toISOString() : null}::timestamptz, ${n.simulated}, ${n.experimentId ?? null}::uuid,
         ${n.variant ?? null})`,
     );
-    const res = await tx.execute<{ id: string }>(sql`
+    const res = await tx.execute<{
+      id: string;
+      lead_id: string | null;
+      step: SequenceStep | null;
+      status: IntentStatus;
+    }>(sql`
       insert into coldoutbox.send_intents
         (workspace_id, kind, campaign_id, lead_id, step, operation_key, requested_by, mailbox_id, sender_email,
          sender_domain, recipient_email, email_hash, company_key, subject, body, fingerprint, conversation_id,
@@ -369,10 +387,27 @@ export async function insertIntents(tx: Transaction, workspaceId: string, items:
          experiment_id, variant)
       values ${sql.join(values, sql`, `)}
       on conflict do nothing
-      returning id`);
-    ids.push(...res.rows.map((r) => r.id));
+      returning id, lead_id, step, status`);
+    out.push(...res.rows.map((r) => ({ id: r.id, leadId: r.lead_id, step: r.step, status: r.status })));
   }
-  return ids;
+  return out;
+}
+
+/** armIntent for many intents at once. */
+export async function armIntents(
+  tx: Transaction,
+  workspaceId: string,
+  items: readonly { id: string; at: Date }[],
+): Promise<void> {
+  for (let i = 0; i < items.length; i += 1000) {
+    const chunk = items.slice(i, i + 1000);
+    await tx.execute(sql`
+      insert into coldoutbox.send_schedule (intent_id, workspace_id, due_at)
+      select v.id, ${workspaceId}, v.due_at
+        from jsonb_to_recordset(${JSON.stringify(chunk.map((c) => ({ id: c.id, due_at: c.at.toISOString() })))}::jsonb)
+             as v(id uuid, due_at timestamptz)
+      on conflict (intent_id) do update set due_at = excluded.due_at`);
+  }
 }
 
 /** Put an intent on the dispatch schedule (or move its due time). */
@@ -728,6 +763,75 @@ export async function cancelOpenSteps(
   return ids;
 }
 
+/**
+ * A do-not-contact entry reaches work that is already queued: open campaign steps are cancelled and their
+ * claims released, and a queued manual email or reply to the address is put on hold. Messages already handed
+ * to a provider cannot be recalled. The worker repeats the do-not-contact check before every submission; this
+ * makes schedules, forecasts and status agree with it at once.
+ */
+export async function stopPendingOutreach(tx: Transaction, workspaceId: string, emailHash: string): Promise<number> {
+  const cancelled = await cancelOpenSteps(tx, { workspaceId, emailHash, reason: 'do_not_contact' });
+  await tx.execute(sql`
+    update coldoutbox.outreach_claims set released_at = now(), release_reason = 'do_not_contact'
+     where workspace_id = ${workspaceId} and email_hash = ${emailHash} and released_at is null
+       and not exists (select 1 from coldoutbox.send_intents i
+         where i.workspace_id = ${workspaceId} and i.email_hash = ${emailHash} and i.status in ('submitting', 'accepted', 'unknown'))`);
+  const held = await tx.execute<{ id: string }>(sql`
+    update coldoutbox.send_intents set status = 'held', reason = 'do_not_contact', updated_at = now()
+     where workspace_id = ${workspaceId} and email_hash = ${emailHash} and kind <> 'campaign' and status = 'scheduled'
+     returning id`);
+  const ids = held.rows.map((r) => r.id);
+  if (ids.length > 0)
+    await tx.execute(sql`
+      delete from coldoutbox.send_schedule where workspace_id = ${workspaceId} and intent_id = any(${uuidArray(ids)})`);
+  return cancelled.length + ids.length;
+}
+
+/** stopPendingOutreach for every address among these that still has queued or waiting work. */
+export async function stopPendingOutreachFor(
+  tx: Transaction,
+  workspaceId: string,
+  emailHashes: readonly string[],
+): Promise<void> {
+  if (emailHashes.length === 0) return;
+  const open = await tx.execute<{ email_hash: string }>(sql`
+    select distinct email_hash from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and email_hash = any(${textArray(emailHashes)})
+       and status in ('waiting', 'scheduled', 'held')`);
+  for (const r of open.rows) await stopPendingOutreach(tx, workspaceId, r.email_hash);
+}
+
+/** Which of these addresses this mailbox has submitted a message to (lower-cased comparison). */
+export async function writtenToByMailbox(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  addresses: readonly string[],
+): Promise<Set<string>> {
+  if (addresses.length === 0) return new Set();
+  const rows = await tx.execute<{ recipient: string }>(sql`
+    select distinct lower(i.recipient_email) as recipient from coldoutbox.send_intents i
+     where i.workspace_id = ${workspaceId} and i.mailbox_id = ${mailboxId} and i.submitted_at is not null
+       and lower(i.recipient_email) = any(${textArray(addresses.map((a) => a.toLowerCase()))})`);
+  return new Set(rows.rows.map((r) => r.recipient));
+}
+
+/** The addresses ColdOutbox wrote to that an incoming message answers: by its reply headers or its thread. */
+export async function recipientsAnswered(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  message: { threadId: string; messageIds: string[] },
+): Promise<string[]> {
+  const rows = await tx.execute<{ recipient_email: string }>(sql`
+    select distinct lower(i.recipient_email) as recipient_email from coldoutbox.send_intents i
+     where i.workspace_id = ${workspaceId} and i.submitted_at is not null and i.kind in ('campaign', 'manual', 'reply')
+       and (i.internet_message_id = any(${textArray(message.messageIds)})
+         or (i.mailbox_id = ${mailboxId} and i.provider_thread_id = ${message.threadId}))
+     limit 5`);
+  return rows.rows.map((r) => r.recipient_email);
+}
+
 /** Hold every open step of a person in a campaign after the given step (a refused or uncertain step). */
 export async function holdLaterSteps(
   tx: Transaction,
@@ -838,6 +942,25 @@ export async function claimOutreach(
     select campaign_id from coldoutbox.outreach_claims
      where workspace_id = ${input.workspaceId} and email_hash = ${input.emailHash} and released_at is null`);
   return rows.rows[0]?.campaign_id === input.campaignId;
+}
+
+/** claimOutreach for many people: the address hashes this campaign now holds. */
+export async function claimOutreachMany(
+  tx: Transaction,
+  input: { workspaceId: string; campaignId: string; people: readonly { emailHash: string; leadId: string }[] },
+): Promise<Set<string>> {
+  if (input.people.length === 0) return new Set();
+  const rows = JSON.stringify(input.people.map((p) => ({ email_hash: p.emailHash, lead_id: p.leadId })));
+  await tx.execute(sql`
+    insert into coldoutbox.outreach_claims (workspace_id, email_hash, campaign_id, lead_id)
+    select ${input.workspaceId}, v.email_hash, ${input.campaignId}, v.lead_id
+      from jsonb_to_recordset(${rows}::jsonb) as v(email_hash text, lead_id uuid)
+    on conflict (workspace_id, email_hash) where released_at is null do nothing`);
+  const held = await tx.execute<{ email_hash: string }>(sql`
+    select email_hash from coldoutbox.outreach_claims
+     where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId} and released_at is null
+       and email_hash = any(${textArray(input.people.map((p) => p.emailHash))})`);
+  return new Set(held.rows.map((r) => r.email_hash));
 }
 
 export async function releaseClaims(

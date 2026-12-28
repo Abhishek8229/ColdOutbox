@@ -104,12 +104,13 @@ export function compareHistory(files: readonly MigrationFile[], applied: readonl
  * coldoutbox.installation_state. Additive (expand) migrations keep it, so the
  * previous compatible release can still run after an upgrade and a rollback
  * needs no restore; a migration that older code cannot live with (contract)
- * raises it to the new migration count in the same release. 33 = migrations
- * 0000 to 0032: releases before S09 check the schema strictly and cannot run
- * on it, so rolling back across S09 itself means restoring the pre-upgrade
- * backup (docs/backup-and-recovery.md).
+ * raises it to the new migration count in the same release. 54 = migrations
+ * 0000 to 0053. Earlier releases ignore rules added since they shipped (mailbox
+ * and domain limits, Compose and resumed messages, plan approval fingerprints,
+ * refusal handling), so they must not run on this schema: rolling back to them
+ * means restoring the pre-upgrade backup (docs/backup-and-recovery.md).
  */
-export const SCHEMA_COMPAT_FLOOR = 33;
+export const SCHEMA_COMPAT_FLOOR = 54;
 
 export interface MigrationStatus {
   expected: number;
@@ -203,7 +204,15 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
     `do $$ begin if to_regclass('${APP_SCHEMA}.recipient_events') is not null then revoke update, delete, truncate on ${app}.recipient_events from ${role}; end if; end $$`,
     `do $$ begin if to_regclass('${APP_SCHEMA}.protection_holds') is not null then revoke delete, truncate on ${app}.protection_holds from ${role}; end if; end $$`,
     // S05: campaign history is append-only; campaigns, enrollments and permission evidence are never deleted.
-    ...['campaign_revisions', 'campaign_draft_edits', 'campaign_decisions', 'campaign_acknowledgments'].map(
+    ...[
+      'campaign_revisions',
+      'campaign_draft_edits',
+      'campaign_decisions',
+      'campaign_plan_drafts',
+      'campaign_acknowledgments',
+      // A website code's owner never changes (past visits keep their mailbox).
+      'attribution_code_history',
+    ].map(
       (t) =>
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke update, delete, truncate on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
@@ -253,6 +262,7 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke maintain on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
     `do $$ begin if to_regprocedure('${APP_SCHEMA}.refresh_lead_statistics()') is not null then grant execute on function ${app}.refresh_lead_statistics() to ${role}; end if; end $$`,
+    `do $$ begin if to_regprocedure('${APP_SCHEMA}.refresh_send_statistics()') is not null then grant execute on function ${app}.refresh_send_statistics() to ${role}; end if; end $$`,
     // S08: the credit ledger, payment notices and refunds are append-only; balances, orders,
     // disputes and trial grants are never deleted, and a trial grant is never changed by the
     // runtime role (its network digest is erased by an owner-owned function). The operator's

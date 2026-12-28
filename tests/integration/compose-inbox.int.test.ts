@@ -20,7 +20,7 @@ import {
 } from '@coldoutbox/contracts';
 import { createMailProviders } from '@coldoutbox/providers';
 import { afterMailboxSync, dispatchIntent, type DispatchDeps } from '../../apps/worker/src/jobs/dispatch.ts';
-import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
+import { TestBrowser, adminQuery, apiHarness, attest, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, silentLogger, type TestDatabase } from '../support/db-harness.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 import {
@@ -78,6 +78,7 @@ async function sendManual(to: string, subject = 'Hello from Compose', from = mai
     schedule: null,
     fingerprint: p.fingerprint,
     confirm: true,
+    ...attest(p),
   });
   expect(res.statusCode, res.body).toBe(202);
   const r = composeResult.parse(res.json());
@@ -204,6 +205,23 @@ describe('replies to Compose emails', () => {
     expect(check.replied).toMatchObject({ conversationId });
     expect(check.lastContact).toMatchObject({ kind: 'manual', conversationId });
     expect(check.lead).toBeNull();
+    // Someone who wrote first needs no recorded basis, even once the permission is past its review date.
+    await admin(
+      `set session_replication_role = replica;
+       update coldoutbox.contact_permissions set review_on = current_date - 1
+        where workspace_id = '${owner.ws}'
+          and email_hash = encode(sha256(convert_to('${owner.ws}:${nora}', 'UTF8')), 'hex')`,
+    );
+    const again = composePreview.parse(
+      (
+        await call('POST', api('/compose/preview'), {
+          composeId: null,
+          content: { mailboxId, recipient: nora, subject: 'Again', body: 'Hi', signature: '' },
+          schedule: null,
+        })
+      ).json(),
+    );
+    expect(again.contactBasis).toEqual({ state: 'conversation', required: false });
   });
 
   it('a reply from ColdOutbox goes out in the same thread, still without a lead', async () => {
@@ -295,6 +313,7 @@ describe('manually saved leads', () => {
           schedule,
           fingerprint: p.fingerprint,
           confirm: true,
+          ...attest(p),
         })
       ).statusCode,
     ).toBe(202);
@@ -316,6 +335,7 @@ describe('manually saved leads', () => {
           schedule: null,
           fingerprint: rp.fingerprint,
           confirm: true,
+          ...attest(rp),
         })
       ).json(),
     );

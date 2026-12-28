@@ -22,8 +22,10 @@ import {
   knownMessages,
   leadsByAddress,
   manualSentMatches,
+  outreachEvidence,
   mailboxAddresses,
   persistMessages,
+  recipientsAnswered,
   recordSignal,
   saveCredential,
   saveSyncPosition,
@@ -139,6 +141,7 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
     const context: MatchContext = {
       ownAddresses: own,
       leadByAddress: await leadsByAddress(tx, ctx.workspaceId, addresses),
+      outreachSince: await outreachEvidence(tx, ctx.workspaceId, addresses),
       conversationByThread: await conversationsByThread(tx, ctx.workspaceId, ctx.mailboxId, [
         ...new Set(messages.map((m) => m.providerThreadId)),
       ]),
@@ -294,9 +297,7 @@ export async function save(
       const body = bodies.get(c.meta.providerMessageId)?.text ?? null;
       signals.set(
         c.meta.providerMessageId,
-        analyseMessage({ ...signalMessage(c.meta, own), receivedAt: c.meta.receivedAt }, body, {
-          fromLead: c.fromLeadId !== null,
-        }),
+        analyseMessage({ ...signalMessage(c.meta, own), receivedAt: c.meta.receivedAt }, body),
       );
     }
     const items: PersistItem[] = [];
@@ -426,7 +427,21 @@ async function recordSignals(
     } else if (signal.kind === 'auto_reply') {
       await recordSignal(tx, ctx.workspaceId, { ...base, signal: { kind: 'auto_reply', recipient: sender } });
     } else {
-      await recordSignal(tx, ctx.workspaceId, { ...base, signal: { kind: 'stop_request', recipient: sender } });
+      await recordSignal(tx, ctx.workspaceId, {
+        ...base,
+        signal: { kind: 'stop_request', recipient: sender, explicit: signal.explicit },
+      });
+      // Someone may answer from another address than the one written to. That address is held for a person
+      // to decide: the request is not provably its owner's.
+      const answered = await recipientsAnswered(tx, ctx.workspaceId, ctx.mailboxId, {
+        threadId: c.meta.providerThreadId,
+        messageIds: [c.meta.inReplyTo, ...c.meta.references].filter((r): r is string => !!r),
+      });
+      for (const recipient of answered.filter((r) => r !== sender && !own.has(r)))
+        await recordSignal(tx, ctx.workspaceId, {
+          ...base,
+          signal: { kind: 'stop_request', recipient, explicit: false },
+        });
     }
   }
 }

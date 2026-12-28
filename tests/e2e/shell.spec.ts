@@ -9,7 +9,7 @@
  * accounts only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openAccountMenu, openSection, signInAs, test } from './fixtures.ts';
+import { expect, openAccountMenu, openSection, settle, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('application shell', () => {
@@ -67,8 +67,8 @@ test.describe('application shell', () => {
     expect(names[2]).toBe('Activity');
     expect(names[3]).toMatch(/^Notifications/);
     expect(names.at(-1)).toMatch(/account and sign out$/);
-    // The credit balance sits beside the avatar, outside the menu, as a status (its page was removed).
-    await expect(bar.locator('.credit-chip')).toContainText('credits left for AI drafting');
+    // With hosted drafting off and no units, there is no credit balance to show (PRD 5.19).
+    await expect(bar.locator('.credit-chip')).toHaveCount(0);
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
     const notes = page.getByRole('region', { name: 'Notifications' });
@@ -161,6 +161,27 @@ test.describe('application shell', () => {
     await expectNoHorizontalScroll(page);
   });
 
+  test.describe('with the sending overview unavailable', () => {
+    test.use({ expectedFailures: { urls: [/\/api\/v1\/workspaces\/[^/]+\/sending$/] } });
+
+    test('the emergency stop is still offered and its own answer confirms it', async ({ page, google }) => {
+      await signInAs(page, google, syntheticIdentity('outage'));
+      await settle(page);
+      // The read of the overview fails from the first load; the stop itself reaches the server.
+      await page.route('**/api/v1/workspaces/*/sending', (route) =>
+        route.request().method() === 'GET' ? route.fulfill({ status: 500, json: { error: {} } }) : route.fallback(),
+      );
+      await page.reload();
+      const stop = page.locator('.topbar__stop').getByRole('button', { name: 'Emergency stop' });
+      await expect(stop).toBeVisible();
+      await stop.click();
+      const dialog = page.getByRole('dialog', { name: 'Stop all sending in this workspace?' });
+      await expect(dialog).toContainText('The sending status could not be loaded');
+      await dialog.getByRole('button', { name: 'Stop sending now' }).click();
+      await expect(page.getByRole('status').filter({ hasText: 'Sending stopped' })).toBeVisible();
+      await expectNoHorizontalScroll(page);
+    });
+  });
   test('lists page creates a list and the AI Overview never answers on its own', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('lister'));
     await openSection(page, 'Lists');

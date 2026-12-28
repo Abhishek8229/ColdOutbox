@@ -137,7 +137,8 @@ The proposed AWS host is a shared t3.medium (2 vCPUs, 4 GiB) that already runs t
 
 Each item needs recorded evidence before a public launch; S09 provides the tooling and the local rehearsal, not these decisions.
 
-- [ ] Licence chosen and published, with dependency notices ([dependency licences](dependency-licenses.md)).
+- [x] Licence chosen and published: [MIT](../LICENSE).
+- [ ] Third-party notices published with any distributed image ([dependency licences](dependency-licenses.md)).
 - [ ] Host capacity measured and approved (above).
 - [ ] TLS reverse proxy, `PUBLIC_ORIGIN`, `TRUST_PROXY` and Google sign-in verified on the real domain; `ops doctor` passes.
 - [ ] Encrypted off-host backups copied automatically, the identity kept offline, and a restore drill recorded on that host ([restore drill](backup-and-recovery.md#restore-drill)); continuous WAL archiving if the 15-minute recovery point is promised.

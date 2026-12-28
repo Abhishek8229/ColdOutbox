@@ -324,29 +324,32 @@ export function TrendChart({
       <figcaption id={`${id}-cap`} className="trend__caption">
         {caption}
       </figcaption>
-      <table className="visually-hidden">
-        <caption>{caption}</caption>
-        <thead>
-          <tr>
-            <th scope="col">Period</th>
-            {series.map((s) => (
-              <th key={s.key} scope="col">
-                {s.label}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {labels.map((l, i) => (
-            <tr key={`${l}-${String(i)}`}>
-              <th scope="row">{l}</th>
+      {/* A table ignores the 1px width, so the wrapper hides it; on its own it widened phone pages. */}
+      <div className="visually-hidden">
+        <table>
+          <caption>{caption}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Period</th>
               {series.map((s) => (
-                <td key={s.key}>{cell(s.values[i] ?? null)}</td>
+                <th key={s.key} scope="col">
+                  {s.label}
+                </th>
               ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {labels.map((l, i) => (
+              <tr key={`${l}-${String(i)}`}>
+                <th scope="row">{l}</th>
+                {series.map((s) => (
+                  <td key={s.key}>{cell(s.values[i] ?? null)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }

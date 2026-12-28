@@ -64,6 +64,8 @@ export const resultsView = z.object({
     audience: z.number().int().nullable(),
     inScope: z.number().int(),
     contacted: z.number().int(),
+    /** Distinct addresses among those contacted: one person in two campaigns counts once. */
+    uniqueContacted: z.number().int(),
     acceptedInitial: z.number().int(),
     replied: z.number().int(),
     positive: z.number().int(),
@@ -102,6 +104,7 @@ export const mailboxActivityView = z.object({
       refused: z.number().int(),
       uncertain: z.number().int(),
       campaignMessages: z.number().int(),
+      composeEmails: z.number().int(),
       manualReplies: z.number().int(),
       placementTests: z.number().int(),
       humanReplies: z.number().int(),
@@ -111,6 +114,22 @@ export const mailboxActivityView = z.object({
   ),
 });
 export type MailboxActivityView = z.infer<typeof mailboxActivityView>;
+
+/** Daily totals in UTC across the mailboxes in scope, for the trend. Days with nothing are left out. */
+export const activityTrendView = z.object({
+  from: isoDate,
+  to: isoDate,
+  days: z.array(
+    z.object({
+      day: isoDate,
+      accepted: z.number().int(),
+      refused: z.number().int(),
+      humanReplies: z.number().int(),
+      automaticReplies: z.number().int(),
+    }),
+  ),
+});
+export type ActivityTrendView = z.infer<typeof activityTrendView>;
 
 export const contactFilterValue = z.enum(['all', 'replied', 'positive', 'no_reply', 'failed', 'uncertain', 'bounced']);
 

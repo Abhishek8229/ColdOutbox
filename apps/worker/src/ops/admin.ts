@@ -179,7 +179,7 @@ export interface KeyCheck {
 
 /**
  * Key recovery check: can the configured MAILBOX_TOKEN_KEYS open the sealed
- * mailbox, AI and (S10) Postmaster Tools credentials of this (restored) database? Opens each value in
+ * mailbox, AI, Postmaster Tools, blocklist and website analytics credentials of this (restored) database? Opens each value in
  * memory and discards it; nothing is printed but counts and key IDs.
  */
 async function keyCheck(s: OpsSettings, pool: ReturnType<typeof createPool>): Promise<KeyCheck> {
@@ -188,6 +188,26 @@ async function keyCheck(s: OpsSettings, pool: ReturnType<typeof createPool>): Pr
      union all
      select 'ai' as kind, workspace_id, provider as ref, key_id, sealed from coldoutbox.ai_credentials`,
   );
+  // S04 and the revamp: blocklist and website analytics credentials.
+  for (const [table, present] of [
+    [
+      'workspace_integrations',
+      `select 'integration' as kind, workspace_id, provider as ref, key_id, sealed from coldoutbox.workspace_integrations`,
+    ],
+    [
+      'analytics_connections',
+      `select 'integration' as kind, workspace_id, provider as ref, key_id, sealed from coldoutbox.analytics_connections where sealed is not null`,
+    ],
+  ] as const) {
+    const exists = await pool.query<{ present: boolean }>(
+      `select to_regclass('coldoutbox.${table}') is not null as present`,
+    );
+    if (!exists.rows[0]?.present) continue;
+    const extra = await pool.query<{ kind: string; workspace_id: string; ref: string; key_id: string; sealed: Buffer }>(
+      present,
+    );
+    rows.rows.push(...extra.rows);
+  }
   // S10: a schema restored from before S10 has no Postmaster table.
   const postmaster = await pool.query<{ present: boolean }>(
     `select to_regclass('coldoutbox.postmaster_connections') is not null as present`,
@@ -212,7 +232,9 @@ async function keyCheck(s: OpsSettings, pool: ReturnType<typeof createPool>): Pr
           ? sealingContext.credential(r.workspace_id, r.ref)
           : r.kind === 'postmaster'
             ? sealingContext.postmaster(r.workspace_id)
-            : sealingContext.aiCredential(r.workspace_id, r.ref),
+            : r.kind === 'integration'
+              ? sealingContext.integration(r.workspace_id, r.ref)
+              : sealingContext.aiCredential(r.workspace_id, r.ref),
       );
       opened += 1;
     } catch {

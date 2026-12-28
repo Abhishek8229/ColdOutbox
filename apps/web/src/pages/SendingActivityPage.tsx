@@ -173,26 +173,28 @@ function HourChart({ data, zone }: { data: ActivityToday; zone: string }) {
         <span data-key="planned">Planned (estimate)</span>
         <span data-key="now">Current hour ({nowLabel})</span>
       </div>
-      <table className="visually-hidden">
-        <thead>
-          <tr>
-            <th scope="col">Hour</th>
-            <th scope="col">Sent</th>
-            <th scope="col">Planned</th>
-          </tr>
-        </thead>
-        <tbody>
-          {data.timeline
-            .filter((b) => b.sent + b.planned > 0)
-            .map((b) => (
-              <tr key={b.bucket}>
-                <th scope="row">{b.bucket.padStart(2, '0')}:00</th>
-                <td>{b.sent}</td>
-                <td>{b.planned}</td>
-              </tr>
-            ))}
-        </tbody>
-      </table>
+      <div className="visually-hidden">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Hour</th>
+              <th scope="col">Sent</th>
+              <th scope="col">Planned</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.timeline
+              .filter((b) => b.sent + b.planned > 0)
+              .map((b) => (
+                <tr key={b.bucket}>
+                  <th scope="row">{b.bucket.padStart(2, '0')}:00</th>
+                  <td>{b.sent}</td>
+                  <td>{b.planned}</td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+      </div>
     </figure>
   );
 }

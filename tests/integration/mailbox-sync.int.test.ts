@@ -59,7 +59,7 @@ async function signIn(label: string) {
 
 async function workspaceWithLeads(label: string) {
   const owner = await signIn(label);
-  await importFile(owner.browser, owner.ws, leadsCsv(LEADS), { sourceName: 'Synthetic list' });
+  await importFile(owner.browser, owner.ws, leadsCsv(LEADS, { contacted: true }), { sourceName: 'Synthetic list' });
   return owner;
 }
 

@@ -25,6 +25,7 @@ import {
   domainOf,
   isPersonalGoogleAddress,
   sealingContext,
+  grantsSend,
 } from '@coldoutbox/core';
 import {
   consumeConnectAttempt,
@@ -162,7 +163,7 @@ function summary(
     statusReason: row.statusReason,
     statusText: row.statusReason ? STATUS_REASON_TEXT[row.statusReason] : null,
     simulated: row.simulated,
-    canSend: row.grantedScopes.some((s) => /gmail\.send$|mail\.send$/i.test(s)),
+    canSend: grantsSend(row.grantedScopes),
     connectedBy: row.connectedByName,
     connectedByYou,
     connectedAt: row.connectedAt.toISOString(),
@@ -197,6 +198,7 @@ function summary(
         ? (grants.get(row.id) ?? []).map((g) => ({ ...g, grantedAt: g.grantedAt.toISOString() }))
         : null,
     canManageAccess: connectedByYou || owner,
+    canGrantAccess: connectedByYou || (owner && !row.connectorIsMember),
   };
 }
 
@@ -321,6 +323,7 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
           verifierSealed: keyring.seal(verifier, sealingContext.verifier(attemptId)),
           redirectUri,
           reconnectMailboxId: input.reconnectMailboxId ?? null,
+          sending: input.sending ?? false,
           ttlSeconds: CONNECT_ATTEMPT_SECONDS,
         });
       });
@@ -415,7 +418,12 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
       let exchanged;
       try {
         const verifier = keyring.openText(attempt.verifierSealed, sealingContext.verifier(attempt.id));
-        exchanged = await oauth.exchangeCode({ code, codeVerifier: verifier, redirectUri: attempt.redirectUri });
+        exchanged = await oauth.exchangeCode({
+          code,
+          codeVerifier: verifier,
+          redirectUri: attempt.redirectUri,
+          sending: attempt.sending,
+        });
       } catch (error) {
         const kind = isMailProviderError(error) ? error.kind : 'unknown';
         request.log.warn({ kind, provider }, 'mailbox authorization not completed');

@@ -41,4 +41,4 @@ Use a short imperative summary, for example `fix(worker): retry interrupted jobs
 
 ## Licensing
 
-No license has been published yet. Contributions will be accepted under the license the owner publishes. Do not submit code you cannot license on those terms.
+ColdOutbox is released under the [MIT License](LICENSE). By contributing you agree that your contribution is licensed on the same terms. Do not submit code you cannot license that way, and keep the notices of any third-party material you include.

@@ -13,6 +13,7 @@ import {
   finishPostmasterSync,
   getPostmasterConnection,
   latestPostmasterDay,
+  leastRecentlyChecked,
   listPostmasterDomains,
   listSenderDomains,
   markPostmasterNeedsReconnect,
@@ -143,8 +144,11 @@ export async function runPostmasterSync(
   }
 
   const { domains, known } = await withDbContext(db, { workspaceId }, async (tx) => {
-    const sending = (await listSenderDomains(tx, workspaceId)).slice(0, POSTMASTER_MAX_DOMAINS);
     const rows = new Map((await listPostmasterDomains(tx, workspaceId)).map((d) => [d.domain, d]));
+    const sending = leastRecentlyChecked(
+      await listSenderDomains(tx, workspaceId),
+      (d) => rows.get(d.domain)?.lastAttemptAt,
+    ).slice(0, POSTMASTER_MAX_DOMAINS);
     const latest = new Map<string, string | null>();
     for (const d of sending) latest.set(d.domain, await latestPostmasterDay(tx, workspaceId, d.domain));
     return { domains: sending.map((d) => d.domain), known: { rows, latest } };

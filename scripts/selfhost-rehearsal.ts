@@ -14,7 +14,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -392,9 +392,10 @@ async function main() {
     writeEnv(c);
     await timed('upgrade', () => compose(c, ['up', '-d', '--wait', '--no-build']));
     check((await ready(c)).status === 200, 'the upgraded installation is ready');
+    const shipped = readdirSync(join(root, 'packages', 'db', 'migrations')).filter((f) => f.endsWith('.sql')).length;
     check(
-      psql(c, 'coldoutbox', 'select count(*) from drizzle.__drizzle_migrations;') === '33',
-      'the upgrade applied the S09 migrations',
+      psql(c, 'coldoutbox', 'select count(*) from drizzle.__drizzle_migrations;') === String(shipped),
+      `the upgrade applied all ${String(shipped)} migrations`,
     );
     check(ops(c, ['doctor'], true).status === 0, 'ops doctor passes after the upgrade');
     // Rollback: the previous release checks the schema strictly and reports not ready on it ...

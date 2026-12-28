@@ -11,7 +11,9 @@ import {
   failedRecipients,
   holdApplies,
   isDeliveryReportCandidate,
+  grantsSend,
   mailboxReadiness,
+  sendingDomainNotes,
   parseReturnDate,
   canRelease,
   blocklistState,
@@ -100,7 +102,6 @@ describe('delivery reports (1.08, 1.09)', () => {
         receivedAt: received,
       },
       body,
-      { fromLead: false },
     );
     expect(s).toMatchObject({
       kind: 'delivery_report',
@@ -138,24 +139,75 @@ describe('automatic replies (1.54)', () => {
     expect(parseReturnDate('I am away with limited access.', '', received)).toBeNull();
   });
 
-  it('holds a possible stop request only from a lead’s own words, not quoted text', () => {
-    const base = {
-      direction: 'inbound' as const,
-      from: 'lead@client.test',
-      subject: 'Re: Hello',
-      headers: noHeaders,
-      receivedAt: received,
-    };
-    expect(analyseMessage(base, 'Please remove me from your list.', { fromLead: true })).toEqual({
-      kind: 'stop_request',
-    });
-    expect(analyseMessage(base, 'Sounds good!\n> Reply STOP to unsubscribe', { fromLead: true })).toEqual({
-      kind: 'none',
-    });
-    expect(analyseMessage(base, 'Please remove me.', { fromLead: false })).toEqual({ kind: 'none' });
+  const reply = {
+    direction: 'inbound' as const,
+    from: 'lead@client.test',
+    subject: 'Re: Hello',
+    headers: noHeaders,
+    receivedAt: received,
+  };
+  const quoted =
+    '\n\nOn Mon, 4 Jan 2027, Sam wrote:\n> Hello\n> If you would rather not hear from me again, reply "stop" and I will not write again.';
+
+  it.each([
+    'stop',
+    'STOP',
+    'Stop.',
+    '"stop"',
+    'please stop',
+    'Stop please',
+    'Kindly stop.',
+    'Stop it',
+    'Hi Sam,\n\nstop\n\nJordan Lee\nHead of Platform',
+    'Hi Sam, STOP!',
+    'Unsubscribe',
+    'unsubscribe me please',
+    'remove',
+    'Remove me',
+    'Please remove me from your list.',
+    'Please remove my email',
+    'Please remove my address from your list',
+    'Never contact me again',
+    'Do not email me again.',
+    'Stop emailing me.',
+    'Thanks for reaching out, but please stop sending me these.',
+  ])('reads %j as an explicit refusal', (body) => {
+    expect(analyseMessage(reply, `${body}${quoted}`)).toEqual({ kind: 'stop_request', explicit: true });
+  });
+
+  it.each(['Not interested', 'No thanks.', 'Please unsubscribe from whatever list this is', 'We might opt out later.'])(
+    'holds %j for a person to decide',
+    (body) => {
+      expect(analyseMessage(reply, `${body}${quoted}`)).toEqual({ kind: 'stop_request', explicit: false });
+    },
+  );
+
+  it.each([
+    'Thanks, noted.',
+    'Sounds good!\n> Reply STOP to unsubscribe',
+    "Don't stop building, this is great.",
+    'Can you stop by the office on Tuesday?',
+    'Happy to chat. We had to stop hiring in March but it reopened.',
+    'Yes, send me your CV. If you no longer want the role, tell me.',
+  ])('leaves the ordinary reply %j alone', (body) => {
+    expect(analyseMessage(reply, `${body}${quoted}`)).toEqual({ kind: 'none' });
+  });
+
+  it('ignores the footer quoted back without quote marks, and automatic messages that say stop', () => {
+    expect(
+      analyseMessage(
+        reply,
+        'Great, talk soon.\nIf you would rather not hear from me again, reply "stop" and I will not write again.',
+      ),
+    ).toEqual({ kind: 'none' });
+    expect(
+      analyseMessage({ ...reply, headers: { ...noHeaders, autoSubmitted: 'auto-replied' } }, 'unsubscribe me'),
+    ).toEqual({ kind: 'auto_reply' });
+    expect(analyseMessage({ ...reply, direction: 'outbound' }, 'stop')).toEqual({ kind: 'none' });
+    // A reply that is only a subject line.
+    expect(analyseMessage({ ...reply, subject: 'Re: STOP' }, '')).toEqual({ kind: 'stop_request', explicit: true });
   });
 });
-
 describe('domain health (1.03)', () => {
   it('explains SPF problems', () => {
     expect(evaluateSpf({ kind: 'found', records: ['v=spf1 include:_spf.google.com ~all'] }, ['google']).status).toBe(
@@ -245,5 +297,65 @@ describe('readiness, holds and blocklists (2.07, 1.17, 2.05)', () => {
     expect(
       companyGroupKey({ ...base, companyMatch: 'personal', emailDomain: 'gmail.com', company: ' Acme  Corp ' }),
     ).toBe('name:acme corp');
+  });
+});
+
+describe('send permission in readiness', () => {
+  it('reports only granted and currently confirmable permission', () => {
+    expect(grantsSend(['https://www.googleapis.com/auth/gmail.readonly'])).toBe(false);
+    expect(grantsSend(['https://www.googleapis.com/auth/gmail.send'])).toBe(true);
+    expect(grantsSend(['User.Read', 'Mail.Read', 'Mail.Send'])).toBe(true);
+    expect(grantsSend(['https://graph.microsoft.com/Mail.Send'])).toBe(true);
+    expect(grantsSend(['Mail.Send.Shared'])).toBe(false);
+    const item = (status: 'connected' | 'reconnect_required', canSend: boolean) =>
+      mailboxReadiness({
+        mailbox: { status, coverage: 'complete', lastSuccessAt: new Date(), canSend },
+        domain: null,
+        blocklist: 'unconfigured',
+        holds: [],
+        failures30: { permanent: 0, temporary: 0, senderRestriction: 0, unclear: 0 },
+        now: new Date(),
+      }).items.find((i) => i.key === 'send_permission')?.status;
+    expect(item('connected', true)).toBe('ok');
+    expect(item('connected', false)).toBe('unknown');
+    expect(item('reconnect_required', true)).toBe('unknown');
+  });
+});
+
+describe('incomplete domain evidence', () => {
+  const spf = (record: string) => evaluateSpf({ kind: 'found', records: [record] }, ['google']).status;
+  it('never calls a negative include, an unfollowed redirect or a keyless DKIM record healthy', () => {
+    expect(spf('v=spf1 -include:_spf.google.com -all')).toBe('incorrect');
+    expect(spf('v=spf1 ~include:_spf.google.com ~all')).toBe('incorrect');
+    expect(spf('v=spf1 +include:_spf.google.com -all')).toBe('ok');
+    expect(spf('v=spf1 redirect=_spf.example.net')).toBe('unknown');
+    const dkim = (record: string) =>
+      evaluateDkim([{ selector: 'google', lookup: { kind: 'found', records: [record] } }]).status;
+    expect(dkim('v=DKIM1; k=rsa')).toBe('incorrect');
+    expect(dkim('v=DKIM1; k=rsa; p=MIIBIjANBg')).toBe('ok');
+  });
+});
+
+describe('domain evidence at launch', () => {
+  const now = new Date('2026-12-28T00:00:00Z');
+  it('names unchecked, failed, unknown and stale records, and domains with neither SPF nor DKIM', () => {
+    const r = sendingDomainNotes(
+      [
+        { domain: 'new.test', checkedAt: null, statuses: {} },
+        { domain: 'bare.test', checkedAt: now, statuses: { spf: 'missing', dkim: 'missing', dmarc: 'missing' } },
+        { domain: 'slow.test', checkedAt: now, statuses: { spf: 'ok', dkim: 'unknown', dmarc: 'ok' } },
+        {
+          domain: 'old.test',
+          checkedAt: new Date('2026-12-01T00:00:00Z'),
+          statuses: { spf: 'ok', dkim: 'ok', dmarc: 'ok' },
+        },
+      ],
+      now,
+    );
+    expect(r.unauthenticated).toEqual(['bare.test']);
+    expect(r.notes.join('\n')).toContain('new.test: SPF, DKIM and DMARC have not been checked yet');
+    expect(r.notes.join('\n')).toContain('bare.test: SPF is missing, DKIM is missing, DMARC is missing');
+    expect(r.notes.join('\n')).toContain('slow.test: DKIM could not be confirmed');
+    expect(r.notes.join('\n')).toContain('old.test: the records were last checked');
   });
 });

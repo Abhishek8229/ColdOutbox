@@ -1,22 +1,23 @@
 /**
- * `pnpm mailbox:rotate-keys`: re-seal stored mailbox authorizations and
- * message bodies under the current key (MAILBOX_TOKEN_KEY_ID), then report
- * how many values each key still protects. Run it after adding a new key and
- * making it current; remove an old key from MAILBOX_TOKEN_KEYS only when the
- * report shows nothing left under it. `--check` reports without changing.
+ * `pnpm mailbox:rotate-keys`: re-seal every value stored under MAILBOX_TOKEN_KEYS (mailbox authorizations,
+ * message bodies, blocklist, AI, Postmaster Tools and website analytics credentials) under the current key
+ * (MAILBOX_TOKEN_KEY_ID), then report how many values each key still protects. Run it after adding a new key
+ * and making it current; remove an old key from MAILBOX_TOKEN_KEYS only when the report shows nothing left
+ * under it. Consent screens opened before the change may need to be started again. `--check` reports without
+ * changing.
  *
- * Uses the worker's configuration and the runtime database role. Reads the
- * list of workspaces with mailboxes through the scheduler context, then works
- * in each workspace's own context.
+ * Uses the worker's configuration and the runtime database role. Reads the list of all workspaces through the
+ * scheduler context, then works in each workspace's own context.
  */
 import { sealingContext } from '@coldoutbox/core';
 import {
+  allWorkspaceIds,
   createDatabase,
   createPool,
   resealWorkspace,
-  scheduledWorkspaces,
   sealedKeyCounts,
   withDbContext,
+  type SealedValueContext,
 } from '@coldoutbox/db';
 import { createLogger, mailboxSettings } from '@coldoutbox/runtime';
 import { loadWorkerConfig } from '../config.ts';
@@ -37,18 +38,26 @@ const pool = createPool({
 });
 const db = createDatabase(pool);
 try {
-  const workspaces = await withDbContext(db, { scheduler: 'on' }, (tx) => scheduledWorkspaces(tx));
+  const workspaces = await withDbContext(db, { scheduler: 'on' }, (tx) => allWorkspaceIds(tx));
   let changed = 0;
   let failed = 0;
   const totals = new Map<string, number>();
   const old = keyring.ids.filter((id) => id !== keyring.currentId);
-  const context = (
-    workspaceId: string,
-    c: { kind: 'credential' | 'body'; mailboxId: string; providerMessageId?: string },
-  ) =>
-    c.kind === 'credential'
-      ? sealingContext.credential(workspaceId, c.mailboxId)
-      : sealingContext.body(workspaceId, c.mailboxId, c.providerMessageId ?? '');
+  const context = (workspaceId: string, c: SealedValueContext): string => {
+    switch (c.kind) {
+      case 'credential':
+        return sealingContext.credential(workspaceId, c.ref);
+      case 'body':
+        return sealingContext.body(workspaceId, c.ref, c.providerMessageId ?? '');
+      case 'integration':
+      case 'analytics':
+        return sealingContext.integration(workspaceId, c.ref);
+      case 'ai':
+        return sealingContext.aiCredential(workspaceId, c.ref);
+      case 'postmaster':
+        return sealingContext.postmaster(workspaceId);
+    }
+  };
   for (const workspaceId of workspaces) {
     if (!check) {
       const result = await withDbContext(db, { workspaceId }, (tx) =>

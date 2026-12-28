@@ -1,5 +1,5 @@
 import type { SequenceStep } from '../leads/followups.ts';
-import { AI_FACT_FIELDS, type AiFactField } from './settings.ts';
+import { AI_FACT_FIELDS, type AiFactField } from './fact-fields.ts';
 import { nameKey } from '../leads/text.ts';
 import { SHARE_LIMITS, classifyFieldLabel, shareFieldLabel, shareObject, type SharedValue } from './share.ts';
 import { fill, linksIn, templateIssues, type RecipientFacts } from './template.ts';
@@ -335,6 +335,12 @@ export function buildExternalPrompt(input: ExportPromptInput): string {
       `Follow-up ${String(STEP_NUMBER[f])} (sent ${String(f === 'follow_up_2' ? input.delays.follow_up_2 : input.delays.follow_up_1)} days after the previous email if there is no reply, in the same email thread)`,
     );
   parts.push(`## What to write for each recipient\n${what.map((w) => `- ${w}`).join('\n')}`);
+  if (!withInitial)
+    parts.push(
+      input.recipients.some((r) => r.initial)
+        ? '"initial_email" shows the first email as sent to that person, with some details removed. Where it says [not shared] or [removed], do not guess or mention what was there.'
+        : 'The first email is not included. Write follow-ups that refer to it only in general terms, and never invent what it said.',
+    );
   if (s) {
     const lines: string[] = [];
     lines.push(
@@ -633,7 +639,7 @@ export const exportFieldLabel = (key: AiFactField): string => shareFieldLabel(ke
 export interface BatchSnapshotPerson {
   leadId: string;
   values: SharedValue[];
-  /** Follow-up-only batches: the initial email the prompt showed. */
+  /** Follow-up-only batches that include it: the initial email the prompt showed, unshared details removed. */
   initial: StructureStep | null;
 }
 
@@ -646,6 +652,8 @@ export interface BatchSnapshot {
   preparedAt: string;
   fields: AiFactField[];
   extraFields: string[];
+  /** The person chose to share each first email with the writer. Absent in older batches: it is not shared. */
+  earlier?: boolean;
   people: BatchSnapshotPerson[];
 }
 
@@ -682,11 +690,16 @@ export function readBatchSnapshot(value: unknown): BatchSnapshot | null {
     people.push({
       leadId: x.leadId,
       values,
-      initial: i && typeof i === 'object' ? { subject: asText(i.subject, 300), body: asText(i.body, 12_000) } : null,
+      // A batch prepared before sharing the first email was a choice never carries it again.
+      initial:
+        o.earlier === true && i && typeof i === 'object'
+          ? { subject: asText(i.subject, 300), body: asText(i.body, 12_000) }
+          : null,
     });
   }
   return {
     v: 1,
+    ...(o.earlier === true ? { earlier: true } : {}),
     preparedAt: typeof o.preparedAt === 'string' ? o.preparedAt : '',
     fields: Array.isArray(o.fields) ? AI_FACT_FIELDS.filter((f) => (o.fields as unknown[]).includes(f)) : [],
     extraFields: cleanExtraLabels(o.extraFields),
@@ -697,3 +710,36 @@ export function readBatchSnapshot(value: unknown): BatchSnapshot | null {
 /** What a person shares, as a comparable string: a frozen batch notices when current details differ. */
 export const sharedFingerprint = (values: readonly SharedValue[], initial: StructureStep | null): string =>
   JSON.stringify([values.map((v) => [v.extra ? 'x' : 's', v.key, v.value]), initial]);
+
+const GENERIC_GREETINGS = new Set(['there', 'all', 'team', 'everyone', 'sir', 'madam', 'folks', 'hiring', 'friend']);
+const GREETING = /^\s*(?:hi|hello|hey|dear)[ \t]+(\p{L}[\p{L}'’-]*)/iu;
+
+const bareLink = (l: string) =>
+  l
+    .replace(/[).,;:!?'"\]]+$/, '')
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/$/, '');
+
+/**
+ * Things in an imported message that a person should check before it is written: a greeting that names someone
+ * else, and links the campaign never mentions. A reference match cannot catch either.
+ */
+export function importedDraftConcerns(
+  draft: { subject: string; body: string },
+  facts: { names: readonly (string | null)[]; approvedLinks: readonly string[] },
+): string[] {
+  const out: string[] = [];
+  const greeted = GREETING.exec(draft.body)?.[1];
+  const known = new Set(
+    facts.names.flatMap((n) => (n ?? '').toLowerCase().split(/[\s,.()]+/)).filter((w) => w.length > 0),
+  );
+  if (greeted && !GENERIC_GREETINGS.has(greeted.toLowerCase()) && !known.has(greeted.toLowerCase()))
+    out.push(`The greeting names “${greeted}”, who is not this person.`);
+  const approved = new Set(facts.approvedLinks.map(bareLink));
+  const extra = linksIn(`${draft.subject}\n${draft.body}`).filter((l) => !approved.has(bareLink(l)));
+  if (extra.length > 0)
+    out.push(`It adds a link that is not in your campaign: ${extra.slice(0, 3).map(bareLink).join(', ')}.`);
+  return out;
+}

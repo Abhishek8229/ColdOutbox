@@ -1,6 +1,6 @@
 import { headerKey } from '../leads/mapping.ts';
 import { nameKey } from '../leads/text.ts';
-import { AI_FACT_FIELDS, type AiFactField } from './settings.ts';
+import { AI_FACT_FIELDS, type AiFactField } from './fact-fields.ts';
 import type { RecipientFacts } from './template.ts';
 
 /**
@@ -354,6 +354,43 @@ export function shareValues(r: ShareFacts, selection: ShareSelection): SharedVal
     }
   }
   return out;
+}
+
+/** Values too common to remove from running text without mangling ordinary sentences. */
+const COMMON_VALUE = /^(?:yes|no|true|false|none|n\/a|na|unknown|other|all)$/i;
+const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Earlier message text prepared for a writer (a first email quoted for a follow-up). The text was written for
+ * this person and may contain any of their details, so every value the person did not select to share is
+ * removed wherever it appears, then contact details and secrets as for any shared value. Line breaks are kept.
+ */
+export function scrubEarlierText(
+  text: string,
+  r: ShareFacts,
+  shared: readonly SharedValue[],
+): { value: string; removed: boolean } {
+  const allowed = shared.map((v) => v.value.toLowerCase());
+  const raw = [...STANDARD_SHARE_FIELDS.map((f) => standardShareRaw(r, f.key)), ...Object.values(r.custom)].flatMap(
+    (v) => {
+      const value = v?.replace(/\s+/g, ' ').trim() ?? '';
+      return value.length >= 3 && !COMMON_VALUE.test(value) ? [value] : [];
+    },
+  );
+  // Longest first, so a full address goes before the city inside it.
+  const private_ = [...new Set(raw)]
+    .filter((v) => !allowed.some((a) => a.includes(v.toLowerCase())))
+    .sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const value of private_) {
+    const pattern = new RegExp(
+      `(?<![\\p{L}\\p{N}])${escapePattern(value).replace(/ /g, '\\s+')}(?![\\p{L}\\p{N}])`,
+      'giu',
+    );
+    out = out.replace(pattern, '[not shared]');
+  }
+  const contacts = redactShareValue(out);
+  return { value: contacts.value, removed: out !== text || contacts.redacted };
 }
 
 /** The recipient object a prompt carries: standard keys, then an "extra_information" object. */

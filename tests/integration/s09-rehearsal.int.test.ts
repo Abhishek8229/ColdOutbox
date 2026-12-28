@@ -191,7 +191,14 @@ describe('S09 capacity rehearsal', () => {
     // Synthetic permission evidence for everyone, so the forecast covers every possible step.
     t = performance.now();
     const permitted = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/campaigns/${detail.id}/permissions`, {
-      payload: { allMissing: true, basis: 'assessed', reference: 'Synthetic rehearsal evidence' },
+      payload: {
+        allMissing: true,
+        audienceDigest: (
+          await a.browser.request('GET', `/api/v1/workspaces/${a.ws}/campaigns/${detail.id}/checks`)
+        ).json<{ permissionTargets: { digest: string } }>().permissionTargets.digest,
+        basis: 'assessed',
+        reference: 'Synthetic rehearsal evidence',
+      },
     });
     results.permissions12000Ms = Math.round(performance.now() - t);
     expect(permitted.statusCode, permitted.body).toBe(200);

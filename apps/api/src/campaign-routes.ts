@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   API_PREFIX,
@@ -90,6 +90,7 @@ import {
   type EligibilityReason,
   type SequenceStep,
   type Variant,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   activeEnrollments,
@@ -120,7 +121,9 @@ import {
   workspaceLeadIds,
   insertCampaign,
   insertDecisions,
+  insertPlanDrafts,
   insertEdit,
+  leadSourceBreakdown,
   listCampaigns,
   listMemberIds,
   listRevisions,
@@ -141,6 +144,7 @@ import {
   unenroll,
   withdrawPermission,
   type CampaignMarks,
+  type RecipientRow,
   type CampaignRow,
   type DecisionRow,
   type Transaction,
@@ -280,7 +284,7 @@ const campaignActivity = (
   request: FastifyRequest,
   access: WorkspaceAccess,
   campaign: { id: string; name: string },
-  action: string,
+  action: ActivityAction,
   reason: string,
 ) =>
   recordActivity(tx, {
@@ -420,6 +424,24 @@ function websiteLinkGap(ctx: CampaignContext): string | null {
   return `Website attribution is on, but ${names.join(', ')} ${without.length === 1 ? 'has' : 'have'} no website link. Set it up under Mailboxes or turn attribution off for this campaign; messages that use {{portfolio_link}} wait until then.`;
 }
 
+/**
+ * The people a bulk permission confirmation records, and a digest naming exactly them. Someone whose
+ * permission was withdrawn is never among them.
+ */
+function permissionTargets(rows: RecipientRow[]) {
+  const open = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+  const people = open.filter((r) => !r.permissionWithdrawn);
+  const digest = createHash('sha256')
+    .update(
+      people
+        .map((r) => `${r.leadId}:${r.emailHash}`)
+        .sort()
+        .join('\n'),
+    )
+    .digest('hex');
+  return { people, withdrawn: open.length - people.length, digest };
+}
+
 function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbound: OutboundMode): CampaignChecks {
   const reasonCount = new Map<EligibilityReason, { count: number; primary: number }>();
   const warningCount = new Map<string, number>();
@@ -519,6 +541,9 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
       count: warningCount.get(w) ?? 0,
     })),
     content,
+    permissionTargets: ((t) => ({ count: t.people.length, digest: t.digest, withdrawn: t.withdrawn, sources: [] }))(
+      permissionTargets(evaluated.map((r) => r.row)),
+    ),
     missing: [...missing.entries()]
       .map(([field, count]) => ({
         field,
@@ -632,7 +657,7 @@ async function draftFor(
   ctx: CampaignContext,
   leadId: string,
 ): Promise<DraftView> {
-  const [r] = await evaluate(tx, ctx, { leadIds: [leadId] });
+  const [r] = await evaluate(tx, ctx, { leadIds: [leadId], only: true, duplicates: true });
   if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
   const history = await decisionHistory(tx, access.workspaceId, ctx.campaign.id, { leadId, limit: 60 });
   const permission = await permissionsFor(tx, access.workspaceId, r.row.emailHash);
@@ -793,11 +818,15 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
     ctx.approval.planApproved && latest
       ? { decidedAt: iso(latest.decidedAt), decidedBy: latest.decidedByName, revision: latest.revision }
       : null;
+  // Messages whose content changed since the plan was approved and that nobody reviewed again.
+  const changed = evaluated
+    .filter((r) => r.eligibility.status !== 'blocked')
+    .reduce((n, r) => n + r.steps.filter((s) => s.changedSincePlan && s.state !== 'approved').length, 0);
   return {
     revision: c.revision,
     mode: c.approvalMode,
     fingerprint: ctx.planFingerprint,
-    approvable: blockers.length === 0 && !ctx.approval.planApproved,
+    approvable: blockers.length === 0 && (!ctx.approval.planApproved || changed > 0),
     blockers,
     approved,
     staleApproval:
@@ -814,6 +843,7 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
       followUps: ctx.settings.sequence.followUps,
       senders: ctx.senderIds.length,
       editedDrafts: evaluated.reduce((n, r) => n + r.steps.filter((s) => s.edited).length, 0),
+      changedSinceApproval: changed,
       schedule: scheduleText(ctx.settings),
     },
   };
@@ -1331,6 +1361,8 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     `${one}/audience/review`,
     {
       preHandler: tools.requireSession,
+      // Up to 5,000 lead IDs, the most the request accepts.
+      bodyLimit: 256 * 1024,
       schema: {
         params: campaignParams,
         body: jsonInput(audienceSource),
@@ -1389,6 +1421,8 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     `${one}/audience`,
     {
       preHandler: tools.requireSession,
+      // Two lists of up to 5,000 IDs and two of up to 1,000.
+      bodyLimit: 640 * 1024,
       schema: {
         params: campaignParams,
         body: jsonInput(audienceUpdateRequest),
@@ -1508,7 +1542,15 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
-        return checksFor(ctx, await evaluate(tx, ctx), outbound);
+        const evaluated = await evaluate(tx, ctx);
+        const checks = checksFor(ctx, evaluated, outbound);
+        // Where the people without permission came from, so a bulk attestation is made knowing it.
+        const sources = await leadSourceBreakdown(
+          tx,
+          access.workspaceId,
+          permissionTargets(evaluated.map((e) => e.row)).people.map((p) => p.leadId),
+        );
+        return { ...checks, permissionTargets: { ...checks.permissionTargets, sources } };
       }),
   );
 
@@ -1535,6 +1577,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const { links } = await mailboxWebsiteLinks(tx, access.workspaceId);
         return {
           total: leadIds.length,
+          unassigned: leadIds.length - counts.reduce((a, b) => a + b, 0),
           mailboxes: ids.data.map((id, i) => ({
             id,
             email: byId.get(id)?.email ?? null,
@@ -1615,7 +1658,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
         requireDraftCampaign(campaign);
         const ctx = await loadContext(tx, campaign);
-        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId] });
+        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId], only: true, duplicates: true });
         if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
         const s = r.steps.find((x) => x.step === request.params.step);
         if (!s) throw new AppError('step_not_planned', 'This step is not part of the campaign’s plan.', 422);
@@ -1674,7 +1717,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
         requireDraftCampaign(campaign);
         const ctx = await loadContext(tx, campaign);
-        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId] });
+        const [r] = await evaluate(tx, ctx, { leadIds: [request.params.leadId], only: true, duplicates: true });
         if (!r) throw new AppError('recipient_not_found', 'This person is not in the campaign.', 404);
         const s = r.steps.find((x) => x.step === request.params.step);
         if (!s) throw new AppError('step_not_planned', 'This step is not part of the campaign’s plan.', 422);
@@ -1750,7 +1793,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           if (!t) throw staleDraft();
           finding = t.findings.find((f) => f.code === input.code);
         } else {
-          const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId] });
+          const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId], only: true, duplicates: true });
           const s = r?.steps.find((x) => x.step === input.step);
           if (!r || !s) throw new AppError('recipient_not_found', 'This draft is not part of the campaign.', 404);
           if (!s.edited)
@@ -1994,7 +2037,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const plan = planFor(ctx, evaluated);
         if (!plan.approvable)
           throw new AppError('cannot_approve', plan.blockers[0] ?? 'This plan is already approved.', 409);
-        await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
+        const [decisionId] = await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
           {
             scope: 'plan',
             decision: 'approved',
@@ -2005,6 +2048,15 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             audienceCount: evaluated.length,
           },
         ]);
+        await insertPlanDrafts(
+          tx,
+          access.workspaceId,
+          campaign.id,
+          decisionId ?? '',
+          evaluated.flatMap((r) =>
+            r.steps.map((s) => ({ leadId: r.row.leadId, step: s.step, fingerprint: s.fingerprint })),
+          ),
+        );
         await campaignActivity(
           tx,
           request,
@@ -2041,6 +2093,12 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         throw new AppError('reference_required', 'Say where the evidence is kept, in a few words.', 422);
       if (!input.allMissing && !input.leadIds?.length)
         throw new AppError('nobody_selected', 'Choose the people the evidence applies to.', 422);
+      if (input.allMissing && input.reinstateWithdrawn)
+        throw new AppError(
+          'invalid_request',
+          'Record permission again after a withdrawal one person at a time, not for everyone at once.',
+          422,
+        );
       return tools.inWorkspace(request, request.params.workspaceId, 'permissions.record', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const rows = await campaignRecipients(
@@ -2049,7 +2107,27 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           campaign.id,
           input.allMissing ? {} : { leadIds: input.leadIds ?? [] },
         );
-        const targets = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+        let targets: RecipientRow[];
+        let skippedWithdrawn = 0;
+        if (input.allMissing) {
+          const found = permissionTargets(rows);
+          if (input.audienceDigest !== found.digest)
+            throw new AppError(
+              'audience_changed',
+              'The people without permission evidence changed after you looked. Review them again; nothing was recorded.',
+              409,
+            );
+          targets = found.people;
+          skippedWithdrawn = found.withdrawn;
+        } else {
+          targets = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+          if (!input.reinstateWithdrawn && targets.some((r) => r.permissionWithdrawn))
+            throw new AppError(
+              'permission_withdrawn',
+              'Permission for this person was withdrawn earlier. Recording it again needs its own explicit confirmation.',
+              409,
+            );
+        }
         const reviewOn = addDays(todayUtc(), PERMISSION_REVIEW_DAYS);
         for (const r of targets.filter((t) => t.permission === 'expired'))
           await withdrawPermission(tx, {
@@ -2075,7 +2153,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             'permission.recorded',
             activityReason.permissionRecorded(recorded, PERMISSION_BASIS_TEXT[input.basis].label.toLowerCase()),
           );
-        return { recorded, alreadyRecorded: rows.length - targets.length };
+        return { recorded, alreadyRecorded: rows.length - targets.length - skippedWithdrawn, skippedWithdrawn };
       });
     },
   );
@@ -2161,7 +2239,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
   );
 
   // Every campaign's approval work at a glance.
-  app.get<{ Params: { workspaceId: string } }>(
+  app.get<{ Params: { workspaceId: string }; Querystring: { campaign?: string } }>(
     `${API_PREFIX}/workspaces/:workspaceId/approvals`,
     {
       preHandler: tools.requireSession,
@@ -2170,7 +2248,12 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const out = [];
-        for (const campaign of (await listCampaigns(tx, access.workspaceId, false)).slice(0, 20)) {
+        const all = await listCampaigns(tx, access.workspaceId, false);
+        // The most recent campaigns, and the one asked for when it is older than those.
+        const shown = all.slice(0, 20);
+        const asked = all.find((c) => c.id === request.query.campaign);
+        if (asked && !shown.includes(asked)) shown.push(asked);
+        for (const campaign of shown) {
           const ctx = await loadContext(tx, campaign);
           const evaluated = (await evaluate(tx, ctx)).filter((r) => r.eligibility.status !== 'blocked');
           let awaiting = 0;

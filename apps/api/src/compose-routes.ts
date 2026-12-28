@@ -31,7 +31,15 @@ import {
   INTENT_STATUS_TEXT,
   MANUAL_STATUS_TEXT,
   OPT_OUT_FOOTER,
+  PERMISSION_BASIS_TEXT,
+  PERMISSION_REVIEW_DAYS,
+  QUALITY_TEXT,
+  REPLY_STYLE_SUBJECT,
   activityReason,
+  addDays,
+  cleanNote,
+  needsContactBasis,
+  todayUtc,
   can,
   composeBody,
   composeProblems,
@@ -39,8 +47,11 @@ import {
   parseEmail,
   externalEffectsPaused,
   isValidTimeZone,
+  limitNotChosenText,
   scheduleInstant,
   type IntentStatus,
+  type PermissionBasis,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   armIntent,
@@ -49,11 +60,13 @@ import {
   createManualLead,
   createComposeDraft,
   deleteComposeDraft,
+  foreignReference,
   emailHash,
   getCompose,
   getIntent,
   getOperationState,
   getSendingState,
+  hasChosenLimit,
   insertIntents,
   intentByOperation,
   listComposeDrafts,
@@ -63,6 +76,7 @@ import {
   mailboxConnectors,
   mailboxForSending,
   manualAttribution,
+  manualContactBasis,
   manualFingerprint,
   manualRecipients,
   readableMailboxIds,
@@ -70,11 +84,13 @@ import {
   recipientHistory,
   recipientRestriction,
   recordActivity,
+  recordPermissions,
   renderManual,
   rescheduleIntent,
   setIntentState,
   updateComposeDraft,
   updateManualIntent,
+  withdrawPermission,
   type ComposeRow,
   type ManualEmailRow,
   type RecipientContact,
@@ -87,7 +103,7 @@ import { sendingExplanation, type OutboundMode } from './campaign-routes.ts';
 import { limitsContext, type LimitsContext } from './sending-activity-routes.ts';
 import { leadQuotaReached } from './limits.ts';
 import { reasonText } from './sending-routes.ts';
-import type { SessionTools, WorkspaceAccess } from './session.ts';
+import { permissionDenied, type SessionTools, type WorkspaceAccess } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
 
 /**
@@ -124,6 +140,7 @@ const RESTRICTION_TEXT: Record<string, string> = {
   recipient_bounced: DISPATCH_REASON_TEXT.recipient_bounced,
   prior_refusal: DISPATCH_REASON_TEXT.prior_refusal,
   recipient_hold: DISPATCH_REASON_TEXT.recipient_hold,
+  company_hold: DISPATCH_REASON_TEXT.company_hold,
 };
 
 const PRIOR_TEXT: Record<string, string> = {
@@ -216,6 +233,8 @@ async function mailboxFacts(
           : 'You do not have access to this mailbox. The person who connected it can give you access under Mailboxes.';
     else if (outbound !== 'off' && m.simulated !== (outbound === 'simulated'))
       problem = 'It does not match this server’s sending mode (simulated or live).';
+    else if (outbound === 'live' && !(await hasChosenLimit(tx, access.workspaceId, m.email, identity.domain)))
+      problem = limitNotChosenText([m.email]);
     out.push({
       id: m.id,
       email: m.email,
@@ -319,6 +338,7 @@ async function checkRecipient(
   const viewer = await viewerOf(tx, access);
   const parsed = composeRecipient(raw);
   const empty = {
+    otherContact: false,
     restriction: null,
     lastContact: null,
     contactCount: 0,
@@ -331,10 +351,17 @@ async function checkRecipient(
   };
   if (!parsed.ok) return { valid: false, problem: parsed.text, email: null, ...empty };
   const hash = emailHash(access.workspaceId, parsed.key);
-  const restriction = await recipientRestriction(tx, access.workspaceId, hash);
+  const restriction = await recipientRestriction(tx, access.workspaceId, hash, parsed.key);
   const h = await recipientHistory(tx, access.workspaceId, hash);
-  const contacted = h.contacted.filter((c) => c.intentId !== excludeIntentId);
-  const planned = h.planned.filter((c) => c.intentId !== excludeIntentId);
+  // Who wrote, when and whether they answered are shown only for mailboxes this person may read. Activity from
+  // other mailboxes is reported as a single warning, so duplicate approaches are still caught without naming
+  // another mailbox, time or reply.
+  const mine = (c: { mailboxId: string }) => viewer.readable.has(c.mailboxId);
+  const all = [...h.contacted, ...h.planned].filter((c) => c.intentId !== excludeIntentId);
+  const otherContact = all.some((c) => !mine(c)) || (h.replied !== null && !mine(h.replied));
+  const contacted = h.contacted.filter((c) => c.intentId !== excludeIntentId && mine(c));
+  const planned = h.planned.filter((c) => c.intentId !== excludeIntentId && mine(c));
+  const replied = h.replied && mine(h.replied) ? h.replied : null;
   const last = contacted[0];
   const restrictionText =
     restriction === 'do_not_contact' && h.suppression
@@ -349,13 +376,8 @@ async function checkRecipient(
     restriction: restriction && restrictionText ? { code: restriction, text: restrictionText } : null,
     lastContact: last ? contactView(last, viewer) : null,
     contactCount: contacted.length,
-    replied: h.replied
-      ? {
-          at: h.replied.at,
-          conversationId:
-            viewer.can.inbox && viewer.readable.has(h.replied.mailboxId) ? h.replied.conversationId : null,
-        }
-      : null,
+    replied: replied ? { at: replied.at, conversationId: viewer.can.inbox ? replied.conversationId : null } : null,
+    otherContact,
     planned: planned.slice(0, 5).map((c) => contactView(c, viewer)),
     recent: contacted.slice(0, 5).map((c) => contactView(c, viewer)),
     lead: h.lead
@@ -370,7 +392,13 @@ async function checkRecipient(
           priorLastContactOn: h.lead.priorLastContactOn,
         }
       : null,
-    campaigns: h.campaigns.map((m) => ({ id: m.id, name: m.name, sent: m.sent, ...campaignState(m) })),
+    campaigns: h.campaigns.map((m) => ({
+      id: m.id,
+      name: m.name,
+      // Counted from the messages this person may see.
+      sent: contacted.filter((c) => c.campaignId === m.id).length,
+      ...campaignState(m),
+    })),
     can: viewer.can,
   };
 }
@@ -418,11 +446,14 @@ async function prepare(
   }
 
   let recipient: Prepared['recipient'] = null;
+  let contactBasis: ComposePreview['contactBasis'] = null;
   const to = composeRecipient(content.recipient);
   if (to.ok) {
     const hash = emailHash(access.workspaceId, to.key);
     recipient = { email: to.email, key: to.key, hash };
     const check = await checkRecipient(tx, access, to.email, input.excludeIntentId);
+    const state = await manualContactBasis(tx, access.workspaceId, hash, to.key);
+    contactBasis = { state, required: needsContactBasis(state) };
     if (check.restriction) blockers.push({ field: 'recipient', text: check.restriction.text });
     const names = (list: typeof check.campaigns) => list.map((x) => `“${x.name}”`).join(', ');
     const outreach = check.campaigns.filter((x) => x.state === 'active' || x.state === 'paused');
@@ -460,6 +491,12 @@ async function prepare(
         code: 'replied',
         tone: 'warn',
         text: `They replied ${ago(check.replied.at, now)}. Answering in that Inbox conversation keeps the thread together.`,
+      });
+    if (check.otherContact)
+      warnings.push({
+        code: 'contacted',
+        tone: 'warn',
+        text: 'This address has been contacted, has replied or has email planned in a mailbox you cannot read. Check with your team before writing.',
       });
     const next = check.planned[0];
     if (next)
@@ -525,7 +562,18 @@ async function prepare(
       });
   }
 
+  // Compose always starts a new message.
+  if (REPLY_STYLE_SUBJECT.test(content.subject))
+    warnings.push({ code: 'reply_style_subject', tone: 'warn', text: QUALITY_TEXT.reply_style_subject.explanation });
   const body = composeBody(content.body, content.signature);
+  if (mailbox) {
+    const foreign = await foreignReference(tx, access.workspaceId, mailbox.id, body);
+    if (foreign)
+      blockers.push({
+        field: 'body',
+        text: `“${foreign}” carries another mailbox’s website code. Remove the code, or send from that mailbox.`,
+      });
+  }
   const attribution = mailbox ? await manualAttribution(tx, access.workspaceId, mailbox.id) : null;
   const rendered = renderManual(body, attribution);
   const fingerprint =
@@ -555,6 +603,7 @@ async function prepare(
       adjusted,
       capacity,
       fingerprint,
+      contactBasis,
     },
     mailbox,
     recipient,
@@ -566,7 +615,6 @@ async function prepare(
 // ---------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------
-
 function statusText(row: { status: IntentStatus; scheduledFor: string | null; reason: string | null }): string {
   if (row.status === 'scheduled') return row.scheduledFor ? MANUAL_STATUS_TEXT.scheduled : MANUAL_STATUS_TEXT.queued;
   return MANUAL_STATUS_TEXT[row.status === 'waiting' ? 'queued' : row.status];
@@ -621,8 +669,16 @@ async function mailboxEmails(tx: Transaction, workspaceId: string): Promise<Map<
   return new Map(ctx.mailboxes.filter((m) => m.mailboxId).map((m) => [m.mailboxId ?? '', m.email]));
 }
 
-async function oneManual(tx: Transaction, workspaceId: string, composeId: string) {
-  const [row] = await listManualEmails(tx, workspaceId, { id: composeId }, 1);
+/** Whose manual emails this person may see: their own, and those from mailboxes they may read. */
+async function manualViewer(tx: Transaction, access: WorkspaceAccess) {
+  return {
+    userId: access.userId,
+    readableMailboxIds: await readableMailboxIds(tx, access.workspaceId, access.userId),
+  };
+}
+
+async function oneManual(tx: Transaction, access: WorkspaceAccess, composeId: string) {
+  const [row] = await listManualEmails(tx, access.workspaceId, { id: composeId }, await manualViewer(tx, access), 1);
   if (!row) throw notFound();
   return toManual(row);
 }
@@ -645,7 +701,7 @@ export function registerComposeRoutes(
     tx: Transaction,
     request: FastifyRequest,
     access: WorkspaceAccess,
-    action: string,
+    action: ActivityAction,
     reason: string,
     mailboxId: string,
   ) =>
@@ -661,6 +717,56 @@ export function registerComposeRoutes(
       correlationId: request.id,
     });
 
+  /**
+   * Record why the sender may write to this person, when the preview asked for it. Refused without a basis, and a
+   * withdrawn permission is recorded again only on an explicit choice.
+   */
+  const recordContactBasis = async (
+    tx: Transaction,
+    request: FastifyRequest,
+    access: WorkspaceAccess,
+    p: Prepared,
+    input: { basis: PermissionBasis; reference: string; reinstateWithdrawn?: boolean | undefined } | undefined,
+  ): Promise<void> => {
+    const basis = p.view.contactBasis;
+    if (!basis?.required || !p.recipient) return;
+    if (!input)
+      throw new AppError('contact_basis_required', 'Say why you may write to this person, then confirm.', 422);
+    if (basis.state === 'withdrawn' && !input.reinstateWithdrawn)
+      throw new AppError(
+        'permission_withdrawn',
+        'Permission for this person was withdrawn earlier. Recording it again needs its own explicit confirmation.',
+        409,
+      );
+    const reference = cleanNote(input.reference);
+    if (!reference || reference.length < 3)
+      throw new AppError('reference_required', 'Say where the evidence is kept, in a few words.', 422);
+    if (!can(access.role, 'permissions.record')) throw permissionDenied();
+    if (basis.state === 'expired')
+      await withdrawPermission(tx, {
+        workspaceId: access.workspaceId,
+        hash: p.recipient.hash,
+        userId: access.userId,
+        note: 'Replaced by newer evidence after its review date.',
+      });
+    await recordPermissions(tx, {
+      workspaceId: access.workspaceId,
+      emailHashes: [p.recipient.hash],
+      basis: input.basis,
+      reference,
+      reviewOn: addDays(todayUtc(), PERMISSION_REVIEW_DAYS),
+      userId: access.userId,
+    });
+    await activity(
+      tx,
+      request,
+      access,
+      'permission.recorded',
+      activityReason.permissionRecorded(1, PERMISSION_BASIS_TEXT[input.basis].label.toLowerCase()),
+      p.mailbox?.id ?? '',
+    );
+  };
+
   /** The confirmed row and its intent, both locked after the reservation lock (the worker's order). */
   const lockConfirmed = async (tx: Transaction, access: WorkspaceAccess, composeId: string, revision: number) => {
     await lockReservations(tx, access.workspaceId);
@@ -669,6 +775,12 @@ export function registerComposeRoutes(
     if (row.createdBy !== access.userId && access.role !== 'owner') throw notFound();
     const intent = await getIntent(tx, access.workspaceId, row.intentId, { lock: true });
     if (!intent || intent.kind !== 'manual') throw notFound();
+    // An owner manages a teammate's email only from a mailbox they may read.
+    if (
+      row.createdBy !== access.userId &&
+      !(await readableMailboxIds(tx, access.workspaceId, access.userId)).includes(intent.mailboxId)
+    )
+      throw notFound();
     if (!OPEN.includes(intent.status))
       throw new AppError(
         'already_submitted',
@@ -691,7 +803,7 @@ export function registerComposeRoutes(
         const boxes = await mailboxFacts(tx, access, outbound, ctx);
         const blocker = await workspaceBlocker(tx, access.workspaceId, outbound);
         const drafts = await listComposeDrafts(tx, access.workspaceId, access.userId, 200);
-        const open = await listManualEmails(tx, access.workspaceId, 'open', 200);
+        const open = await listManualEmails(tx, access.workspaceId, 'open', await manualViewer(tx, access), 200);
         return {
           mode: outbound,
           blocker,
@@ -858,6 +970,8 @@ export function registerComposeRoutes(
       tools.inWorkspace(request, request.params.workspaceId, 'compose.send', async (tx, access) => {
         const row = await getCompose(tx, access.workspaceId, request.params.composeId);
         if (!row || (row.createdBy !== access.userId && !(row.intentId && access.role === 'owner'))) throw notFound();
+        // A teammate's confirmed email is shown only to someone who may read its mailbox.
+        if (row.createdBy !== access.userId) await oneManual(tx, access, row.id);
         return draftView(tx, access.workspaceId, row, await mailboxEmails(tx, access.workspaceId));
       }),
   );
@@ -996,7 +1110,7 @@ export function registerComposeRoutes(
           // Already confirmed (a double click, a retry, a refresh): the first confirmation stands.
           if (row.intentId) {
             const intent = await getIntent(tx, access.workspaceId, row.intentId);
-            const email = await oneManual(tx, access.workspaceId, row.id);
+            const email = await oneManual(tx, access, row.id);
             return {
               composeId: row.id,
               intentId: row.intentId,
@@ -1024,6 +1138,7 @@ export function registerComposeRoutes(
               'The email or its sending details changed since the preview. Review the new preview and confirm again.',
               409,
             );
+          await recordContactBasis(tx, request, access, p, input.permission);
           const due = new Date(p.dueAt ?? now());
           const [id] = await insertIntents(tx, access.workspaceId, [
             {
@@ -1065,7 +1180,7 @@ export function registerComposeRoutes(
               activityReason.composeScheduled(whenText(p.dueAt, input.schedule?.timeZone ?? 'UTC')),
               p.mailbox.id,
             );
-          const email = await oneManual(tx, access.workspaceId, row.id);
+          const email = await oneManual(tx, access, row.id);
           return {
             composeId: row.id,
             intentId,
@@ -1099,6 +1214,7 @@ export function registerComposeRoutes(
           tx,
           access.workspaceId,
           request.query.which === 'recent' ? 'recent' : 'open',
+          await manualViewer(tx, access),
         );
         return { emails: rows.map(toManual) };
       }),
@@ -1109,7 +1225,7 @@ export function registerComposeRoutes(
     { ...session, schema: { params: idParams, response: { 200: json(manualEmail), ...errors } } },
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'compose.send', (tx, access) =>
-        oneManual(tx, access.workspaceId, request.params.composeId),
+        oneManual(tx, access, request.params.composeId),
       ),
   );
 
@@ -1145,6 +1261,7 @@ export function registerComposeRoutes(
             'The email or its sending details changed since the preview. Review the new preview and confirm again.',
             409,
           );
+        await recordContactBasis(tx, request, access, p, input.permission);
         const due = new Date(p.dueAt ?? now());
         let intentId = intent.id;
         const sameTarget =
@@ -1203,7 +1320,7 @@ export function registerComposeRoutes(
           ),
           p.mailbox.id,
         );
-        const email = await oneManual(tx, access.workspaceId, saved.id);
+        const email = await oneManual(tx, access, saved.id);
         return {
           composeId: saved.id,
           intentId,
@@ -1255,6 +1372,12 @@ export function registerComposeRoutes(
             'Its sending details changed since it was confirmed (for example the display name or website links). Use Edit to review and confirm it again.',
             409,
           );
+        if (p.view.contactBasis?.required)
+          throw new AppError(
+            'contact_basis_required',
+            'Use Edit to say why you may write to this person, then confirm it again.',
+            422,
+          );
         const due = new Date(p.dueAt);
         await rescheduleIntent(tx, access.workspaceId, intent.id, due, null);
         const saved = await confirmCompose(tx, {
@@ -1273,7 +1396,7 @@ export function registerComposeRoutes(
           activityReason.composeUpdated(whenText(p.dueAt, input.schedule.timeZone)),
           p.mailbox.id,
         );
-        const email = await oneManual(tx, access.workspaceId, saved.id);
+        const email = await oneManual(tx, access, saved.id);
         return {
           composeId: saved.id,
           intentId: intent.id,
@@ -1318,7 +1441,7 @@ export function registerComposeRoutes(
           timeZone: row.timeZone,
         });
         await activity(tx, request, access, 'compose.cancelled', activityReason.composeCancelled(), intent.mailboxId);
-        const email = await oneManual(tx, access.workspaceId, saved.id);
+        const email = await oneManual(tx, access, saved.id);
         return {
           composeId: saved.id,
           intentId: intent.id,

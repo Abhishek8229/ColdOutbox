@@ -5,9 +5,8 @@
 
 export const MAX_TITLE_LENGTH = 72;
 
-/** Conventional Commits subject: type, optional lower-case scope, optional "!", then a description. */
-export const CONVENTIONAL_SUBJECT =
-  /^(feat|fix|refactor|perf|test|docs|chore|ci|build|style|revert)(\([a-z0-9][a-z0-9-]*\))?!?: \S/;
+/** The repository's form (AGENTS.md, Git conventions): type, lower-case scope, optional "!", then a description. */
+export const CONVENTIONAL_SUBJECT = /^(feat|fix|refactor|test|docs|chore|ci)\([a-z0-9][a-z0-9-]*\)!?: \S/;
 
 const VAGUE = /^(update|updates|updated|changes|misc|wip|fix|fixes|stuff|cleanup|tweaks?)\.?$/i;
 
@@ -22,11 +21,10 @@ export function titleProblems(label: string, value: string): string[] {
   return out;
 }
 
-/** Problems with commit subjects; merge commits are skipped. */
+/** Problems with commit subjects. The caller leaves out merge commits (by their parents, not their wording). */
 export function subjectProblems(subjects: readonly string[]): string[] {
   const out: string[] = [];
   for (const subject of subjects) {
-    if (subject.startsWith('Merge ')) continue;
     const label = `Commit subject "${subject.slice(0, 80)}"`;
     out.push(...titleProblems(label, subject));
     if (!CONVENTIONAL_SUBJECT.test(subject))

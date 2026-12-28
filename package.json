@@ -2,6 +2,7 @@
   "name": "coldoutbox",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Cold email made simple. Built for inboxes. No cost to start. Low cost to run.",
   "type": "module",
   "packageManager": "pnpm@12.30.1",

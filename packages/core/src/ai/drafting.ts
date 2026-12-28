@@ -73,6 +73,8 @@ export interface DraftInputSummary {
   recipient: { key: string; label: string; value: string }[];
   facts: DraftResearchFact[];
   samples: { id: string; title: string }[];
+  /** For a follow-up: the earlier email as the writer receives it. */
+  earlierEmail?: { subject: string; body: string } | null;
   provider: string;
   model: string | null;
 }
@@ -198,8 +200,9 @@ export const DRAFT_OUTPUT_TEXT: Record<DraftOutputProblem, string> = {
  */
 const CLAIM_TERMS: { term: RegExp; evidence: RegExp }[] = [
   {
+    // "Job" alone describes the sender's own search, never an opening at the recipient.
     term: /\b(hiring|vacanc(y|ies)|job opening|open (role|position)|opening for|recruiting for)\b/i,
-    evidence: /\b(hiring|vacanc|opening|open role|open position|recruit|job)\b/i,
+    evidence: /\b(hiring|vacanc(y|ies)|job openings?|open (role|position)s?|recruiting for)\b/i,
   },
   { term: /\bcongratulations?\b|\bcongrats\b/i, evidence: /\bcongrat|award|won|launch|raised|promot/i },
   {
@@ -253,7 +256,12 @@ export function parseDraftOutput(
   // The website placeholder is the one allowed placeholder, and only when the campaign uses it.
   if (request.websiteLink) {
     const count = countWebsitePlaceholders(all);
-    if (malformedWebsitePlaceholder(all) || count > 1 || (request.step === 'initial' && count !== 1))
+    if (
+      malformedWebsitePlaceholder(all) ||
+      count > 1 ||
+      countWebsitePlaceholders(subject) > 0 ||
+      (request.step === 'initial' && count !== 1)
+    )
       return { ok: false, problem: 'website_link' };
   }
   const rest = request.websiteLink ? all.split(WEBSITE_LINK_PLACEHOLDER).join('') : all;

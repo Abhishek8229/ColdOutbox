@@ -369,3 +369,29 @@ export async function purgeFinishedImportRows(tx: Transaction, workspaceId: stri
   }
   return due.length;
 }
+
+/**
+ * Enforce the 24-hour retention without waiting for another upload: remove the staged rows of finished imports,
+ * and cancel uploads never confirmed within that time (their rows go too). Saved leads are not touched.
+ */
+export async function purgeStaleImports(tx: Transaction, workspaceId: string, hours = 24): Promise<number> {
+  const abandoned = await tx
+    .select({ id: imports.id })
+    .from(imports)
+    .where(
+      and(
+        eq(imports.workspaceId, workspaceId),
+        eq(imports.status, 'uploaded'),
+        sql`${imports.updatedAt} < now() - make_interval(hours => ${hours})`,
+      ),
+    )
+    .for('update', { skipLocked: true });
+  for (const { id } of abandoned) {
+    await tx.delete(importRows).where(and(eq(importRows.workspaceId, workspaceId), eq(importRows.importId, id)));
+    await tx
+      .update(imports)
+      .set({ status: 'cancelled', finishedAt: sql`now()`, rowsPurgedAt: sql`now()`, updatedAt: sql`now()` })
+      .where(and(eq(imports.workspaceId, workspaceId), eq(imports.id, id)));
+  }
+  return abandoned.length + (await purgeFinishedImportRows(tx, workspaceId, hours));
+}

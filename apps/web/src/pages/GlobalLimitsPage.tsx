@@ -528,13 +528,8 @@ function LimitsEditor({ workspace }: { workspace: WorkspaceDetail }) {
             </Link>
           </div>
         ) : (
-          <div
-            className="table-scroll table-scroll--keep"
-            tabIndex={0}
-            role="region"
-            aria-label="Domain and mailbox limits"
-          >
-            <table className="grid grid--keep limits-grid">
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Domain and mailbox limits">
+            <table className="grid limits-grid">
               <caption className="visually-hidden">Global limits by sending domain, with their mailboxes</caption>
               <thead>
                 <tr>
@@ -575,7 +570,7 @@ function LimitsEditor({ workspace }: { workspace: WorkspaceDetail }) {
                           <span className="faint">{plural(d.mailboxCount, 'mailbox', 'mailboxes')}</span>
                         </button>
                       </th>
-                      <td>
+                      <td data-label="Limit">
                         <LimitInput
                           id={`dom-${d.domain}`}
                           label={`Limit for ${d.domain}`}
@@ -592,8 +587,12 @@ function LimitsEditor({ workspace }: { workspace: WorkspaceDetail }) {
                           }}
                         />
                       </td>
-                      <td className="num">{n(d.allowance.used)}</td>
-                      <td className="num">{n(d.allowance.remaining)}</td>
+                      <td className="num" data-label="Used (24 h)">
+                        {n(d.allowance.used)}
+                      </td>
+                      <td className="num" data-label="Remaining">
+                        {n(d.allowance.remaining)}
+                      </td>
                       <td>
                         <CapacityBar allowance={d.allowance} label={`${d.domain} allowance used`} />
                       </td>
@@ -622,7 +621,7 @@ function LimitsEditor({ workspace }: { workspace: WorkspaceDetail }) {
                                   ) : null}
                                 </span>
                               </th>
-                              <td>
+                              <td data-label="Limit">
                                 <LimitInput
                                   id={`box-${m.email}`}
                                   label={`Limit for ${m.email}`}
@@ -639,8 +638,12 @@ function LimitsEditor({ workspace }: { workspace: WorkspaceDetail }) {
                                   }}
                                 />
                               </td>
-                              <td className="num">{n(m.allowance.used)}</td>
-                              <td className="num">{n(m.allowance.remaining)}</td>
+                              <td className="num" data-label="Used (24 h)">
+                                {n(m.allowance.used)}
+                              </td>
+                              <td className="num" data-label="Remaining">
+                                {n(m.allowance.remaining)}
+                              </td>
                               <td>
                                 <CapacityBar allowance={m.allowance} label={`${m.email} allowance used`} />
                               </td>

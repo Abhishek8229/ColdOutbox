@@ -34,6 +34,7 @@ import {
   getAnalyticsConnection,
   getAttributionSettings,
   latestPlacementTests,
+  attributionCodeOwners,
   listAttributionCodes,
   mailboxActivity,
   mailboxOutcomes,
@@ -144,6 +145,7 @@ async function settingsView(tx: Transaction, access: WorkspaceAccess, deps: Webs
       : null,
     codes: codes.map((c) => ({
       ...c,
+      outdated: c.url !== null && attribution !== null && !parseWebsiteLink(c.url, attribution.siteHost).ok,
       example: attribution ? (attributedLinks(attribution.siteHost, attribution.siteHost, c.code)[0] ?? null) : null,
     })),
     analytics: {
@@ -159,7 +161,7 @@ async function settingsView(tx: Transaction, access: WorkspaceAccess, deps: Webs
       connectedBy: conn?.connectedByName ?? null,
       nextRefreshAt: iso(next),
     },
-    can: { manage },
+    can: { manage, refresh: can(access.role, 'deliverability.check') },
   };
 }
 
@@ -226,7 +228,9 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
   const sync = async (request: Parameters<SessionTools['inWorkspace']>[0], workspaceId: string, manual: boolean) => {
     const client = statsClient(deps);
     if (!client) throw new AppError('analytics_off', 'Website analytics are not set up on this server.', 409);
-    const prepared = await tools.inWorkspace(request, workspaceId, 'results.view', async (tx, access) => {
+    // A person asking for fresh numbers calls a paid provider, so it needs the permission to run checks.
+    const permission = manual ? 'deliverability.check' : 'results.view';
+    const prepared = await tools.inWorkspace(request, workspaceId, permission, async (tx, access) => {
       const conn = await getAnalyticsConnection(tx, access.workspaceId, { lock: true });
       if (!conn) throw new AppError('analytics_not_connected', 'Connect Simple Analytics first.', 409);
       if (manual && conn.lastAttemptAt && Date.now() - conn.lastAttemptAt.getTime() < REFRESH_SECONDS * 1000)
@@ -236,7 +240,13 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
           429,
         );
       await markAnalyticsAttempt(tx, access.workspaceId);
-      const codes = (await listAttributionCodes(tx, access.workspaceId)).map((c) => c.code);
+      // Current and earlier codes: earlier ones still receive visits from messages already sent.
+      const codes = [
+        ...new Set([
+          ...(await listAttributionCodes(tx, access.workspaceId)).map((c) => c.code),
+          ...(await attributionCodeOwners(tx, access.workspaceId)).keys(),
+        ]),
+      ];
       return {
         workspaceId: access.workspaceId,
         hostname: conn.hostname,
@@ -356,7 +366,10 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
             'Use 1 to 32 lower-case letters, digits or hyphens, starting with a letter or digit.',
             422,
           );
-        if (result === 'taken') throw new AppError('code_taken', 'Another mailbox already uses this code.', 409);
+        if (result === 'taken')
+          throw new AppError('code_taken', 'Another mailbox uses this code, or used it before.', 409);
+        if (result === 'too_long')
+          throw new AppError('link_too_long', 'This code would make the mailbox link longer than 300 characters.', 422);
         if (result === 'not_found') throw new AppError('code_not_found', 'This mailbox has no code yet.', 404);
         return settingsView(tx, access, deps);
       });
@@ -567,7 +580,7 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
     },
     async (request) => {
       await sync(request, request.params.workspaceId, true);
-      return tools.inWorkspace(request, request.params.workspaceId, 'results.view', (tx, access) =>
+      return tools.inWorkspace(request, request.params.workspaceId, 'deliverability.check', (tx, access) =>
         settingsView(tx, access, deps),
       );
     },
@@ -618,6 +631,8 @@ async function performance(
   const prevOutcomes = await mailboxOutcomes(tx, { workspaceId, from: startOf(prevFrom), to: endOf(prevTo) });
   const placements = new Map((await latestPlacementTests(tx, workspaceId)).map((p) => [p.mailboxId, p]));
   const codes = new Map((await listAttributionCodes(tx, workspaceId)).map((c) => [c.mailboxId, c]));
+  const owners = await attributionCodeOwners(tx, workspaceId);
+  const codesOf = (mailboxId: string) => new Set([...owners].filter(([, m]) => m === mailboxId).map(([code]) => code));
   const attribution = await getAttributionSettings(tx, workspaceId);
   const conn = await getAnalyticsConnection(tx, workspaceId);
 
@@ -655,15 +670,21 @@ async function performance(
   const outBy = new Map(outcomes.map((o) => [o.mailboxId, o]));
   const prevOutBy = new Map(prevOutcomes.map((o) => [o.mailboxId, o]));
   const zero = { pageviews: 0, visitors: 0 };
-  const visitsFor = (map: Map<string, { pageviews: number; visitors: number }> | null, code: string | null) =>
-    map && code ? (map.get(code) ?? zero) : null;
+  const visitsFor = (map: Map<string, { pageviews: number; visitors: number }> | null, used: Set<string>) =>
+    map && used.size > 0
+      ? [...used].reduce((sum, code) => {
+          const t = map.get(code) ?? zero;
+          return { pageviews: sum.pageviews + t.pageviews, visitors: sum.visitors + t.visitors };
+        }, zero)
+      : null;
 
   const mailboxes = current.map((m) => {
     const code = codes.get(m.mailboxId)?.code ?? null;
     const domain = codes.get(m.mailboxId)?.domain ?? m.email.split('@')[1] ?? '';
     const p = prevBy.get(m.mailboxId);
     const placement = placements.get(m.mailboxId) ?? null;
-    const v = visitsFor(visits, code);
+    const used = codesOf(m.mailboxId);
+    const v = visitsFor(visits, used);
     return {
       key: m.mailboxId,
       label: m.email,
@@ -684,10 +705,17 @@ async function performance(
       bounces: outBy.get(m.mailboxId)?.bounces ?? 0,
       optOuts: outBy.get(m.mailboxId)?.optOuts ?? 0,
       visits: v,
-      previousVisits: visitsFor(prevVisits, code),
+      previousVisits: visitsFor(prevVisits, used),
       events:
-        code && visits && eventsKept
-          ? eventRows.filter((e) => e.ref === code).map((e) => ({ event: e.event, total: e.total }))
+        used.size > 0 && visits && eventsKept
+          ? eventRows
+              .filter((e) => used.has(e.ref))
+              .reduce<{ event: string; total: number }[]>((acc, e) => {
+                const hit = acc.find((x) => x.event === e.event);
+                if (hit) hit.total += e.total;
+                else acc.push({ event: e.event, total: e.total });
+                return acc;
+              }, [])
           : null,
       previous: {
         sent: p?.campaignMessages ?? 0,
@@ -782,7 +810,7 @@ async function performance(
     }));
   };
 
-  const codeSet = new Set([...codes.values()].map((c) => c.code));
+  const codeSet = new Set([...[...codes.values()].map((c) => c.code), ...owners.keys()]);
   const trendDays: string[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) trendDays.push(d);
   const site = visits?.get('') ?? null;

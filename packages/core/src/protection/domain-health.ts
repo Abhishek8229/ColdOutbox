@@ -151,8 +151,9 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[])
   const lookups = terms.filter((t) =>
     /^[+?~-]?(include:|a\b|a:|a\/|mx\b|mx:|mx\/|ptr|exists:|redirect=)/.test(t),
   ).length;
+  // Only a passing include ("+" or no qualifier) authorizes the provider; "-", "~" and "?" do not.
   const missingProviders = providers.filter(
-    (p) => !terms.some((t) => t.replace(/^[+?~-]/, '') === `include:${PROVIDER_SPF[p].include}`),
+    (p) => !terms.some((t) => t.replace(/^\+/, '') === `include:${PROVIDER_SPF[p].include}`),
   );
   const redirect = terms.some((t) => t.startsWith('redirect='));
   if (all === 'all' || all === '+all') {
@@ -173,7 +174,17 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[])
       records,
     };
   }
-  if (missingProviders.length > 0 && !redirect) {
+  if (missingProviders.length > 0 && redirect) {
+    return {
+      check: 'spf',
+      status: 'unknown',
+      summary:
+        'The record hands its rules to another domain with "redirect", which ColdOutbox does not follow, so it cannot say whether your mail is authorized.',
+      recommendation: 'Confirm with a test message that SPF passes, or list the provider include directly.',
+      records,
+    };
+  }
+  if (missingProviders.length > 0) {
     return {
       check: 'spf',
       status: 'incorrect',
@@ -203,7 +214,7 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[])
   return {
     check: 'spf',
     status: 'ok',
-    summary: `One SPF record is published${all ? ` ending in "${all}"` : ' with a redirect'}${missingProviders.length === 0 && providers.length > 0 ? `, authorizing ${providers.map((p) => PROVIDER_SPF[p].label).join(' and ')}` : ''}.`,
+    summary: `One SPF record is published${all ? ` ending in "${all}"` : ' with a redirect'}${providers.length > 0 ? `, authorizing ${providers.map((p) => PROVIDER_SPF[p].label).join(' and ')}` : ''}.${lookups > 0 ? ' Lookups inside included records are not checked.' : ''}`,
     recommendation: null,
     records,
   };
@@ -296,6 +307,7 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
   }
   const found: string[] = [];
   const revoked: string[] = [];
+  const keyless: string[] = [];
   let failed = 0;
   for (const e of entries) {
     if (e.lookup.kind === 'failed') {
@@ -306,7 +318,8 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
     const key = e.lookup.records.find((r) => /(^|;)\s*(v=dkim1|p=)/i.test(r));
     if (!key) continue;
     if (/(^|;)\s*p=\s*(;|$)/i.test(key)) revoked.push(e.selector);
-    else found.push(e.selector);
+    else if (/(^|;)\s*p=\s*[A-Za-z0-9+/]/i.test(key)) found.push(e.selector);
+    else keyless.push(e.selector);
   }
   const checked = entries.map((e) => e.selector).join(', ');
   if (found.length > 0) {
@@ -325,6 +338,15 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
       summary: `The DKIM key for selector ${revoked.join(', ')} is empty (revoked), so signatures with it fail.`,
       recommendation: 'Generate a new key in your provider’s admin console and publish it.',
       records: revoked.map((s) => `${s}._domainkey`),
+    };
+  }
+  if (keyless.length > 0) {
+    return {
+      check: 'dkim',
+      status: 'incorrect',
+      summary: `The DKIM record for selector ${keyless.join(', ')} has no public key (p=), so signatures cannot be verified with it.`,
+      recommendation: 'Publish the complete record your provider shows, including the p= value.',
+      records: keyless.map((s) => `${s}._domainkey`),
     };
   }
   if (failed === entries.length) return unknown('dkim');

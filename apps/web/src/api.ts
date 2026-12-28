@@ -18,6 +18,7 @@ import {
   recipientCheck,
   type ComposeContentInput,
   type ComposeScheduleInput,
+  type ComposeSendRequest,
   type ActivityQuery,
   type GlobalLimitsUpdate,
   activityPage,
@@ -114,6 +115,7 @@ import {
   draftAiPreview,
   factView,
   leadTimelineView,
+  activityTrendView,
   mailboxActivityView,
   outcomeList,
   researchOverview,
@@ -769,7 +771,14 @@ export const approvePlan = (workspaceId: string, campaignId: string, fingerprint
 export const recordPermission = (
   workspaceId: string,
   campaignId: string,
-  input: { leadIds?: string[]; allMissing?: boolean; basis: string; reference: string },
+  input: {
+    leadIds?: string[];
+    allMissing?: boolean;
+    audienceDigest?: string;
+    reinstateWithdrawn?: boolean;
+    basis: string;
+    reference: string;
+  },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/permissions`, recordPermissionResult, {
     method: 'POST',
@@ -791,8 +800,11 @@ export const getScheduleLoad = (workspaceId: string, campaignId: string, timeZon
     `/workspaces/${workspaceId}/campaigns/${campaignId}/schedule-load?timeZone=${encodeURIComponent(timeZone)}`,
     scheduleLoad,
   );
-export const getApprovalsOverview = (workspaceId: string) =>
-  request(`/workspaces/${workspaceId}/approvals`, approvalsOverview);
+export const getApprovalsOverview = (workspaceId: string, campaignId: string | null = null) =>
+  request(
+    `/workspaces/${workspaceId}/approvals${campaignId ? `?campaign=${encodeURIComponent(campaignId)}` : ''}`,
+    approvalsOverview,
+  );
 
 // Sending, emergency stop, notifications, replies, handoff and placement tests (S06).
 // The worker sends; these calls only record decisions and requests.
@@ -927,6 +939,7 @@ export const sendCompose = (
     content: ComposeContentInput;
     schedule: ComposeScheduleInput | null;
     fingerprint: string;
+    permission?: ComposeSendRequest['permission'];
   },
 ) =>
   request(`/workspaces/${workspaceId}/compose/send`, composeResult, {
@@ -945,6 +958,7 @@ export const editManualEmail = (
     content: ComposeContentInput;
     schedule: ComposeScheduleInput | null;
     fingerprint: string;
+    permission?: ComposeSendRequest['permission'];
   },
 ) =>
   request(`/workspaces/${workspaceId}/compose/emails/${id}`, composeResult, {
@@ -1116,6 +1130,8 @@ export const getResults = (
   workspaceId: string,
   params: { campaignId?: string; mailboxId?: string; from?: string; to?: string },
 ) => request(`/workspaces/${workspaceId}/results${resultsQueryString(params)}`, resultsView);
+export const getActivityTrend = (workspaceId: string, params: { from?: string; to?: string; mailboxId?: string }) =>
+  request(`/workspaces/${workspaceId}/results/trend${resultsQueryString(params)}`, activityTrendView);
 export const getMailboxActivity = (workspaceId: string, params: { from?: string; to?: string; mailboxId?: string }) =>
   request(`/workspaces/${workspaceId}/results/mailboxes${resultsQueryString(params)}`, mailboxActivityView);
 export const getResultContacts = (
@@ -1193,7 +1209,13 @@ export const getExternalOverview = (workspaceId: string, campaignId: string, bat
 export const createExternalBatch = (
   workspaceId: string,
   campaignId: string,
-  input: { batchSize: number; include: string; retryOf?: string; expectedRevision: number },
+  input: {
+    batchSize: number;
+    include: string;
+    retryOf?: string;
+    expectedRevision: number;
+    includeEarlierEmail?: boolean;
+  },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/external/batches`, externalBatchDetail, {
     method: 'POST',
@@ -1234,7 +1256,7 @@ export const readExternalAnswer = (
   workspaceId: string,
   campaignId: string,
   batchId: string,
-  input: { raw: string; replace?: boolean },
+  input: { raw: string; replace?: boolean; includeFlagged?: boolean },
   write: boolean,
 ) =>
   request(

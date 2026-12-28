@@ -677,7 +677,8 @@ export const suppressions = appSchema.table(
     check('suppressions_note_check', sql`${table.note} is null or char_length(${table.note}) <= 300`),
     check(
       'suppressions_withdrawn_check',
-      sql`(${table.withdrawnAt} is null) = (${table.withdrawnBy} is null) and (${table.withdrawnAt} is null or ${table.reason} in ('manual', 'delivery_failure'))`,
+      // No person is named only when a recipient's own request replaced a weaker entry.
+      sql`(${table.withdrawnBy} is null or ${table.withdrawnAt} is not null) and (${table.withdrawnAt} is null or ${table.reason} in ('manual', 'delivery_failure'))`,
     ),
   ],
 );
@@ -1117,6 +1118,8 @@ export const mailboxConnectAttempts = appSchema.table(
     verifierSealed: bytea('verifier_sealed').notNull(),
     redirectUri: text('redirect_uri').notNull(),
     reconnectMailboxId: uuid('reconnect_mailbox_id'),
+    /** The consent asked to send too, so the code is redeemed for that permission. */
+    sending: boolean('sending').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),
@@ -1246,6 +1249,10 @@ export const mailMessages = appSchema.table(
     }).onDelete('cascade'),
     index('mail_messages_conversation_idx').on(table.conversationId, table.receivedAt),
     index('mail_messages_internet_id_idx').on(table.mailboxId, table.internetMessageId),
+    // Replies from a person, for Results and first-contact checks, without reading every message.
+    index('mail_messages_inbound_sender_idx')
+      .on(table.workspaceId, table.fromAddress, table.receivedAt)
+      .where(sql`direction = 'inbound'`),
     index('mail_messages_pending_body_idx')
       .on(table.mailboxId)
       .where(sql`body_state = 'pending'`),
@@ -1819,6 +1826,38 @@ export const campaignDecisions = appSchema.table(
     ),
     check('campaign_decisions_step_check', sql`${table.step} is null or ${inList('step', SEQUENCE_STEP_VALUES)}`),
     check('campaign_decisions_note_check', sql`${table.note} is null or char_length(${table.note}) <= 300`),
+  ],
+);
+
+/**
+ * The exact version of every planned message when a campaign plan was approved. The approval covers only these:
+ * a message whose content changed since (a person's details, a mailbox's link) needs review again, and
+ * unchanged messages keep their approval. Append-only, like the decision it belongs to.
+ */
+export const campaignPlanDrafts = appSchema.table(
+  'campaign_plan_drafts',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    campaignId: uuid('campaign_id').notNull(),
+    decisionId: uuid('decision_id').notNull(),
+    leadId: uuid('lead_id').notNull(),
+    step: text('step').$type<(typeof SEQUENCE_STEP_VALUES)[number]>().notNull(),
+    fingerprint: text('fingerprint').notNull(),
+  },
+  (table) => [
+    primaryKey({ name: 'campaign_plan_drafts_pk', columns: [table.decisionId, table.leadId, table.step] }),
+    foreignKey({
+      name: 'campaign_plan_drafts_campaign_fk',
+      columns: [table.workspaceId, table.campaignId],
+      foreignColumns: [campaigns.workspaceId, campaigns.id],
+    }),
+    foreignKey({
+      name: 'campaign_plan_drafts_decision_fk',
+      columns: [table.decisionId],
+      foreignColumns: [campaignDecisions.id],
+    }),
+    check('campaign_plan_drafts_step_check', inList('step', SEQUENCE_STEP_VALUES)),
+    check('campaign_plan_drafts_fingerprint_check', sha256Hex('fingerprint')),
   ],
 );
 
@@ -3505,6 +3544,28 @@ export const websiteAttribution = appSchema.table(
  * is renamed, reordered or removed, so history keeps its meaning. No foreign
  * key to mailboxes on purpose: the code outlives a removed mailbox.
  */
+/**
+ * Every website code a mailbox has ever used. A code stays with its first mailbox, so past visits counted under
+ * it never move to another mailbox. Append-only.
+ */
+export const attributionCodeHistory = appSchema.table(
+  'attribution_code_history',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    code: text('code').notNull(),
+    mailboxId: uuid('mailbox_id').notNull(),
+    firstUsedAt: timestamp('first_used_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'attribution_code_history_pk', columns: [table.workspaceId, table.code] }),
+    foreignKey({
+      name: 'attribution_code_history_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+  ],
+);
+
 export const mailboxAttributionCodes = appSchema.table(
   'mailbox_attribution_codes',
   {

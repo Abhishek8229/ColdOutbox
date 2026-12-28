@@ -24,6 +24,8 @@ Open a campaign and choose **Review and launch** in step 6, or **Sending** in th
 
 After launch, a person can **Pause**, **Resume** or **Cancel sending**. A changed draft or plan returns the affected messages for approval; once they are approved again, **Apply approvals** puts them back on the schedule. New list members and newly approved people join only through Apply approvals. A sending campaign cannot be archived; cancel its sending first.
 
+The launch page also names each sending domain whose SPF, DKIM or DMARC records are missing, wrong, unconfirmed, never checked or older than seven days. These are warnings, except that real sending is refused from a domain with neither SPF nor DKIM. A published record does not prove that a message passes; send a manual placement test as well.
+
 ## What the worker checks before each message
 
 The worker is the only code that submits mail: campaign steps, manual replies and placement tests all go through the same checks, inside one short transaction that serializes the workspace's reservations and locks the message:
@@ -34,7 +36,7 @@ The worker is the only code that submits mail: campaign steps, manual replies an
 4. For a follow-up: the previous step is in the Sent folder in its conversation, the mailbox's history is complete and was refreshed in the last few minutes (the worker syncs it first), and the person has not replied.
 5. The automatic safety rule, the sending window, every limit and the spacing between messages from one mailbox.
 
-Then the worker commits **Submitting** with the reservation and an open attempt, rereads the stop, and makes exactly one provider call with library retries turned off. Gmail uses `users.messages.send`; Microsoft 365 uses `/me/sendMail` with a plain-text message, which needs only `Mail.Send`. Each message carries its own random, standard Message-ID; it is never per recipient and never used for tracking.
+Then the worker commits **Submitting** with the reservation and an open attempt and prepares the provider session. Immediately before the call it looks again at the stop, the campaign, the do-not-contact list, holds, replies, the mailbox and the approved version; anything that changed cancels or holds the message and returns its reservation. It then makes exactly one provider call with library retries turned off. An event that arrives while that call is running cannot recall the message. Gmail uses `users.messages.send`; Microsoft 365 uses `/me/sendMail` with a plain-text message, which needs only `Mail.Send`. Each message carries its own random, standard Message-ID; it is never per recipient and never used for tracking.
 
 | Outcome                                   | State and action                                                                                                      |
 | ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -47,7 +49,7 @@ A message left in Submitting by a crash becomes Uncertain after five minutes. On
 
 ## Emergency stop (1.07)
 
-**Emergency stop** sits in the top bar for owners and operators. It commits at once, parks every scheduled message of the workspace and survives restarts, because it is a database row. Messages already handed to a provider are counted and may still arrive. **Review and resume** shows how many messages go back on the schedule, how many stay held and how many are uncertain, and each message is checked again before it goes out.
+**Emergency stop** sits in the top bar for owners and operators. It commits at once, parks every scheduled message of the workspace and survives restarts, because it is a database row. It never waits for a campaign launch: a launch that the stop interrupts launches nothing. If the sending status cannot be loaded, the control is still offered and the server's own answer confirms the stop. Messages already handed to a provider are counted and may still arrive. **Review and resume** shows how many messages go back on the schedule, how many stay held and how many are uncertain, and each message is checked again before it goes out.
 
 ## Limits and gradual sending (1.05, 1.12, 2.08)
 
@@ -60,13 +62,19 @@ Every limit is counted over the last 24 hours of reservations, so no limit can b
 
 A message that would exceed a limit waits for the next allowed time. Gradual sending is off by default; when switched on in the schedule step, the campaign's daily allowance starts small and grows each day, never above any limit, and stops growing at the first warning (a delivery failure or a sending hold) until a person resumes. No artificial messages are ever sent.
 
+Real sending (`OUTBOUND_SENDING=live`) also needs a daily limit that someone chose for each sending mailbox or its domain. The platform ceiling alone is not enough: campaign limits count only their own campaign, so several campaigns would add up. Launch, Compose and inbox replies name the mailbox that has none, and the worker holds a message that reaches it without one.
+
 ## Automatic safety pause (1.10)
 
 After two distinct permanent address failures among the latest 20 people whose first message was accepted (including a smaller first sample), the campaign pauses with the evidence (counts and rule version, no addresses) and an urgent notification. The first failure warns and freezes gradual sending. Resuming after a safety pause requires a note saying what was checked. These thresholds are product safeguards, not provider allowances.
 
 ## Duplicate prevention and replies (1.11, 1.13)
 
-One active outreach claim per address in a workspace means two campaigns can never both write to the same person. The claim is released when the person's sequence ends. After every mailbox sync, a human reply from the person (or in the conversation) cancels every remaining step for them; automatic replies never count, and absences, delayed deliveries and possible stop requests hold the steps instead.
+One active outreach claim per address in a workspace means two campaigns can never both write to the same person. The claim is released when the person's sequence ends. After every mailbox sync, a human reply from the person (or in the conversation) cancels every remaining step for them; automatic replies never count, and absences, delayed deliveries and possible stop requests hold the steps instead. Compose shows who wrote, when and whether they answered only for mailboxes you may read; contact from any other mailbox appears as one warning without details. Sending Activity lists manual emails and replies only from mailboxes you may read.
+
+## Compose emails: first contact
+
+A Compose email goes to someone new only with a basis. When there is no current permission record for the address and the person has not written to you, the preview asks why you may write to them: one of the same bases campaigns use, plus where the evidence is kept. Confirming records it as permission evidence. A withdrawn permission is recorded again only when you also tick that they agreed again. The worker checks this again just before sending and holds the email if the permission was withdrawn or passed its review date meanwhile. Emails scheduled before this rule, without a record, are held the same way until you open and confirm them.
 
 ## Follow-ups (1.41, 1.42)
 
@@ -84,7 +92,7 @@ Under a conversation in the inbox, **Review reply** shows the exact sender, reci
 
 ## Opt-out
 
-Every campaign message ends with a plain line: reply "stop". Such a reply is recognised by the S04 rules. When `PUBLIC_ORIGIN` is set, messages also carry a one-click opt-out header (RFC 8058) with an opaque token used for nothing else. Opening the link shows a confirmation page; only a POST, from that page or from the mail client's button, adds the address to the do-not-contact list and cancels its open steps. No login, scripts or redirects, and the token is scrubbed from logs.
+Every campaign message ends with a plain line: reply "stop". A reply that says so adds the address to the do-not-contact list for the whole workspace without waiting for a person ([how replies are read](deliverability.md#automatic-replies-154)). When `PUBLIC_ORIGIN` is set, messages also carry a one-click opt-out header (RFC 8058) with an opaque token used for nothing else. Opening the link shows a confirmation page; only a POST, from that page or from the mail client's button, adds the address to the do-not-contact list and cancels its open steps. No login, scripts or redirects, and the token is scrubbed from logs.
 
 ## Manual placement tests (2.04)
 

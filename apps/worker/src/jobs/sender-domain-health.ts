@@ -6,6 +6,7 @@ import {
   type DomainDnsEvidence,
 } from '@coldoutbox/core';
 import {
+  leastRecentlyChecked,
   listSenderDomains,
   saveDomainHealth,
   withDbContext,
@@ -44,10 +45,11 @@ export function createSenderDomainHandler(db: Database, resolver: DomainResolver
     if (!job || typeof workspaceId !== 'string' || !UUID.test(workspaceId)) {
       throw new JobFailure('The domain health job has no valid workspace ID.');
     }
-    const domains = (await withDbContext(db, { workspaceId }, (tx) => listSenderDomains(tx, workspaceId))).slice(
-      0,
-      MAX_DOMAINS,
-    );
+    // Checks someone asked for and is still waiting for come first, then the oldest results.
+    const all = await withDbContext(db, { workspaceId }, (tx) => listSenderDomains(tx, workspaceId));
+    const waiting = (d: (typeof all)[number]) =>
+      d.healthRequestedAt !== null && d.healthRequestedAt.getTime() > (d.healthCheckedAt?.getTime() ?? 0);
+    const domains = leastRecentlyChecked(all, (d) => (waiting(d) ? null : d.healthCheckedAt)).slice(0, MAX_DOMAINS);
     let checked = 0;
     for (const d of domains) {
       if (job.signal.aborted) break;

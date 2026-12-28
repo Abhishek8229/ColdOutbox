@@ -181,6 +181,11 @@ export function MessagePreview({
               own.
             </p>
           ) : null}
+          {attribution.problems.includes('website_link_missing') ? (
+            <p className="mailbox__problem">
+              Website attribution is on, but this first email has no link. Add {'{{portfolio_link}}'} once.
+            </p>
+          ) : null}
           {attribution.problems.includes('website_link_repeated') ? (
             <p className="mailbox__problem">The website link appears more than once. Keep it once.</p>
           ) : null}
@@ -782,7 +787,7 @@ function PermissionSection({
   onUpdated: (d: DraftView) => void;
 }) {
   const client = useQueryClient();
-  const [basis, setBasis] = useState<PermissionBasis>('requested');
+  const [basis, setBasis] = useState<PermissionBasis | ''>('');
   const [reference, setReference] = useState('');
   const [withdrawing, setWithdrawing] = useState(false);
   const [note, setNote] = useState('');
@@ -790,11 +795,22 @@ function PermissionSection({
   const refId = useId();
   const noteId = useId();
   const active = draft.permission.find((p) => !p.withdrawnAt) ?? null;
+  const withdrawn = active ? null : (draft.permission.find((p) => p.withdrawnAt) ?? null);
+  const [agreedAgain, setAgreedAgain] = useState(false);
+  const ready = basis !== '' && reference.trim().length >= 3 && (!withdrawn || agreedAgain);
   const record = useMutation({
-    mutationFn: () =>
-      recordPermission(workspaceId, campaignId, { leadIds: [draft.lead.id], basis, reference: reference.trim() }),
+    mutationFn: () => {
+      if (!basis) throw new Error('Choose a basis first.');
+      return recordPermission(workspaceId, campaignId, {
+        leadIds: [draft.lead.id],
+        basis,
+        reference: reference.trim(),
+        ...(withdrawn ? { reinstateWithdrawn: true } : {}),
+      });
+    },
     onSuccess: async () => {
       setReference('');
+      setAgreedAgain(false);
       await client.invalidateQueries({ queryKey: campaignKey(workspaceId, campaignId) });
     },
   });
@@ -839,9 +855,27 @@ function PermissionSection({
           className="form-row"
           onSubmit={(e) => {
             e.preventDefault();
-            if (reference.trim().length >= 3) record.mutate();
+            if (ready) record.mutate();
           }}
         >
+          {withdrawn ? (
+            <div className="field">
+              <p className="notice notice--warn">
+                Permission was withdrawn on {formatDate(withdrawn.withdrawnAt ?? withdrawn.recordedAt)}
+                {withdrawn.withdrawnNote ? `: ${withdrawn.withdrawnNote}` : '.'}
+              </p>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={agreedAgain}
+                  onChange={(e) => {
+                    setAgreedAgain(e.target.checked);
+                  }}
+                />{' '}
+                They have agreed again since then, and the evidence below shows it
+              </label>
+            </div>
+          ) : null}
           <div className="field">
             <label htmlFor={basisId}>Basis</label>
             <select
@@ -849,16 +883,17 @@ function PermissionSection({
               className="select"
               value={basis}
               onChange={(e) => {
-                setBasis(e.target.value as PermissionBasis);
+                setBasis(e.target.value as PermissionBasis | '');
               }}
             >
+              <option value="">Choose a basis</option>
               {PERMISSION_BASES.map((b) => (
                 <option key={b} value={b}>
                   {PERMISSION_BASIS_TEXT[b].label}
                 </option>
               ))}
             </select>
-            <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p>
+            {basis ? <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p> : null}
           </div>
           <div className="field">
             <label htmlFor={refId}>
@@ -874,11 +909,7 @@ function PermissionSection({
               }}
             />
           </div>
-          <button
-            type="submit"
-            className="btn btn--secondary"
-            disabled={record.isPending || reference.trim().length < 3}
-          >
+          <button type="submit" className="btn btn--secondary" disabled={record.isPending || !ready}>
             Record evidence
           </button>
           {record.isError ? <ErrorNotice error={record.error} /> : null}

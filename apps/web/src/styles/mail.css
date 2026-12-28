@@ -350,6 +350,8 @@
 }
 .conversation__text {
   display: grid;
+  /* A long unbroken subject must not widen the column and push the time out of view. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   min-width: 0;
   flex: 1;
@@ -395,6 +397,11 @@
 .conversation[data-unread] .conversation__subject {
   color: var(--color-ink);
   font-weight: 600;
+}
+.conversation__subject-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .conversation__unread {
   flex: none;

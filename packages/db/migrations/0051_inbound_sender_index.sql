@@ -1,0 +1,2 @@
+-- Additive index for reply lookups by sender. Recovery: it can be dropped without data loss.
+CREATE INDEX "mail_messages_inbound_sender_idx" ON "coldoutbox"."mail_messages" USING btree ("workspace_id","from_address","received_at") WHERE direction = 'inbound';

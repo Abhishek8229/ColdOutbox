@@ -3,6 +3,7 @@ import {
   DISPATCH_REASON_TEXT,
   OPT_OUT_FOOTER,
   PRE_SUBMIT_RETRY_SECONDS,
+  RATE_LIMIT_RETRY_SECONDS,
   SAFETY_RULE,
   SUBMITTING_STALE_SECONDS,
   activityReason,
@@ -26,10 +27,11 @@ import {
   spacingMinutes,
   withOptOutFooter,
   websiteLinkHold,
-  type AttributionSite,
   type EligibilityReason,
   type LimitPolicy,
   type SequenceStep,
+  needsContactBasis,
+  type ActivityAction,
 } from '@coldoutbox/core';
 import {
   addSentIdentifiers,
@@ -50,6 +52,7 @@ import {
   getIntent,
   getSendingState,
   globalLimitsFor,
+  hasChosenLimit,
   gradualWarning,
   hasReplySince,
   holdLaterSteps,
@@ -67,8 +70,11 @@ import {
   lockReservations,
   mailboxForSending,
   manualAttribution,
+  type ManualAttribution,
   manualFingerprint,
   recipientRestriction,
+  manualContactBasis,
+  replyHold,
   renderManual,
   mailboxSyncFreshness,
   markIntentSent,
@@ -188,13 +194,13 @@ type Decision =
       inReplyTo: string | null;
       references: string[];
       /** Compose only: website attribution of the confirmed manual email, or null. */
-      attribution: { site: AttributionSite; code: string } | null;
+      attribution: ManualAttribution | null;
     };
 
 async function activity(
   tx: Transaction,
   workspaceId: string,
-  action: string,
+  action: ActivityAction,
   reason: string,
   subject: { type: 'campaign' | 'mailbox' | 'conversation' | 'workspace'; id: string; label: string },
   correlation: string,
@@ -331,6 +337,9 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sender_hold' }) };
     if (mailbox.domainHeld)
       return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sender_domain_hold' }) };
+    // Real sending only under a daily limit someone chose for this mailbox or its domain.
+    if (outbound === 'live' && !(await hasChosenLimit(tx, workspaceId, intent.senderEmail, intent.senderDomain)))
+      return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'limits_not_set' }) };
     if (await isSuppressed(tx, workspaceId, intent.emailHash))
       return {
         kind: 'done',
@@ -356,7 +365,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
     let references: string[] = intent.referenceIds;
     let replyTo: string | null = intent.replyToProviderMessageId;
     let calendar: ReturnType<typeof normalizeSettings> | null = null;
-    let attribution: { site: AttributionSite; code: string } | null = null;
+    let attribution: ManualAttribution | null = null;
 
     if (intent.kind === 'campaign' && intent.campaignId && intent.leadId && intent.step) {
       const runState = await lockCampaignForDispatch(tx, workspaceId, intent.campaignId);
@@ -430,6 +439,8 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       if (r.sender?.id !== intent.mailboxId)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sender_changed' }) };
       const step = r.steps.find((s) => s.step === intent.step);
+      if (step && step.attribution.problems.length > 0)
+        return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'website_link_changed' }) };
       if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'approval_changed' }) };
       // Mailbox website attribution: the approved text is sent as written (plain text, no rewriting). The
@@ -556,6 +567,10 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       const allowed = member && isRole(member.role) && can(member.role, permission);
       if (!allowed && intent.kind === 'reply')
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'not_authorized' }) };
+      if (intent.kind === 'reply') {
+        const hold = await replyHold(tx, workspaceId, intent.emailHash, intent.recipientEmail);
+        if (hold) return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: hold }) };
+      }
       if (intent.kind === 'placement_test') {
         const ok =
           (await isTestAddress(tx, workspaceId, intent.recipientEmail)) &&
@@ -582,9 +597,11 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       if (!member || !isRole(member.role) || !can(member.role, 'compose.send'))
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'not_authorized' }) };
       // Bounce protection and holds on the person (do-not-contact was checked above).
-      const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash);
+      const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
       if (restriction)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: restriction }) };
+      const missing = await manualBasisProblem(tx, intent);
+      if (missing) return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: missing }) };
       // Exactly what was confirmed: the sender, its display name, the text and the website links as previewed.
       const attr = await manualAttribution(tx, workspaceId, intent.mailboxId);
       const rendered = renderManual(intent.body, attr);
@@ -674,6 +691,116 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       references,
       attribution,
     };
+  });
+}
+
+type LateProblem =
+  | { kind: 'wait'; reason: string }
+  | { kind: 'hold'; reason: string }
+  | { kind: 'cancel'; reason: string; allSteps?: boolean };
+
+/** A manual email goes only with recorded permission or after the person wrote first. */
+async function manualBasisProblem(tx: Transaction, intent: IntentRow): Promise<string | null> {
+  const state = await manualContactBasis(tx, intent.workspaceId, intent.emailHash, intent.recipientEmail);
+  if (!needsContactBasis(state)) return null;
+  return state === 'expired' ? 'permission_expired' : 'no_permission';
+}
+
+/** What changed about this message since it was reserved, or null when it may still be submitted. */
+async function changedSinceDecision(
+  tx: Transaction,
+  intent: IntentRow,
+  decision: Extract<Decision, { kind: 'submit' }>,
+): Promise<LateProblem | null> {
+  const { workspaceId } = intent;
+  const state = await getSendingState(tx, workspaceId);
+  if (state.stoppedAt || state.stopVersion !== decision.stopVersion)
+    return { kind: 'wait', reason: 'stopped_before_submit' };
+  const runState =
+    intent.kind === 'campaign' && intent.campaignId
+      ? await lockCampaignForDispatch(tx, workspaceId, intent.campaignId)
+      : 'running';
+  if (runState === 'cancelled') return { kind: 'cancel', reason: 'campaign_cancelled' };
+  if (runState !== 'running') return { kind: 'wait', reason: 'stopped_before_submit' };
+  if (await isSuppressed(tx, workspaceId, intent.emailHash))
+    return intent.kind === 'campaign'
+      ? { kind: 'cancel', reason: 'do_not_contact', allSteps: true }
+      : { kind: 'hold', reason: 'do_not_contact' };
+  const mailbox = await mailboxForSending(tx, workspaceId, intent.mailboxId);
+  if (!mailbox || mailbox.status !== 'connected' || !mailbox.canSend)
+    return { kind: 'hold', reason: 'sender_unavailable' };
+  if (mailbox.held) return { kind: 'hold', reason: 'sender_hold' };
+  if (mailbox.domainHeld) return { kind: 'hold', reason: 'sender_domain_hold' };
+
+  if (intent.kind === 'reply') {
+    const hold = await replyHold(tx, workspaceId, intent.emailHash, intent.recipientEmail);
+    return hold ? { kind: 'hold', reason: hold } : null;
+  }
+  if (intent.kind === 'manual') {
+    const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
+    const problem = restriction ?? (await manualBasisProblem(tx, intent));
+    return problem ? { kind: 'hold', reason: problem } : null;
+  }
+  if (intent.kind !== 'campaign' || !intent.campaignId || !intent.leadId || !intent.step) return null;
+
+  const first = (await leadIntents(tx, workspaceId, intent.campaignId, intent.leadId)).find(
+    (i) => i.step === 'initial',
+  );
+  if (
+    first?.submittedAt &&
+    intent.step !== 'initial' &&
+    (await hasReplySince(tx, {
+      workspaceId,
+      leadId: intent.leadId,
+      since: first.submittedAt,
+      conversationId: first.conversationId,
+    }))
+  )
+    return { kind: 'cancel', reason: 'replied' };
+  const campaign = await getCampaign(tx, workspaceId, intent.campaignId);
+  if (!campaign) return { kind: 'cancel', reason: 'removed_from_campaign' };
+  const [r] = await evaluate(tx, await loadContext(tx, campaign), { leadIds: [intent.leadId], only: true });
+  if (!r) return { kind: 'cancel', reason: 'removed_from_campaign' };
+  if (r.eligibility.status === 'blocked') return { kind: 'cancel', reason: 'blocked', allSteps: true };
+  const [reason] = blockingReasons(r.eligibility.reasons, intent.step);
+  if (reason) return { kind: 'hold', reason: HOLD_FOR[reason] ?? 'not_eligible' };
+  const step = r.steps.find((s) => s.step === intent.step);
+  if (r.sender?.id !== intent.mailboxId) return { kind: 'hold', reason: 'sender_changed' };
+  if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
+    return { kind: 'hold', reason: 'approval_changed' };
+  return null;
+}
+
+/** Stop a reserved message that may no longer go: nothing was submitted, and its reservation is returned. */
+async function lastLook(
+  deps: DispatchDeps,
+  intent: IntentRow,
+  decision: Extract<Decision, { kind: 'submit' }>,
+): Promise<DispatchOutcome | null> {
+  const { workspaceId, id: intentId } = intent;
+  const { attemptId } = decision;
+  return withDbContext(deps.db, { workspaceId }, async (tx) => {
+    const problem = await changedSinceDecision(tx, intent, decision);
+    if (!problem) return null;
+    deps.logger.info({ intentId, reason: problem.reason }, 'changed before submission; nothing was sent');
+    if (problem.kind === 'wait') {
+      await revertSubmitting(tx, {
+        workspaceId,
+        intentId,
+        attemptId,
+        errorKind: problem.reason,
+        next: { status: 'scheduled', dueAt: null },
+      });
+      return 'parked';
+    }
+    const reverted = await revertSubmitting(tx, {
+      workspaceId,
+      intentId,
+      attemptId,
+      errorKind: problem.reason,
+      next: { status: 'held', reason: reasonOf(problem.reason) },
+    });
+    return reverted ? settle(tx, intent, problem) : 'skipped';
   });
 }
 
@@ -917,15 +1044,10 @@ export async function dispatchIntent(
     return beforeSubmit(kind, isMailSendError(error) ? error.retryAfterSeconds : null);
   }
 
-  // A last look at the stop: the token refresh took time.
-  const stillOk = await withDbContext(db, { workspaceId }, async (tx) => {
-    const s = await getSendingState(tx, workspaceId);
-    return !s.stoppedAt && s.stopVersion === decision.stopVersion;
-  });
-  if (!stillOk) {
-    await back('stopped_before_submit', { status: 'scheduled', dueAt: null });
-    return 'parked';
-  }
+  // A last look, immediately before the irreversible call: preparing took time, and a stop, reply, opt-out,
+  // hold, pause or change committed meanwhile must win. Only what arrives during the submission itself is late.
+  const late = await lastLook(deps, intent, decision);
+  if (late) return late;
 
   const listUnsubscribe = token ? optOutUrl(deps.publicOrigin, token) : null;
   const plain = intent.kind === 'campaign' ? withOptOutFooter(intent.body) : intent.body;
@@ -957,11 +1079,35 @@ export async function dispatchIntent(
     const kind = isMailSendError(error) ? error.kind : 'unexpected';
     const cls = isMailSendError(error) ? classifySendFailure(kind, 'submit') : 'unknown';
     log.warn({ kind, outcome: cls }, 'submission did not succeed');
+    // An explicit temporary limit: the provider took nothing, so the same message is tried again later.
+    if (isMailSendError(error) && kind === 'rate_limited') {
+      const failures = intent.preSubmitFailures + 1;
+      const delay = RATE_LIMIT_RETRY_SECONDS[failures - 1];
+      if (delay !== undefined) {
+        const wait = Math.max(delay, error.retryAfterSeconds ?? 0) * 1000;
+        await back(kind, { status: 'scheduled', dueAt: new Date(now() + wait) }, failures);
+        return 'not_submitted';
+      }
+      // Still limited after every wait: hold this message (nothing is cancelled) and the mailbox.
+      await back(kind, { status: 'held', reason: 'send_unavailable' }, failures);
+      await withDbContext(db, { workspaceId }, async (tx) => {
+        await holdMailboxForRestriction(tx, workspaceId, intent.senderEmail, kind);
+        await notify(tx, workspaceId, {
+          kind: 'send_refused',
+          severity: 'warning',
+          title: 'The provider keeps limiting a mailbox',
+          body: 'Nothing was sent. The mailbox is on hold; release it in Protection once the provider’s limit has passed.',
+          link: `/w/${workspaceId}/protection`,
+          dedupeKey: `limited:${intentId}`,
+        });
+      });
+      return 'held';
+    }
     await withDbContext(db, { workspaceId }, async (tx) => {
       await persistCredential(tx);
       if (cls === 'refused') {
         await recordNotAccepted(tx, { workspaceId, intentId, attemptId, outcome: 'refused', errorKind: kind });
-        if (kind === 'rate_limited' || kind === 'refused' || kind === 'permission_missing')
+        if (kind === 'refused' || kind === 'permission_missing')
           await holdMailboxForRestriction(tx, workspaceId, intent.senderEmail, kind);
         if (intent.campaignId && intent.leadId)
           await cancelOpenSteps(tx, {
@@ -974,7 +1120,7 @@ export async function dispatchIntent(
           kind: 'send_refused',
           severity: 'warning',
           title: 'The provider refused a message',
-          body: `Nothing was sent (${kind.replace(/_/g, ' ')}). ${kind === 'rate_limited' ? 'The mailbox is on hold for a provider restriction; work is never moved to another mailbox.' : 'Check the recipient and the mailbox.'}`,
+          body: `Nothing was sent (${kind.replace(/_/g, ' ')}). Check the recipient and the mailbox.`,
           link: intent.campaignId
             ? `/w/${workspaceId}/campaigns/${intent.campaignId}/sending?status=failed`
             : intent.kind === 'manual'

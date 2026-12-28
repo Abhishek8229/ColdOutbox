@@ -147,27 +147,12 @@ export interface Experiment {
 
 export const EXPERIMENT_LIMITS = { observationMin: 3, observationMax: 60, observationDefault: 14 } as const;
 
-/** Lead fields the AI writer may be given. Nothing else about a person ever leaves the app. */
-export const AI_FACT_FIELDS = [
-  'first_name',
-  'last_name',
-  'title',
-  'company',
-  'company_domain',
-  'website',
-  'city',
-  'country',
-  'industry',
-  // Added with Extra Information sharing. Order matters only for display; saved selections keep working.
-  'full_name',
-  'category',
-  'company_size',
-  'region',
-  'location',
-  /** A person's own LinkedIn profile: never a default, selected only explicitly with a notice. */
-  'linkedin',
-] as const;
-export type AiFactField = (typeof AI_FACT_FIELDS)[number];
+import { AI_FACT_FIELDS, type AiFactField } from './fact-fields.ts';
+
+export { AI_FACT_FIELDS, type AiFactField };
+import { stepTemplate, stepTemplateFor, variantKey } from './steps.ts';
+
+export { stepTemplate, stepTemplateFor };
 /** The essential fields, as for External AI. Saved selections keep exactly what they had. */
 export const AI_DEFAULT_FIELDS: AiFactField[] = [
   'first_name',
@@ -506,22 +491,6 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 export type Variant = 'a' | 'b';
 
-const variantKey = (step: SequenceStep): 'initial' | 'followUp1' | 'followUp2' =>
-  step === 'initial' ? 'initial' : step === 'follow_up_1' ? 'followUp1' : 'followUp2';
-
-/**
- * The template one person receives for one step. Variant B replaces A's text
- * only for steps where B has its own message; the delay always stays A's,
- * so both variants follow the same schedule and observation period.
- */
-export function stepTemplateFor(settings: CampaignSettings, step: SequenceStep, variant: Variant): StepTemplate {
-  const a = stepTemplate(settings, step);
-  if (variant !== 'b' || !settings.experiment) return a;
-  const b = settings.experiment.variantB[variantKey(step)];
-  if (!b.body.trim()) return a;
-  return { subject: b.subject, body: b.body };
-}
-
 /** Whether variant B has its own text for this step (otherwise B people receive A's text for it). */
 export function variantDiffers(settings: CampaignSettings, step: SequenceStep): boolean {
   return Boolean(settings.experiment && settings.experiment.variantB[variantKey(step)].body.trim());
@@ -529,15 +498,6 @@ export function variantDiffers(settings: CampaignSettings, step: SequenceStep): 
 
 export function hasBuilderSection(section: string): section is BuilderSection {
   return (BUILDER_SECTIONS as readonly string[]).includes(section);
-}
-
-/** The template of one step. */
-export function stepTemplate(settings: CampaignSettings, step: SequenceStep): StepTemplate {
-  return step === 'initial'
-    ? settings.sequence.initial
-    : step === 'follow_up_1'
-      ? settings.sequence.followUp1
-      : settings.sequence.followUp2;
 }
 
 export function stepDelay(settings: CampaignSettings, step: SequenceStep): number {

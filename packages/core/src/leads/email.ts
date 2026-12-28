@@ -1,4 +1,4 @@
-import { toAsciiDomain } from './domains.ts';
+import { toAsciiDomain } from './host.ts';
 import { isPlaceholder } from './text.ts';
 
 /**

@@ -17,6 +17,7 @@ import {
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { leads } from './schema.ts';
+import { stopPendingOutreachFor } from './sending.ts';
 
 /**
  * Lead storage. Every function runs inside withDbContext() with the
@@ -551,6 +552,7 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
         from unnest(${textArray(refusals)}) as h
       on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
     suppressionsAdded = res.rowCount ?? 0;
+    await stopPendingOutreachFor(tx, workspaceId, refusals);
   }
 
   // Every row records what happened to it.
@@ -609,6 +611,11 @@ export async function refreshLeadStatistics(db: { execute: Transaction['execute'
   await db.execute(sql`select coldoutbox.refresh_lead_statistics()`);
 }
 
+/** Refresh planner statistics on the sending tables after a large launch (see refreshLeadStatistics). */
+export async function refreshSendStatistics(db: { execute: Transaction['execute'] }): Promise<void> {
+  await db.execute(sql`select coldoutbox.refresh_send_statistics()`);
+}
+
 /** Put addresses on the do-not-contact list by hand. Returns the hashes that were not already there. */
 export async function addManualSuppressions(
   tx: Transaction,
@@ -620,7 +627,10 @@ export async function addManualSuppressions(
     select ${input.workspaceId}, h, 'manual', ${input.note}, ${input.createdBy}
       from unnest(${textArray(input.emailHashes)}) as h
     on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing returning email_hash`);
-  return res.rows.map((r) => r.email_hash);
+  const added = res.rows.map((r) => r.email_hash);
+  // Queued and waiting work for these addresses stops in the same transaction.
+  await stopPendingOutreachFor(tx, input.workspaceId, added);
+  return added;
 }
 
 export type WithdrawResult = 'withdrawn' | 'not_suppressed' | 'imported_refusal' | 'recipient_request';

@@ -72,6 +72,14 @@ export async function listSenderDomains(tx: Transaction, workspaceId: string): P
   }));
 }
 
+/**
+ * A check handles a bounded number of domains. Taking those checked longest ago (never checked first) means
+ * every domain gets a dated result over successive checks. The sort is stable, so ties stay alphabetical.
+ */
+export function leastRecentlyChecked<T>(items: readonly T[], at: (item: T) => Date | null | undefined): T[] {
+  return [...items].sort((a, b) => (at(a)?.getTime() ?? 0) - (at(b)?.getTime() ?? 0));
+}
+
 /** Domains whose health was never checked, or is older than `hours`. */
 export async function senderDomainsDue(tx: Transaction, workspaceId: string, hours: number): Promise<number> {
   const [row] = (

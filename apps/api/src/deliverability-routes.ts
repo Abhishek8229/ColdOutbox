@@ -24,6 +24,7 @@ import {
   type BlocklistState,
   type CheckStatus,
   type HealthCheck,
+  grantsSend,
 } from '@coldoutbox/core';
 import {
   deleteIntegration,
@@ -210,7 +211,7 @@ async function overview(
             status: m.status,
             coverage: m.coverage as 'none' | 'partial' | 'complete',
             lastSuccessAt: m.lastSuccessAt,
-            canSend: false,
+            canSend: grantsSend(m.grantedScopes),
           },
           domain: domain?.health ? { checkedAt: new Date(domain.health.checkedAt), statuses } : null,
           blocklist: domain?.blocklist.state ?? (deps.blocklist.mode === 'off' ? 'unconfigured' : 'not_checked'),

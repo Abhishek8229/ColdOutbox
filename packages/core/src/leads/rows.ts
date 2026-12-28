@@ -13,7 +13,7 @@ import {
   type LeadTextField,
   type Priority,
 } from './fields.ts';
-import { hostFromInput } from './domains.ts';
+import { hostFromInput } from './host.ts';
 import { parseEmail, type ParsedEmail } from './email.ts';
 import { readPriorOutreach, type PriorOutreach } from './history.ts';
 import { customFieldLabel, type ColumnMapping } from './mapping.ts';

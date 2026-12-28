@@ -32,7 +32,17 @@ export const HOLD_REASONS_FOR_RECIPIENT = [
 ] as const;
 export type RecipientHoldReason = (typeof HOLD_REASONS_FOR_RECIPIENT)[number];
 
-export const RECIPIENT_WARNINGS = ['shared_address', 'previous_failure', 'domain_unchecked', 'public_mail'] as const;
+export const RECIPIENT_WARNINGS = [
+  'shared_address',
+  'previous_failure',
+  'domain_unchecked',
+  'public_mail',
+  'address_check_old',
+  'address_age_unknown',
+] as const;
+
+/** A list older than this gets a freshness warning. */
+export const LIST_FRESHNESS_DAYS = 90;
 export type RecipientWarning = (typeof RECIPIENT_WARNINGS)[number];
 
 export type EligibilityReason = BlockReason | RecipientHoldReason;
@@ -125,6 +135,16 @@ export const ELIGIBILITY_TEXT: Record<EligibilityReason | RecipientWarning, { la
     label: 'Public mail service',
     explanation: 'An address at a service such as Gmail. It says nothing about the employer.',
   },
+  address_check_old: {
+    label: 'Address checked long ago',
+    explanation:
+      'The last recorded check of this address is more than 90 days old. People change jobs; check it again.',
+  },
+  address_age_unknown: {
+    label: 'Old address, never checked',
+    explanation:
+      'Added more than 90 days ago with no recorded check, so how current it is is unknown. An older list bounces more.',
+  },
 };
 
 /** Facts about one person in the audience, read in one query. */
@@ -144,6 +164,8 @@ export interface RecipientFlags {
   possibleDuplicate: boolean;
   previousFailure: boolean;
   permission: 'valid' | 'expired' | 'none';
+  /** 'stale': the latest recorded check is old. 'unknown': never checked and added long ago. */
+  freshness?: 'stale' | 'unknown' | null;
 }
 
 export interface SenderState {
@@ -189,6 +211,8 @@ export function decideEligibility(f: RecipientFlags, sender: SenderState | null)
   if (f.previousFailure) warnings.push('previous_failure');
   if (!f.domainChecked && !f.domainProblem) warnings.push('domain_unchecked');
   if (f.personal) warnings.push('public_mail');
+  if (f.freshness === 'stale') warnings.push('address_check_old');
+  if (f.freshness === 'unknown') warnings.push('address_age_unknown');
   const reasons: EligibilityReason[] = [...blocked, ...held];
   return { status: blocked.length > 0 ? 'blocked' : held.length > 0 ? 'held' : 'eligible', reasons, warnings };
 }
@@ -216,3 +240,13 @@ export const PERMISSION_BASIS_TEXT: Record<PermissionBasis, { label: string; exp
 
 /** Evidence older than this needs a fresh review. */
 export const PERMISSION_REVIEW_DAYS = 365;
+
+/**
+ * Why a manual (Compose) email may be written to an address: recorded permission, or a message the person sent
+ * first. Without either, the sender records a basis when they confirm.
+ */
+export const CONTACT_BASIS_STATES = ['recorded', 'conversation', 'missing', 'expired', 'withdrawn'] as const;
+export type ContactBasisState = (typeof CONTACT_BASIS_STATES)[number];
+
+export const needsContactBasis = (state: ContactBasisState): boolean =>
+  state === 'missing' || state === 'expired' || state === 'withdrawn';

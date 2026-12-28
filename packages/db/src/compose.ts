@@ -2,14 +2,19 @@ import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import {
   MANUAL_TAIL,
-  attributeMessage,
+  composeWebsiteMessage,
+  otherMailboxReference,
+  isSharedProvider,
+  registrableDomain,
   type AttributionSite,
+  type ContactBasisState,
   type IntentStatus,
   type SequenceStep,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { COMPANY_GROUP } from './company-group.ts';
 import { armIntent } from './sending.ts';
-import { attributionContext } from './website.ts';
+import { getAttributionSettings, listAttributionCodes, mailboxWebsiteLinks } from './website.ts';
 
 /**
  * Compose (manual emails): drafts, the link from a confirmed email to its send intent, the exact text
@@ -229,6 +234,7 @@ export async function listManualEmails(
   tx: Transaction,
   workspaceId: string,
   which: 'open' | 'recent' | { id: string },
+  viewer: { userId: string; readableMailboxIds: string[] },
   limit = 100,
 ): Promise<ManualEmailRow[]> {
   const filter =
@@ -259,6 +265,7 @@ export async function listManualEmails(
       join coldoutbox.send_intents i on i.workspace_id = c.workspace_id and i.id = c.intent_id
       left join coldoutbox.users u on u.id = c.created_by
      where c.workspace_id = ${workspaceId} and i.kind = 'manual' and ${filter}
+       and (c.created_by = ${viewer.userId} or i.mailbox_id = any(${sql.param(viewer.readableMailboxIds)}::uuid[]))
      order by ${order} limit ${limit}`);
   return rows.rows.map((r) => ({
     ...toRow(r),
@@ -282,18 +289,44 @@ export async function listManualEmails(
 
 export interface ManualAttribution {
   site: AttributionSite;
-  code: string;
+  /** The sending mailbox's own approved link. */
+  link: string;
 }
 
-/** Website attribution for a manual email from this mailbox, when the workspace turned it on. */
+/**
+ * Website attribution for a manual email: only when the workspace turned it on for Compose and this mailbox's
+ * own website link is on and points to the current website.
+ */
 export async function manualAttribution(
   tx: Transaction,
   workspaceId: string,
   mailboxId: string,
 ): Promise<ManualAttribution | null> {
-  const ctx = await attributionContext(tx, workspaceId);
-  const code = ctx?.codes.get(mailboxId);
-  return ctx && code ? { site: ctx.site, code } : null;
+  const settings = await getAttributionSettings(tx, workspaceId);
+  if (!settings?.enabled) return null;
+  const link = (await mailboxWebsiteLinks(tx, workspaceId)).links.get(mailboxId);
+  return link ? { site: { host: settings.siteHost, plainText: settings.plainText }, link } : null;
+}
+
+/** A link in a Compose email carrying another mailbox's reference code, or null. */
+export async function foreignReference(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  body: string,
+): Promise<string | null> {
+  const settings = await getAttributionSettings(tx, workspaceId);
+  const hosts = new Set((await mailboxWebsiteLinks(tx, workspaceId)).hosts);
+  if (settings) hosts.add(settings.siteHost);
+  if (hosts.size === 0) return null;
+  const codes = await listAttributionCodes(tx, workspaceId);
+  const own = codes.find((c) => c.mailboxId === mailboxId)?.code ?? null;
+  const others = new Set(codes.filter((c) => c.mailboxId !== mailboxId).map((c) => c.code));
+  for (const host of hosts) {
+    const found = otherMailboxReference(body, host, own, others);
+    if (found) return found;
+  }
+  return null;
 }
 
 export interface RenderedManual {
@@ -307,7 +340,7 @@ export interface RenderedManual {
 /** What the worker submits for a manual email: the confirmed text, the fixed opt-out line, website links. */
 export function renderManual(body: string, attribution: ManualAttribution | null): RenderedManual {
   const main = body.replace(/\s+$/, '');
-  if (attribution) return attributeMessage(main, MANUAL_TAIL, attribution.site, attribution.code);
+  if (attribution) return composeWebsiteMessage(main, MANUAL_TAIL, attribution.site, attribution.link);
   return { text: `${main}${MANUAL_TAIL}`, html: null, links: [] };
 }
 
@@ -342,17 +375,67 @@ export function manualFingerprint(input: {
 // The recipient
 // ---------------------------------------------------------------------------
 
-export type RecipientRestriction = 'do_not_contact' | 'recipient_bounced' | 'prior_refusal' | 'recipient_hold';
+export type RecipientRestriction =
+  'do_not_contact' | 'recipient_bounced' | 'prior_refusal' | 'recipient_hold' | 'company_hold';
+
+/**
+ * An active company hold covering this address: the company of its lead, of any lead sharing its work domain,
+ * or the domain itself, so people who are not leads (and are added later) are covered too. Public mail
+ * services never group strangers together.
+ */
+export async function companyHeld(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+  email: string,
+): Promise<boolean> {
+  const domain = email.slice(email.lastIndexOf('@') + 1).toLowerCase();
+  const work = domain !== '' && !isSharedProvider(domain);
+  const rows = await tx.execute<{ held: boolean }>(sql`
+    select exists (
+      select 1 from coldoutbox.protection_holds h
+       where h.workspace_id = ${workspaceId} and h.scope = 'company' and h.released_at is null
+         and (h.until_on is null or h.until_on >= current_date)
+         and (h.target_key in (
+                select ${COMPANY_GROUP} from coldoutbox.leads l
+                 where l.workspace_id = ${workspaceId}
+                   and (l.email_hash = ${emailHash}
+                     ${work ? sql`or (l.email_domain = ${domain} and l.company_match <> 'personal')` : sql``}))
+              ${work ? sql`or h.target_key in (${domain}, ${registrableDomain(domain)})` : sql``})
+    ) as held`);
+  return rows.rows[0]?.held ?? false;
+}
+
+/**
+ * Whether a manual reply in an existing conversation is held: a company hold, or a hold on the person that
+ * records a wish not to be contacted (placed by hand, or a possible stop request). An absence or delayed
+ * delivery hold concerns automatic reminders and does not stop someone answering a conversation.
+ */
+export async function replyHold(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+  email: string,
+): Promise<'recipient_hold' | 'company_hold' | null> {
+  const rows = await tx.execute<{ held: boolean }>(sql`
+    select exists (select 1 from coldoutbox.protection_holds h
+      where h.workspace_id = ${workspaceId} and h.scope = 'lead' and h.target_key = ${emailHash}
+        and h.released_at is null and h.reason in ('manual', 'opt_out_review')) as held`);
+  if (rows.rows[0]?.held) return 'recipient_hold';
+  return (await companyHeld(tx, workspaceId, emailHash, email)) ? 'company_hold' : null;
+}
 
 /**
  * A rule that forbids writing to this address now, or null. The same rules campaigns keep: the
  * do-not-contact list (opt-outs included), a permanent delivery failure, an imported bounce or refusal, and an
- * active hold on the person. A warning confirmation never overrides these; the worker checks them again.
+ * active hold on the person or their company. A warning confirmation never overrides these; the worker checks
+ * them again.
  */
 export async function recipientRestriction(
   tx: Transaction,
   workspaceId: string,
   emailHash: string,
+  email: string,
 ): Promise<RecipientRestriction | null> {
   const rows = await tx.execute<{ suppressed: boolean; bounced: boolean; refused: boolean; held: boolean }>(sql`
     select exists (select 1 from coldoutbox.suppressions s
@@ -373,6 +456,7 @@ export async function recipientRestriction(
   if (r.bounced) return 'recipient_bounced';
   if (r.refused) return 'prior_refusal';
   if (r.held) return 'recipient_hold';
+  if (await companyHeld(tx, workspaceId, emailHash, email)) return 'company_hold';
   return null;
 }
 
@@ -440,7 +524,8 @@ export async function recipientHistory(
       left join coldoutbox.compose_emails ce on ce.workspace_id = i.workspace_id and ce.intent_id = i.id
      where i.workspace_id = ${workspaceId} and i.email_hash = ${emailHash} and i.kind in ('campaign', 'reply', 'manual')
        and i.status in ('submitting', 'accepted', 'sent', 'unknown', 'scheduled', 'held', 'waiting')
-     order by i.updated_at desc limit 50`);
+     -- Every row: totals and the next planned message are read from them.
+     order by i.updated_at desc`);
   const all = intents.rows.map((r): RecipientContact => ({
     intentId: r.id,
     mailboxId: r.mailbox_id,
@@ -673,4 +758,30 @@ export async function manualRecipients(
       conversationMailboxId: r.conversation_mailbox_id,
     })),
   };
+}
+
+/**
+ * Why a manual email may be written to this address. Permission evidence comes first; a withdrawal asks for a
+ * fresh decision; otherwise a message the person sent themselves is enough.
+ */
+export async function manualContactBasis(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+  email: string,
+): Promise<ContactBasisState> {
+  const rows = await tx.execute<{ permission: 'valid' | 'expired' | null; withdrawn: boolean; wrote: boolean }>(sql`
+    select (select case when p.review_on < current_date then 'expired' else 'valid' end
+              from coldoutbox.contact_permissions p
+             where p.workspace_id = ${workspaceId} and p.email_hash = ${emailHash} and p.withdrawn_at is null) as permission,
+           exists (select 1 from coldoutbox.contact_permissions p
+             where p.workspace_id = ${workspaceId} and p.email_hash = ${emailHash} and p.withdrawn_at is not null) as withdrawn,
+           exists (select 1 from coldoutbox.mail_messages m
+             where m.workspace_id = ${workspaceId} and m.direction = 'inbound' and m.auto_kind is null
+               and m.removed_at is null and m.from_address = lower(${email})) as wrote`);
+  const r = rows.rows[0];
+  if (r?.permission === 'valid') return 'recorded';
+  if (r?.withdrawn && !r.permission) return 'withdrawn';
+  if (r?.wrote) return 'conversation';
+  return r?.permission === 'expired' ? 'expired' : 'missing';
 }

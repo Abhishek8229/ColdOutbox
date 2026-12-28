@@ -204,8 +204,8 @@ function CodesTable({ workspaceId, s }: { workspaceId: string; s: WebsiteSetting
                   {c.email ?? <span className="faint">Removed mailbox</span>}
                   {c.email && !c.connected ? <span className="cell-sub">Not connected</span> : null}
                 </th>
-                <td>{c.domain}</td>
-                <td>
+                <td data-label="Domain">{c.domain}</td>
+                <td data-label="Code">
                   {editing?.mailboxId === c.mailboxId ? (
                     <form
                       className="inline-edit"
@@ -257,7 +257,18 @@ function CodesTable({ workspaceId, s }: { workspaceId: string; s: WebsiteSetting
                     </span>
                   )}
                 </td>
-                <td className="cell-mono cell-sub">{c.example ?? '—'}</td>
+                <td data-label="Link becomes">
+                  <span className="cell-mono cell-sub">{c.example ?? '—'}</span>
+                </td>
+                <td data-label="Mailbox link">
+                  {c.url === null ? (
+                    <span className="faint">Not set up</span>
+                  ) : c.enabled ? (
+                    <span className="cell-mono">{c.url}</span>
+                  ) : (
+                    <span className="faint">Off</span>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -433,7 +444,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
                 ) : null}
               </div>
             </form>
-          ) : a.connected ? (
+          ) : a.connected && s.can.refresh ? (
             <button
               type="button"
               className="btn btn--secondary"
@@ -445,7 +456,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
               <RefreshIcon aria-hidden />
               Refresh now
             </button>
-          ) : (
+          ) : a.connected ? null : (
             <p className="faint">An owner connects Simple Analytics.</p>
           )}
           {connect.isError ? <ErrorNotice error={connect.error} /> : null}

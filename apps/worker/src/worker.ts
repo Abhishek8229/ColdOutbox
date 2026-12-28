@@ -15,6 +15,8 @@ import {
   createPool,
   getMigrationStatus,
   markStopped,
+  allWorkspaceIds,
+  purgeStaleImports,
   pruneHeartbeats,
   pruneTrialNetworks,
   recordHeartbeat,
@@ -277,8 +279,23 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         .catch((err: unknown) => {
           log.warn({ err }, 'could not erase expired trial network digests');
         });
+    // Staged import files live at most 24 hours, whether or not anyone uploads again.
+    const pruneImports = () =>
+      void (async () => {
+        const workspaces = await withDbContext(db, { scheduler: 'on' }, (tx) => allWorkspaceIds(tx));
+        let removed = 0;
+        for (const workspaceId of workspaces)
+          removed += await withDbContext(db, { workspaceId }, (tx) => purgeStaleImports(tx, workspaceId));
+        if (removed > 0) log.info({ imports: removed }, 'staged import files past retention removed');
+      })().catch((err: unknown) => {
+        log.warn({ err }, 'could not remove staged import files past retention');
+      });
     prune();
-    pruneTimer = setInterval(prune, 60 * 60_000);
+    pruneImports();
+    pruneTimer = setInterval(() => {
+      prune();
+      pruneImports();
+    }, 60 * 60_000);
     pruneTimer.unref();
     log.info(
       {

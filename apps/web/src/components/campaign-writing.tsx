@@ -785,6 +785,16 @@ export function InputsList({ inputs }: { inputs: NonNullable<Awaited<ReturnType<
             {inputs.samples.length === 0 ? 'None' : inputs.samples.map((x) => x.title || 'A removed sample').join(', ')}
           </dd>
         </div>
+        {inputs.earlierEmail ? (
+          <div>
+            <dt>Earlier email</dt>
+            <dd className="ai-earlier">
+              {inputs.earlierEmail.subject}
+              {'\n\n'}
+              {inputs.earlierEmail.body}
+            </dd>
+          </div>
+        ) : null}
       </dl>
       {inputs.facts.length > 0 ? (
         <ul className="plain-list">

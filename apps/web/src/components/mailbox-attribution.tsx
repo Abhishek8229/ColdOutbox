@@ -111,6 +111,11 @@ export function MailboxAttribution({
           </span>
         ) : null}
       </div>
+      {on && row.outdated && !editing ? (
+        <p className="mailbox__problem">
+          This link points to another website than {site}. It is not used until you edit and save it again.
+        </p>
+      ) : null}
       {editing ? (
         <form
           className="mailbox__attr-form"

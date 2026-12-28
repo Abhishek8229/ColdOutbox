@@ -345,6 +345,6 @@ Use the same generated seed, container limits, browser profile and provider dela
 
 Timing figures are targets to measure, not results or promises about the current server. Record the baseline and any proposed change before changing performance budgets. Safety outcomes are mandatory.
 
-**Proposed open-source decision.** Recommend Apache-2.0 for broad reuse and clear patent terms, subject to owner approval and dependency review. A [public repository alone](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository) does not grant a general open-source license. Publish no license on the owner’s behalf during this documentation step.
+**Open-source decision (owner).** ColdOutbox is released under the [MIT License](LICENSE). Third-party dependencies, fonts and images keep their own licences and notices ([dependency licences](docs/dependency-licenses.md)).
 
 Recheck provider terms and supported versions at each release. Record date, evidence, responsible person and any exceptions. The central trade-off is deliberate — delaying one uncertain email is preferable to sending it twice.

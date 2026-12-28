@@ -29,6 +29,7 @@ export const WARNING_RULES = [
   'html_markup',
   'blank_lines',
   'no_opt_out',
+  'reply_style_subject',
 ] as const;
 export type WarningRule = (typeof WARNING_RULES)[number];
 
@@ -88,6 +89,11 @@ export const QUALITY_TEXT: Record<BlockingRule | WarningRule, { label: string; e
   blank_lines: {
     label: 'Unusual spacing',
     explanation: 'The message has three or more blank lines in a row, or long runs of spaces.',
+  },
+  reply_style_subject: {
+    label: 'Subject looks like a reply',
+    explanation:
+      'A first message starting with "Re:" or "Fwd:" suggests a conversation that never happened. Use a plain subject.',
   },
   no_opt_out: {
     label: 'No way to opt out mentioned',
@@ -198,8 +204,14 @@ function trackingParam(link: string): string | null {
 
 const letters = (v: string) => v.replace(/[^\p{L}]/gu, '');
 
-/** Run every rule on one message's subject and full body (with signature). */
-export function checkMessage(subject: string, body: string): QualityFinding[] {
+/** A reply or forward prefix, which a first message must not imitate. */
+export const REPLY_STYLE_SUBJECT = /^\s*(re|fw|fwd|aw|wg)\s*:/i;
+
+/**
+ * Run every rule on one message's subject and full body (with signature). `first`: the message starts a new
+ * conversation.
+ */
+export function checkMessage(subject: string, body: string, options: { first?: boolean } = {}): QualityFinding[] {
   const out: QualityFinding[] = [];
   const add = (code: QualityFinding['code'], field: QualityFinding['field'], sample: string | null = null) => {
     if (out.some((f) => f.code === code && f.field === field)) return;
@@ -232,6 +244,7 @@ export function checkMessage(subject: string, body: string): QualityFinding[] {
   if (subjectLetters.length >= 4 && subjectLetters === subjectLetters.toUpperCase() && /\p{Lu}/u.test(subjectLetters))
     add('subject_all_caps', 'subject', subject);
   if (subject.includes('!')) add('exclamations', 'subject');
+  if (options.first && REPLY_STYLE_SUBJECT.test(subject)) add('reply_style_subject', 'subject', subject);
   if ((body.match(/!/g) ?? []).length > 2) add('exclamations', 'body');
   const capsWords = (body.match(/\b\p{Lu}{4,}\b/gu) ?? []).filter(
     (w) => !/^(HTTP|HTTPS|HTML|JSON|ASAP|CEO|CTO)$/.test(w),

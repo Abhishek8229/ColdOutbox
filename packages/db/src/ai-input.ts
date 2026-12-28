@@ -2,6 +2,7 @@ import {
   cleanSelection,
   linksIn,
   maskWebsiteLink,
+  scrubEarlierText,
   shareValues,
   stepTemplateFor,
   structureStep,
@@ -86,9 +87,15 @@ export async function buildDraftInput(
   const before = index > 0 ? r.steps[index - 1] : undefined;
   // The sender's own website link never leaves for the writer: it sees {{portfolio_link}} instead.
   const link = before?.attribution.url ?? null;
+  // The earlier email is free text about this person: details outside the allowed fields are removed.
+  const shared = shareValues(
+    recipientFactsOf(r.row),
+    cleanSelection({ fields: ai.allowedFields, extraFields: ai.extraFields ?? [] }),
+  );
+  const scrub = (text: string) => scrubEarlierText(text, recipientFactsOf(r.row), shared).value;
   const previous =
     writing && before?.edit && !before.edit.reverted
-      ? { subject: before.subject, body: maskWebsiteLink(before.body, link) }
+      ? { subject: scrub(before.subject), body: scrub(maskWebsiteLink(before.body, link)) }
       : null;
   const request: DraftRequest = {
     step: input.step,
@@ -98,7 +105,7 @@ export async function buildDraftInput(
     recipient,
     facts,
     samples,
-    threadSubject: input.step === 'initial' ? null : initialSubject || null,
+    threadSubject: input.step === 'initial' ? null : scrub(initialSubject) || null,
     allowedLinks,
     ...(writing
       ? {
@@ -124,6 +131,7 @@ export async function buildDraftInput(
         recipient: recipient.map((f) => ({ key: f.key, label: f.label, value: f.value })),
         facts,
         samples: samples.map((x) => ({ id: x.id, title: x.title })),
+        ...(previous ? { earlierEmail: previous } : {}),
       },
     },
   };

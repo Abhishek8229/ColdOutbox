@@ -520,7 +520,7 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerCampaignRoutes(app, { tools, outbound: mail.settings.outbound });
   registerWritingRoutes(app, { tools });
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
-  registerOutreachResumeRoutes(app, { tools });
+  registerOutreachResumeRoutes(app, { tools, outbound: mail.settings.outbound });
   registerSendingActivityRoutes(app, { tools });
   registerComposeRoutes(app, { tools, outbound: mail.settings.outbound, maxLeads: config.WORKSPACE_MAX_LEADS });
   // S07: optional AI, research, labels and outcomes, and results. All AI is off unless configured.

@@ -2,6 +2,7 @@
   "name": "@coldoutbox/api",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "HTTP API. Serves the built web app, health checks and development diagnostics.",
   "type": "module",
   "scripts": {

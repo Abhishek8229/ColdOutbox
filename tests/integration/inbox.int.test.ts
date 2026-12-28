@@ -85,10 +85,13 @@ beforeAll(async () => {
   await importFile(
     owner.browser,
     owner.ws,
-    leadsCsv([
-      { email: 'lena@client-one.test', name: 'Lena Lead', company: 'Client One' },
-      { email: 'omar@client-two.test', name: 'Omar Lead', company: 'Client Two' },
-    ]),
+    leadsCsv(
+      [
+        { email: 'lena@client-one.test', name: 'Lena Lead', company: 'Client One' },
+        { email: 'omar@client-two.test', name: 'Omar Lead', company: 'Client Two' },
+      ],
+      { contacted: true },
+    ),
     { sourceName: 'Synthetic' },
   );
   operator = await join('operator', 'inbox-operator');

@@ -3,6 +3,7 @@ import {
   API_PREFIX,
   contactFilterValue,
   errorBody,
+  activityTrendView,
   mailboxActivityView,
   resultContactsPage,
   resultsView,
@@ -24,6 +25,7 @@ import {
   getCampaign,
   listCampaigns,
   mailboxActivity,
+  activityByDay,
   resultContacts,
   resultsSummary,
   senderMailboxes,
@@ -152,6 +154,7 @@ export function registerResultsRoutes(app: ApiApp, deps: { tools: SessionTools }
             people: {
               audience: s.audience,
               inScope: s.peopleInScope,
+              uniqueContacted: s.uniqueContacted,
               contacted: s.contacted,
               acceptedInitial: s.acceptedInitial,
               replied: s.replied,
@@ -203,6 +206,29 @@ export function registerResultsRoutes(app: ApiApp, deps: { tools: SessionTools }
         from,
         to,
         mailboxes: await mailboxActivity(tx, {
+          workspaceId: access.workspaceId,
+          from: startOf(from),
+          to: endOf(to),
+          mailboxId: q.mailboxId ?? null,
+        }),
+      }));
+    },
+  );
+
+  app.get<{ Params: { workspaceId: string } }>(
+    `${base}/trend`,
+    {
+      preHandler: tools.requireSession,
+      schema: { params: workspaceParams, response: { 200: json(activityTrendView), ...errors } },
+    },
+    async (request) => {
+      const q = parse(request.query);
+      const to = q.to ?? todayUtc();
+      const from = q.from ?? addDays(to, -29);
+      return tools.inWorkspace(request, request.params.workspaceId, 'sending.view', async (tx, access) => ({
+        from,
+        to,
+        days: await activityByDay(tx, {
           workspaceId: access.workspaceId,
           from: startOf(from),
           to: endOf(to),

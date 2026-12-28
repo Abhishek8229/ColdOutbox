@@ -168,3 +168,7 @@ export async function adminQuery<T extends pg.QueryResultRow>(
     await client.end();
   }
 }
+
+/** Compose asks for a basis before first contact; tests attest a synthetic one when the preview asks. */
+export const attest = (preview: { contactBasis?: { required: boolean } | null }) =>
+  preview.contactBasis?.required ? { permission: { basis: 'requested', reference: 'Synthetic test evidence' } } : {};

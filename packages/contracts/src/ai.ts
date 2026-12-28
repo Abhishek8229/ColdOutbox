@@ -99,6 +99,8 @@ export const inputSummaryView = z.object({
   recipient: z.array(z.object({ key: z.string(), label: z.string(), value: z.string() })),
   facts: z.array(summaryFact),
   samples: z.array(z.object({ id: z.uuid(), title: z.string() })),
+  /** For a follow-up: the earlier email as the writer receives it, unshared details removed. */
+  earlierEmail: z.object({ subject: z.string(), body: z.string() }).nullable().optional(),
   provider: z.string().nullable(),
   model: z.string().nullable(),
 });

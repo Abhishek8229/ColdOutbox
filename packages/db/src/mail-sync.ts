@@ -170,6 +170,28 @@ export async function leadsByAddress(
   return new Map(rows.rows.map((r) => [r.email_key, r.id]));
 }
 
+/**
+ * Outreach evidence for lead addresses: when ColdOutbox first submitted a message to each (from any mailbox),
+ * or null when only the imported history records contact. Addresses with neither are left out.
+ */
+export async function outreachEvidence(
+  tx: Transaction,
+  workspaceId: string,
+  addresses: string[],
+): Promise<Map<string, number | null>> {
+  if (addresses.length === 0) return new Map();
+  const rows = await tx.execute<{ email_key: string; since: string | null }>(sql`
+    select l.email_key,
+           (select min(i.submitted_at)::text from coldoutbox.send_intents i
+             where i.workspace_id = l.workspace_id and i.email_hash = l.email_hash and i.submitted_at is not null) as since
+      from coldoutbox.leads l
+     where l.workspace_id = ${workspaceId} and l.email_key = any(${sql.param(addresses)}::text[])
+       and (l.prior_state in ('contacted', 'replied', 'interested', 'not_interested')
+         or exists (select 1 from coldoutbox.send_intents i
+           where i.workspace_id = l.workspace_id and i.email_hash = l.email_hash and i.submitted_at is not null))`);
+  return new Map(rows.rows.map((r) => [r.email_key, r.since === null ? null : Date.parse(r.since)]));
+}
+
 export async function conversationsByThread(
   tx: Transaction,
   workspaceId: string,

@@ -15,7 +15,10 @@ import { syntheticIdentity } from '../support/fake-google.ts';
 async function importLeads(page: Page, rows: { email: string; name: string; company: string }[]) {
   await openSection(page, 'Imports');
   await page.getByRole('link', { name: 'Import a file' }).first().click();
-  const csv = ['Email,Name,Company', ...rows.map((r) => `${r.email},${r.name},${r.company}`)].join('\n');
+  // Mail sync keeps a lead's messages only after outreach to them; 'Contacted' records that history.
+  const csv = ['Email,Name,Company,Status', ...rows.map((r) => `${r.email},${r.name},${r.company},Contacted`)].join(
+    '\n',
+  );
   await page
     .locator('input[type=file]')
     .setInputFiles({ name: 'leads.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });

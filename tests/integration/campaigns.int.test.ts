@@ -174,6 +174,8 @@ describe('campaign drafts', () => {
     expect(checks.missingSamples[0]?.email).toBe('cy@other.test');
     const recorded = await call('POST', `${base()}/permissions`, {
       allMissing: true,
+      audienceDigest: (await call('GET', `${base()}/checks`)).json<{ permissionTargets: { digest: string } }>()
+        .permissionTargets.digest,
       basis: 'assessed',
       reference: 'Outreach assessment, synthetic test',
     });
@@ -365,6 +367,14 @@ describe('campaign drafts', () => {
       (await call('GET', `${base()}/sender-distribution?mailboxIds=${ids.join(',')}`)).json(),
     );
     expect(kept.mailboxes.reduce((a, m) => a + m.recipients, 0)).toBe(people);
+    expect(kept.unassigned).toBe(0);
+    // Their mailbox is left out of the choice: they are counted as not assigned, never moved.
+    const without = senderDistribution.parse(
+      (await call('GET', `${base()}/sender-distribution?mailboxIds=${balanced ?? ''}`)).json(),
+    );
+    expect(without.total).toBe(people);
+    expect(without.unassigned).toBe(1);
+    expect(without.mailboxes.map((m) => m.recipients)).toEqual([people - 1]);
     await admin(`delete from coldoutbox.send_intents where campaign_id = $1`, [campaignId]);
     // An unsaved single choice: everyone on that mailbox; nothing saved changes.
     const one = senderDistribution.parse(

@@ -20,6 +20,14 @@ services:
       - shared_buffers=128MB
       - -c
       - log_min_duration_statement=1000
+      # Slow and failed statements are logged without their values: no bound parameters and no error detail
+      # (which can quote row values).
+      - -c
+      - log_parameter_max_length=0
+      - -c
+      - log_parameter_max_length_on_error=0
+      - -c
+      - log_error_verbosity=terse
     ports:
       # Loopback only. Never publish the database on all interfaces.
       - '127.0.0.1:${COLDOUTBOX_DB_PORT:-54329}:5432'

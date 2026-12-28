@@ -104,3 +104,22 @@ export function datesBetween(from: string, to: string, max = 400): string[] {
   for (let d = from; d <= to && out.length < max; d = addDays(d, 1)) out.push(d);
   return out;
 }
+
+/**
+ * Real sending needs a daily limit a person chose for each sending mailbox or its domain: the platform
+ * ceiling alone is a safety ceiling, not a volume anyone decided on. Returns the addresses without one.
+ */
+export function mailboxesWithoutChosenLimit(
+  mailboxes: readonly { email: string; domain: string }[],
+  entries: readonly { scope: 'domain' | 'mailbox'; key: string }[],
+): string[] {
+  const chosen = new Set(entries.map((e) => `${e.scope}:${e.key}`));
+  return mailboxes
+    .filter(
+      (m) => !chosen.has(`mailbox:${mailboxLimitKey(m.email)}`) && !chosen.has(`domain:${domainLimitKey(m.domain)}`),
+    )
+    .map((m) => m.email);
+}
+
+export const limitNotChosenText = (emails: readonly string[]): string =>
+  `Choose a daily limit for ${emails.join(', ')} (or ${emails.length === 1 ? 'its domain' : 'their domains'}) in Global Limits before real sending.`;

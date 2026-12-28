@@ -495,6 +495,17 @@ export const campaignChecks = z.object({
     realReady: z.number().int(),
     realReasons: z.array(z.string()),
   }),
+  /**
+   * The people a bulk permission confirmation would cover. The digest identifies exactly those people, so a
+   * confirmation is refused when the set changed after it was shown. Withdrawn permissions are never included.
+   */
+  permissionTargets: z.object({
+    count: z.number().int(),
+    digest: z.string(),
+    withdrawn: z.number().int(),
+    /** Where those people came from, largest first. */
+    sources: z.array(z.object({ name: z.string(), count: z.number().int(), oldestAddedOn: z.string().nullable() })),
+  }),
   senders: z.array(
     z.object({
       id: z.uuid(),
@@ -519,6 +530,8 @@ export type CampaignChecks = z.infer<typeof campaignChecks>;
 export const senderDistribution = z.object({
   /** Everyone in the audience, as counted in the pre-launch checks. */
   total: z.number().int(),
+  /** People kept by a mailbox that is not chosen here, so no chosen mailbox writes to them. */
+  unassigned: z.number().int(),
   mailboxes: z.array(
     z.object({
       id: z.string(),
@@ -758,6 +771,8 @@ export const planView = z.object({
     followUps: z.number().int(),
     senders: z.number().int(),
     editedDrafts: z.number().int(),
+    /** Messages changed since the plan was approved and not reviewed again. */
+    changedSinceApproval: z.number().int(),
     schedule: z.string(),
   }),
 });
@@ -767,10 +782,18 @@ export const planApprovalRequest = z.object({ fingerprint, revision: z.number().
 export const recordPermissionRequest = z.object({
   leadIds: z.array(z.uuid()).max(1000).optional(),
   allMissing: z.boolean().optional(),
+  /** With allMissing: permissionTargets.digest of the checks the person confirmed. */
+  audienceDigest: z.string().max(64).optional(),
+  /** For people chosen one by one only: record again after an earlier withdrawal, as its own decision. */
+  reinstateWithdrawn: z.boolean().optional(),
   basis: z.enum(PERMISSION_BASES),
   reference: z.string().min(3).max(300),
 });
-export const recordPermissionResult = z.object({ recorded: z.number().int(), alreadyRecorded: z.number().int() });
+export const recordPermissionResult = z.object({
+  recorded: z.number().int(),
+  alreadyRecorded: z.number().int(),
+  skippedWithdrawn: z.number().int(),
+});
 export const withdrawPermissionRequest = z.object({ note: z.string().min(1).max(300) });
 
 // ---------------------------------------------------------------------------

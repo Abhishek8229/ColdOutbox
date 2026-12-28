@@ -54,11 +54,28 @@ function initialScope(s: ResultsScope): SQL {
                from coldoutbox.send_intents i where ${sql.join(parts, sql` and `)}`;
 }
 
+/**
+ * Whether message `m` answers the send `a` to lead `l`: it is in that send's conversation, or comes from the
+ * person's address with no later send to them (and no conversation of another send) to claim it.
+ */
+const fromThisSend = (s: ResultsScope) => sql`(
+  (a.conversation_id is not null and m.conversation_id = a.conversation_id)
+  or (m.from_address = l.email_key and not exists (
+    select 1 from coldoutbox.send_intents o
+     where o.workspace_id = ${s.workspaceId} and o.email_hash = a.email_hash and o.submitted_at is not null
+       and o.campaign_id is distinct from a.campaign_id
+       and ((o.submitted_at > a.submitted_at and o.submitted_at <= m.received_at)
+         or o.conversation_id = m.conversation_id))))`;
+
 /** Evidence per person in scope: whether and when they replied, failed, opted out or showed interest. */
 function evidence(s: ResultsScope): SQL {
+  return sql`ini as (${initialScope(s)}), ${evidenceFor(s, sql`ini`)}`;
+}
+
+/** `acc` and `ev` for the initial intents in `people` (the whole scope, or just the rows of one page). */
+function evidenceFor(s: ResultsScope, people: SQL): SQL {
   return sql`
-    ini as (${initialScope(s)}),
-    acc as (select * from ini where status in ('accepted', 'sent') and submitted_at is not null),
+    acc as (select * from ${people} where status in ('accepted', 'sent') and submitted_at is not null),
     ev as (
       select a.campaign_id, a.lead_id, a.variant, a.experiment_id, a.mailbox_id, a.submitted_at,
              coalesce(a.accepted_at, a.sent_at, a.submitted_at) as accepted_at,
@@ -66,7 +83,7 @@ function evidence(s: ResultsScope): SQL {
                 join coldoutbox.leads l on l.workspace_id = m.workspace_id and l.id = a.lead_id
                where m.workspace_id = ${s.workspaceId} and m.direction = 'inbound' and m.auto_kind is null
                  and m.removed_at is null and m.received_at >= a.submitted_at - interval '1 minute'
-                 and (m.from_address = l.email_key or (a.conversation_id is not null and m.conversation_id = a.conversation_id))
+                 and ${fromThisSend(s)}
              ) as replied_at,
              exists (select 1 from coldoutbox.recipient_events re
                where re.workspace_id = ${s.workspaceId} and re.recipient_hash = a.email_hash
@@ -77,10 +94,12 @@ function evidence(s: ResultsScope): SQL {
                where m.workspace_id = ${s.workspaceId} and m.direction = 'inbound'
                  and m.auto_kind in ('out_of_office', 'auto_reply') and m.removed_at is null
                  and m.received_at >= a.submitted_at - interval '1 minute'
-                 and (m.from_address = l.email_key or (a.conversation_id is not null and m.conversation_id = a.conversation_id))
+                 and ${fromThisSend(s)}
              ) as automatic,
              exists (select 1 from coldoutbox.suppressions su
                where su.workspace_id = ${s.workspaceId} and su.email_hash = a.email_hash
+                 -- Only a person's own request: bounces and manual blocks are counted elsewhere.
+                 and su.reason in ('recipient_request', 'imported_refusal')
                  and su.withdrawn_at is null and su.created_at >= a.submitted_at - interval '1 minute') as opted_out,
              (select min(x.at) from (
                 select o.recorded_at as at from coldoutbox.contact_outcomes o
@@ -119,6 +138,7 @@ export interface ResultsSummary {
   audience: number | null;
   peopleInScope: number;
   contacted: number;
+  uniqueContacted: number;
   acceptedInitial: number;
   replied: number;
   positive: number;
@@ -138,6 +158,7 @@ export async function resultsSummary(tx: Transaction, s: ResultsScope): Promise<
   const counts = await tx.execute<{
     people: number;
     contacted: number;
+    unique_contacted: number;
     accepted_initial: number;
     replied: number;
     positive: number;
@@ -150,6 +171,7 @@ export async function resultsSummary(tx: Transaction, s: ResultsScope): Promise<
     with ${evidence(s)}
     select (select count(distinct (campaign_id, lead_id))::int from ini) as people,
            (select count(distinct (campaign_id, lead_id))::int from ini where submitted_at is not null) as contacted,
+           (select count(distinct email_hash)::int from ini where submitted_at is not null) as unique_contacted,
            (select count(*)::int from ev) as accepted_initial,
            (select count(*)::int from ev where replied_at is not null) as replied,
            (select count(*)::int from ev where positive_at is not null) as positive,
@@ -213,7 +235,7 @@ export async function resultsSummary(tx: Transaction, s: ResultsScope): Promise<
       from (select distinct on (r.message_id) r.message_id, r.lead_id, r.label
               from coldoutbox.reply_labels r
              where r.workspace_id = ${s.workspaceId} and r.source = 'person'
-               and r.lead_id in (select lead_id from ev)
+               and exists (select 1 from ev where ev.lead_id = r.lead_id and r.created_at >= ev.submitted_at)
              order by r.message_id, r.created_at desc) latest
      group by latest.label`);
   const outcomes = await tx.execute<{ outcome: string; people: number }>(sql`
@@ -240,6 +262,7 @@ export async function resultsSummary(tx: Transaction, s: ResultsScope): Promise<
     audience,
     peopleInScope: n(c?.people),
     contacted: n(c?.contacted),
+    uniqueContacted: n(c?.unique_contacted),
     acceptedInitial: n(c?.accepted_initial),
     replied: n(c?.replied),
     positive: n(c?.positive),
@@ -349,6 +372,14 @@ export async function resultContacts(
               : filter === 'uncertain'
                 ? sql`exists (select 1 from coldoutbox.send_intents f where f.workspace_id = ${s.workspaceId} and f.campaign_id = ini.campaign_id and f.lead_id = ini.lead_id and f.status = 'unknown')`
                 : sql`true`;
+  const byEvidence = ['replied', 'positive', 'no_reply', 'bounced'].includes(filter);
+  /** One page of the scope, newest first, with the total. */
+  const pageOf = (join: SQL) => sql`
+    select ini.*, count(*) over ()::int as total
+      from ini ${join}
+     where ${where}
+     order by ini.submitted_at desc nulls last, ini.lead_id
+     limit ${pageSize} offset ${(page - 1) * pageSize}`;
   const rows = await tx.execute<{
     campaign_id: string;
     campaign_name: string;
@@ -365,7 +396,12 @@ export async function resultContacts(
     opted_out: boolean;
     total: number;
   }>(sql`
-    with ${evidence(s)}
+    with ${
+      byEvidence
+        ? sql`${evidence(s)}, page as (${pageOf(sql`left join ev on ev.campaign_id = ini.campaign_id and ev.lead_id = ini.lead_id`)})`
+        : // Evidence costs several lookups per person: read it for the rows of this page only.
+          sql`ini as (${initialScope(s)}), page as (${pageOf(sql``)}), ${evidenceFor(s, sql`page`)}`
+    }
     select ini.campaign_id, c.name as campaign_name, ini.lead_id, l.email,
            coalesce(l.full_name, nullif(concat_ws(' ', l.first_name, l.last_name), '')) as name, l.company,
            (select y.sender_email from coldoutbox.send_intents y where y.workspace_id = ${s.workspaceId}
@@ -376,14 +412,12 @@ export async function resultContacts(
               from coldoutbox.send_intents y where y.workspace_id = ${s.workspaceId}
                and y.campaign_id = ini.campaign_id and y.lead_id = ini.lead_id and y.kind = 'campaign' and ${current('y')}) as steps,
            ev.replied_at::text as replied_at, ev.positive_at is not null as positive, coalesce(ev.bounced, false) as bounced,
-           coalesce(ev.opted_out, false) as opted_out, count(*) over ()::int as total
-      from ini
+           coalesce(ev.opted_out, false) as opted_out, ini.total
+      from page ini
       join coldoutbox.leads l on l.workspace_id = ${s.workspaceId} and l.id = ini.lead_id
       join coldoutbox.campaigns c on c.workspace_id = ${s.workspaceId} and c.id = ini.campaign_id
       left join ev on ev.campaign_id = ini.campaign_id and ev.lead_id = ini.lead_id
-     where ${where}
-     order by ini.submitted_at desc nulls last, ini.lead_id
-     limit ${pageSize} offset ${(page - 1) * pageSize}`);
+     order by ini.submitted_at desc nulls last, ini.lead_id`);
   return {
     total: rows.rows[0]?.total ?? 0,
     rows: rows.rows.map((r) => ({
@@ -417,6 +451,7 @@ export interface MailboxActivityRow {
   refused: number;
   uncertain: number;
   campaignMessages: number;
+  composeEmails: number;
   manualReplies: number;
   placementTests: number;
   humanReplies: number;
@@ -443,6 +478,7 @@ export async function mailboxActivity(
     refused: number;
     uncertain: number;
     campaign: number;
+    manual: number;
     replies_sent: number;
     tests: number;
     human: number;
@@ -475,6 +511,7 @@ export async function mailboxActivity(
            (select count(*)::int from att where att.mailbox_id = q.mailbox_id and att.outcome = 'refused') as refused,
            (select count(*)::int from att where att.mailbox_id = q.mailbox_id and att.outcome = 'unknown') as uncertain,
            (select count(*)::int from att where att.mailbox_id = q.mailbox_id and att.outcome = 'accepted' and att.kind = 'campaign') as campaign,
+           (select count(*)::int from att where att.mailbox_id = q.mailbox_id and att.outcome = 'accepted' and att.kind = 'manual') as manual,
            (select count(*)::int from att where att.mailbox_id = q.mailbox_id and att.outcome = 'accepted' and att.kind = 'reply') as replies_sent,
            (select count(*)::int from att where att.mailbox_id = q.mailbox_id and att.outcome = 'accepted' and att.kind = 'placement_test') as tests,
            (select count(*)::int from inb where inb.mailbox_id = q.mailbox_id and inb.auto_kind is null and inb.from_lead) as human,
@@ -494,10 +531,59 @@ export async function mailboxActivity(
     refused: r.refused,
     uncertain: r.uncertain,
     campaignMessages: r.campaign,
+    composeEmails: r.manual,
     manualReplies: r.replies_sent,
     placementTests: r.tests,
     humanReplies: r.human,
     automaticReplies: r.automatic,
     deliveryReports: r.reports,
+  }));
+}
+
+/** Daily totals for the Results trend, in one pass: the same counts mailboxActivity shows, by UTC day. */
+export async function activityByDay(
+  tx: Transaction,
+  input: { workspaceId: string; from: string; to: string; mailboxId: string | null },
+): Promise<{ day: string; accepted: number; refused: number; humanReplies: number; automaticReplies: number }[]> {
+  const sentFrom = input.mailboxId ? sql`and i.mailbox_id = ${input.mailboxId}` : sql``;
+  const receivedBy = input.mailboxId ? sql`and m.mailbox_id = ${input.mailboxId}` : sql``;
+  const rows = await tx.execute<{
+    day: string;
+    accepted: number;
+    refused: number;
+    human: number;
+    automatic: number;
+  }>(sql`
+    with att as (
+      select (a.finished_at at time zone 'UTC')::date as day,
+             count(*) filter (where a.outcome = 'accepted')::int as accepted,
+             count(*) filter (where a.outcome = 'refused')::int as refused
+        from coldoutbox.send_attempts a
+        join coldoutbox.send_intents i on i.workspace_id = a.workspace_id and i.id = a.intent_id
+       where a.workspace_id = ${input.workspaceId} and a.finished_at >= ${input.from}::timestamptz
+         and a.finished_at < ${input.to}::timestamptz ${sentFrom}
+       group by 1
+    ),
+    inb as (
+      select (m.received_at at time zone 'UTC')::date as day,
+             count(*) filter (where m.auto_kind is null and exists (select 1 from coldoutbox.conversation_leads cl
+               where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id))::int as human,
+             count(*) filter (where m.auto_kind in ('out_of_office', 'auto_reply'))::int as automatic
+        from coldoutbox.mail_messages m
+       where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.removed_at is null
+         and m.received_at >= ${input.from}::timestamptz and m.received_at < ${input.to}::timestamptz ${receivedBy}
+       group by 1
+    )
+    select coalesce(att.day, inb.day)::text as day, coalesce(att.accepted, 0) as accepted,
+           coalesce(att.refused, 0) as refused, coalesce(inb.human, 0) as human,
+           coalesce(inb.automatic, 0) as automatic
+      from att full join inb on att.day = inb.day
+     order by 1`);
+  return rows.rows.map((r) => ({
+    day: r.day,
+    accepted: r.accepted,
+    refused: r.refused,
+    humanReplies: r.human,
+    automaticReplies: r.automatic,
   }));
 }

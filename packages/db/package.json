@@ -2,6 +2,7 @@
   "name": "@coldoutbox/db",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "PostgreSQL schema, migrations, transactions, queries and the pg-boss job queue.",
   "type": "module",
   "exports": {

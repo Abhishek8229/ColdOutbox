@@ -157,6 +157,8 @@ beforeAll(async () => {
   expect(saved.statusCode, saved.body).toBe(200);
   const permission = await call('POST', `${base()}/permissions`, {
     allMissing: true,
+    audienceDigest: (await call('GET', `${base()}/checks`)).json<{ permissionTargets: { digest: string } }>()
+      .permissionTargets.digest,
     basis: 'assessed',
     reference: 'Synthetic attribution test',
   });
@@ -331,5 +333,60 @@ describe('campaign attribution on', () => {
       [tampered?.id],
     );
     expect(row).toEqual({ status: 'held', reason: 'website_link_changed' });
+  });
+});
+
+describe('a first email without the link', () => {
+  it('is incomplete while attribution is on, as the requirement says a missing link holds', async () => {
+    const lead = await call('POST', ws('/leads'), { email: 'nolink@person.test', fields: { firstName: 'Noa' } });
+    const created = await call('POST', ws('/campaigns'), { name: 'No link' });
+    campaignId = campaignDetail.parse(created.json()).id;
+    const d = await detail();
+    await call('POST', `${base()}/audience`, {
+      expectedRevision: d.revision,
+      addLeadIds: [lead.json<{ id: string }>().id],
+    });
+    const saved = await save((next) => {
+      next.senders.mailboxIds = [box[BOXES[0]] ?? ''];
+      next.sequence.followUps = 0;
+      next.sequence.initial = { subject: 'Hello', body: 'Hi {{first_name}}, a note without a link.' };
+      next.attribution = { ...next.attribution, enabled: true };
+    });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const s = await draft(lead.json<{ id: string }>().id);
+    expect(s.s.missing.map((m) => m.field)).toContain('website_link_missing');
+  });
+});
+
+describe('a long but allowed link', () => {
+  it('saves at every length up to the limit, with its activity entry', async () => {
+    for (const length of [120, 200, 290, 300]) {
+      const base = 'https://portfolio.example/';
+      const ref = '?ref=long-code';
+      const url = `${base}${'p'.repeat(length - base.length - ref.length)}${ref}`;
+      expect(url).toHaveLength(length);
+      const saved = await setLink(BOXES[0], url);
+      expect(saved.statusCode, `${String(length)}: ${saved.body}`).toBe(200);
+    }
+  });
+});
+
+describe('a code a mailbox has used', () => {
+  it('stays with that mailbox, so its past visits never move', async () => {
+    const set = (mailbox: string, code: string) => call('PUT', ws(`/website/codes/${box[mailbox] ?? ''}`), { code });
+    // The earlier test left a 300-character link: a longer code would not fit it.
+    expect((await set(BOXES[0], 'a-much-longer-code')).statusCode).toBe(422);
+    expect((await setLink(BOXES[0], 'https://portfolio.example/?ref=short')).statusCode).toBe(200);
+    const one = await set(BOXES[0], 'first-code');
+    expect(one.statusCode, one.body).toBe(200);
+    expect((await set(BOXES[0], 'second-code')).statusCode).toBe(200);
+    expect((await set(BOXES[1], 'first-code')).statusCode).toBe(409);
+    expect((await setLink(BOXES[1], 'https://portfolio.example/?ref=first-code')).statusCode).toBe(409);
+    expect((await set(BOXES[0], 'first-code')).statusCode).toBe(200);
+    const owned = await admin<{ code: string }>(
+      `select code from coldoutbox.attribution_code_history where mailbox_id = $1 and code like '%-code' order by code`,
+      [box[BOXES[0]]],
+    );
+    expect(owned.map((r) => r.code)).toEqual(expect.arrayContaining(['first-code', 'second-code']));
   });
 });

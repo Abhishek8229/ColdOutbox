@@ -10,7 +10,17 @@ import type {
   ComposeScheduleInput,
   RecipientCheck,
 } from '@coldoutbox/contracts';
-import { composeBody, composeRecipient, localToUtc, scheduleInstant, wallTime } from '@coldoutbox/core';
+import {
+  PERMISSION_BASES,
+  PERMISSION_BASIS_TEXT,
+  composeBody,
+  composeRecipient,
+  localToUtc,
+  scheduleInstant,
+  wallTime,
+  type ContactBasisState,
+  type PermissionBasis,
+} from '@coldoutbox/core';
 import { checkComposeRecipient, previewCompose } from '../api.ts';
 import { errorText } from './common.tsx';
 import {
@@ -494,7 +504,7 @@ export function RecipientPanel({ check, workspaceId }: { check: RecipientCheck; 
           Last contacted <strong>{relativeText(last.at)}</strong> ({zonedText(last.at, browserZone())}) through{' '}
           {last.sender}
           {last.campaignName ? ` · campaign “${last.campaignName}”` : ` · ${last.label.toLowerCase()}`}
-          {check.contactCount > 1 ? ` · ${plural(check.contactCount, 'email')} in total` : ''}.
+          {check.contactCount > 1 ? ` · ${plural(check.contactCount, 'email')} handed to a provider in total` : ''}.
           {replied ? null : ' No reply recorded.'}
         </>
       ),
@@ -526,6 +536,12 @@ export function RecipientPanel({ check, workspaceId }: { check: RecipientCheck; 
           {check.planned.length > 1 ? `, and ${plural(check.planned.length - 1, 'more')}` : ''}.
         </>
       ),
+    });
+  if (check.otherContact)
+    items.push({
+      key: 'other',
+      tone: 'warn',
+      node: 'Contacted, replied or has email planned in a mailbox you cannot read. Check with your team before writing.',
     });
   if (lead?.priorStateText && !check.restriction)
     items.push({
@@ -851,6 +867,19 @@ function linksOf(p: ComposePreview): string[] {
   return [...new Set(p.text.match(URL_RE) ?? [])];
 }
 
+/** Why the sender may write to this person, recorded with the confirmation. */
+export interface ContactBasisInput {
+  basis: PermissionBasis;
+  reference: string;
+  reinstateWithdrawn?: boolean;
+}
+
+const CONTACT_BASIS_NEEDED: Partial<Record<ContactBasisState, string>> = {
+  missing: 'They have not written to you and no permission is recorded. Say why you may write to them.',
+  expired: 'The recorded permission is past its review date. Review it and record why you may write to them.',
+  withdrawn: 'Permission to contact this person was withdrawn earlier. Only write if something has changed.',
+};
+
 export function PreviewDialog({
   open,
   workspaceId,
@@ -871,9 +900,12 @@ export function PreviewDialog({
   confirmLabel: string;
   busy: boolean;
   error: string | null;
-  onConfirm: (preview: ComposePreview) => void;
+  onConfirm: (preview: ComposePreview, permission?: ContactBasisInput) => void;
   onClose: () => void;
 }) {
+  const [basis, setBasis] = useState<PermissionBasis | ''>('');
+  const [reference, setReference] = useState('');
+  const [agreedAgain, setAgreedAgain] = useState(false);
   const back = useRef<HTMLButtonElement>(null);
   const preview = useMutation({
     mutationFn: () => previewCompose(workspaceId, { composeId, content, schedule }),
@@ -885,7 +917,10 @@ export function PreviewDialog({
     else reset();
   }, [open, mutate, reset]);
   const p = preview.data;
-  const ready = p?.ok === true && p.fingerprint !== null && !preview.isPending;
+  const needed = p?.contactBasis?.required ? p.contactBasis.state : null;
+  const basisReady =
+    needed === null || (basis !== '' && reference.trim().length >= 3 && (needed !== 'withdrawn' || agreedAgain));
+  const ready = p?.ok === true && p.fingerprint !== null && !preview.isPending && basisReady;
   const links = useMemo(() => (p ? linksOf(p) : []), [p]);
   const main = p ? p.text.slice(0, Math.max(0, p.text.length - p.footer.length)).replace(/\s+$/, '') : '';
   return (
@@ -906,7 +941,14 @@ export function PreviewDialog({
             className="btn btn--primary"
             disabled={!ready || busy}
             onClick={() => {
-              if (p && ready) onConfirm(p);
+              if (!p || !ready) return;
+              if (needed === null || basis === '') onConfirm(p);
+              else
+                onConfirm(p, {
+                  basis,
+                  reference: reference.trim(),
+                  ...(needed === 'withdrawn' ? { reinstateWithdrawn: true } : {}),
+                });
             }}
           >
             {busy ? 'Working.' : confirmLabel}
@@ -1005,6 +1047,17 @@ export function PreviewDialog({
               ))}
             </ul>
           ) : null}
+          {needed !== null && p.ok ? (
+            <ContactBasisFields
+              state={needed}
+              basis={basis}
+              onBasis={setBasis}
+              reference={reference}
+              onReference={setReference}
+              agreedAgain={agreedAgain}
+              onAgreedAgain={setAgreedAgain}
+            />
+          ) : null}
           {p.capacity ? (
             <p className="preview-cap">
               <ShieldIcon aria-hidden />
@@ -1024,6 +1077,80 @@ export function PreviewDialog({
         </p>
       ) : null}
     </Modal>
+  );
+}
+
+function ContactBasisFields({
+  state,
+  basis,
+  onBasis,
+  reference,
+  onReference,
+  agreedAgain,
+  onAgreedAgain,
+}: {
+  state: ContactBasisState;
+  basis: PermissionBasis | '';
+  onBasis: (b: PermissionBasis | '') => void;
+  reference: string;
+  onReference: (v: string) => void;
+  agreedAgain: boolean;
+  onAgreedAgain: (v: boolean) => void;
+}) {
+  const basisId = useId();
+  const refId = useId();
+  return (
+    <fieldset className="preview-basis">
+      <legend>Why you may write to them</legend>
+      <p className="preview-basis__why">{CONTACT_BASIS_NEEDED[state]}</p>
+      <div className="field">
+        <label htmlFor={basisId}>Basis</label>
+        <select
+          id={basisId}
+          className="select"
+          value={basis}
+          required
+          onChange={(e) => {
+            onBasis(e.target.value as PermissionBasis | '');
+          }}
+        >
+          <option value="">Choose a basis</option>
+          {PERMISSION_BASES.map((b) => (
+            <option key={b} value={b}>
+              {PERMISSION_BASIS_TEXT[b].label}
+            </option>
+          ))}
+        </select>
+        {basis ? <p className="field__hint">{PERMISSION_BASIS_TEXT[basis].explanation}</p> : null}
+      </div>
+      <div className="field">
+        <label htmlFor={refId}>
+          Where the evidence is kept <span className="field__required">(Required)</span>
+        </label>
+        <input
+          id={refId}
+          className="input"
+          value={reference}
+          maxLength={300}
+          required
+          onChange={(e) => {
+            onReference(e.target.value);
+          }}
+        />
+      </div>
+      {state === 'withdrawn' ? (
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={agreedAgain}
+            onChange={(e) => {
+              onAgreedAgain(e.target.checked);
+            }}
+          />{' '}
+          They have agreed again since then, and the evidence shows it
+        </label>
+      ) : null}
+    </fieldset>
   );
 }
 

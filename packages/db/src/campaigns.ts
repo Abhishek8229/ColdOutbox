@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { ApprovalMode, PermissionBasis, SequenceStep, ShareFacts } from '@coldoutbox/core';
-import { balancedAssignment } from '@coldoutbox/core';
+import { LIST_FRESHNESS_DAYS, balancedAssignment } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { COMPANY_GROUP } from './company-group.ts';
 import { textArray } from './leads.ts';
@@ -499,7 +499,10 @@ export interface RecipientRow {
   existingConversation: boolean;
   otherCampaign: boolean;
   previousFailure: boolean;
+  freshness: 'stale' | 'unknown' | null;
   permission: 'valid' | 'expired' | 'none';
+  /** No current evidence, and an earlier entry was withdrawn: only a deliberate single decision records again. */
+  permissionWithdrawn: boolean;
 }
 
 const ACTIVE_HOLD = sql`h.released_at is null and (h.reason <> 'out_of_office' or h.until_on is null or h.until_on >= current_date)`;
@@ -580,6 +583,9 @@ export async function campaignRecipients(
   options: { leadIds?: string[] } = {},
 ): Promise<RecipientRow[]> {
   const only = options.leadIds ? sql`and e.lead_id = any(${uuidArray(options.leadIds)})` : sql``;
+  // At 12,000 people the estimated cost of the per-person checks makes PostgreSQL compile the plan first, which
+  // took longer than running it (over 700 ms of about 850 ms). Off for the rest of this transaction only.
+  await tx.execute(sql`set local jit = off`);
   const rows = await tx.execute<{
     lead_id: string;
     email: string;
@@ -618,7 +624,9 @@ export async function campaignRecipients(
     existing_conversation: boolean;
     other_campaign: boolean;
     previous_failure: boolean;
+    freshness: 'stale' | 'unknown' | null;
     permission: 'valid' | 'expired' | null;
+    had_withdrawn: boolean;
   }>(sql`
     select l.id as lead_id, l.email, l.email_hash, l.first_name, l.last_name, l.full_name, l.title, l.company,
            l.company_domain, l.website, l.city, l.region, l.country, l.location, l.industry, l.category,
@@ -645,9 +653,18 @@ export async function campaignRecipients(
            exists (select 1 from coldoutbox.recipient_events re
              where re.workspace_id = l.workspace_id and re.recipient_hash = l.email_hash
                and re.kind = 'delivery_failure') as previous_failure,
+           (select case
+              when max(s.supplier_checked_on) < current_date - ${LIST_FRESHNESS_DAYS}::int then 'stale'
+              when max(s.supplier_checked_on) is null
+                and coalesce(max(s.added_at), l.created_at) < now() - make_interval(days => ${LIST_FRESHNESS_DAYS}::int)
+                then 'unknown' end
+              from coldoutbox.lead_source_rows s
+             where s.workspace_id = l.workspace_id and s.lead_id = l.id) as freshness,
            (select case when p.review_on < current_date then 'expired' else 'valid' end
               from coldoutbox.contact_permissions p
-             where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is null) as permission
+             where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is null) as permission,
+           exists (select 1 from coldoutbox.contact_permissions p
+             where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is not null) as had_withdrawn
       from coldoutbox.campaign_enrollments e
       join coldoutbox.leads l on l.workspace_id = e.workspace_id and l.id = e.lead_id
      where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} and e.removed_at is null ${only}
@@ -691,7 +708,9 @@ export async function campaignRecipients(
     existingConversation: r.existing_conversation,
     otherCampaign: r.other_campaign,
     previousFailure: r.previous_failure,
+    freshness: r.freshness,
     permission: r.permission ?? 'none',
+    permissionWithdrawn: r.permission === null && r.had_withdrawn,
   }));
 }
 
@@ -1000,7 +1019,8 @@ export async function insertDecisions(
   campaignId: string,
   userId: string,
   decisions: NewDecision[],
-): Promise<void> {
+): Promise<string[]> {
+  const ids: string[] = [];
   for (let i = 0; i < decisions.length; i += 200) {
     const chunk = decisions.slice(i, i + 200);
     const values = chunk.map(
@@ -1009,12 +1029,55 @@ export async function insertDecisions(
         ${d.recipientEmail ?? null}, ${d.subject ?? null}, ${d.body ?? null}, ${d.audienceCount ?? null},
         ${d.note ?? null}, ${userId})`,
     );
-    await tx.execute(sql`
+    const inserted = await tx.execute<{ id: string }>(sql`
       insert into coldoutbox.campaign_decisions
         (workspace_id, campaign_id, scope, decision, mode, seq, revision, fingerprint, lead_id, step, batch_id,
          sender_email, recipient_email, subject, body, audience_count, note, decided_by)
-      values ${sql.join(values, sql`, `)}`);
+      values ${sql.join(values, sql`, `)}
+      returning id`);
+    ids.push(...inserted.rows.map((r) => r.id));
   }
+  return ids;
+}
+
+/** Record the version of every planned message that a plan approval covers. */
+export async function insertPlanDrafts(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+  decisionId: string,
+  drafts: { leadId: string; step: SequenceStep; fingerprint: string }[],
+): Promise<void> {
+  for (let i = 0; i < drafts.length; i += 5000) {
+    const rows = JSON.stringify(drafts.slice(i, i + 5000));
+    await tx.execute(sql`
+      insert into coldoutbox.campaign_plan_drafts (workspace_id, campaign_id, decision_id, lead_id, step, fingerprint)
+      select ${workspaceId}, ${campaignId}, ${decisionId}, d."leadId", d.step, d.fingerprint
+        from jsonb_to_recordset(${rows}::jsonb) as d("leadId" uuid, step text, fingerprint text)`);
+  }
+}
+
+/**
+ * The approved versions of a plan decision, keyed `lead|step`, for the given people or everyone. Null when the
+ * decision recorded none (approved before versions were recorded).
+ */
+export async function planDraftFingerprints(
+  tx: Transaction,
+  workspaceId: string,
+  decisionId: string,
+  leadIds?: string[],
+): Promise<Map<string, string> | null> {
+  const only = leadIds ? sql`and lead_id = any(${uuidArray(leadIds)})` : sql``;
+  const rows = await tx.execute<{ lead_id: string; step: string; fingerprint: string }>(sql`
+    select lead_id, step, fingerprint from coldoutbox.campaign_plan_drafts
+     where workspace_id = ${workspaceId} and decision_id = ${decisionId} ${only}`);
+  if (rows.rows.length === 0) {
+    const any = await tx.execute(sql`
+      select 1 from coldoutbox.campaign_plan_drafts
+       where workspace_id = ${workspaceId} and decision_id = ${decisionId} limit 1`);
+    if (any.rows.length === 0) return null;
+  }
+  return new Map(rows.rows.map((r) => [`${r.lead_id}|${r.step}`, r.fingerprint]));
 }
 
 export interface AckRow {
@@ -1271,4 +1334,54 @@ export async function assignVariantOnce(
      where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId}
        and experiment_id = ${input.experimentId} and lead_id = ${input.leadId}`);
   return rows.rows[0]?.variant ?? input.variant;
+}
+
+/** assignVariantOnce for many people: the variant on record per lead. */
+export async function assignVariantsOnce(
+  tx: Transaction,
+  input: {
+    workspaceId: string;
+    campaignId: string;
+    experimentId: string;
+    people: readonly { leadId: string; variant: 'a' | 'b' }[];
+  },
+): Promise<Map<string, 'a' | 'b'>> {
+  if (input.people.length === 0) return new Map();
+  const rows = JSON.stringify(input.people.map((p) => ({ lead_id: p.leadId, variant: p.variant })));
+  await tx.execute(sql`
+    insert into coldoutbox.campaign_variant_assignments (workspace_id, campaign_id, experiment_id, lead_id, variant)
+    select ${input.workspaceId}, ${input.campaignId}, ${input.experimentId}, v.lead_id, v.variant
+      from jsonb_to_recordset(${rows}::jsonb) as v(lead_id uuid, variant text)
+    on conflict (campaign_id, experiment_id, lead_id) do nothing`);
+  const stored = await tx.execute<{ lead_id: string; variant: 'a' | 'b' }>(sql`
+    select lead_id, variant from coldoutbox.campaign_variant_assignments
+     where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId}
+       and experiment_id = ${input.experimentId}
+       and lead_id = any(${textArray(input.people.map((p) => p.leadId))}::uuid[])`);
+  return new Map(stored.rows.map((r) => [r.lead_id, r.variant]));
+}
+
+/** The named source each lead first came from, with the earliest date added, largest groups first. */
+export async function leadSourceBreakdown(
+  tx: Transaction,
+  workspaceId: string,
+  leadIds: string[],
+): Promise<{ name: string; count: number; oldestAddedOn: string | null }[]> {
+  if (leadIds.length === 0) return [];
+  const rows = await tx.execute<{ name: string; n: number; oldest: string | null }>(sql`
+    with first_row as (
+      select distinct on (r.lead_id) r.lead_id, r.source_id, r.import_id, r.added_at
+        from coldoutbox.lead_source_rows r
+       where r.workspace_id = ${workspaceId} and r.lead_id = any(${textArray(leadIds)}::uuid[])
+       order by r.lead_id, r.added_at
+    )
+    select coalesce(s.name, case when f.lead_id is null then 'No source recorded'
+                                 when f.import_id is not null then 'Imported without a source name'
+                                 else 'Added by hand' end) as name,
+           count(*)::int as n, to_char(min(f.added_at), 'YYYY-MM-DD') as oldest
+      from unnest(${textArray(leadIds)}::uuid[]) as t(lead_id)
+      left join first_row f on f.lead_id = t.lead_id
+      left join coldoutbox.sources s on s.workspace_id = ${workspaceId} and s.id = f.source_id
+     group by 1 order by n desc, name limit 20`);
+  return rows.rows.map((r) => ({ name: r.name, count: r.n, oldestAddedOn: r.oldest }));
 }

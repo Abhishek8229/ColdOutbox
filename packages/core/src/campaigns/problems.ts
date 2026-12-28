@@ -77,6 +77,8 @@ const WEBSITE_LINK_TEXT: Record<string, string> = {
   [WEBSITE_LINK_FIELD]:
     'has no website link for its sending mailbox. Turn on "Use mailbox-specific website attribution" for this campaign and set up a link for the mailbox under Mailboxes, or remove the placeholder.',
   website_link_repeated: 'contains the sending mailbox’s website link more than once. Keep it once.',
+  website_link_missing:
+    'does not include {{portfolio_link}}. Add it once to the first email, or turn website attribution off for this campaign.',
   website_link_foreign:
     'contains another mailbox’s website link. Use {{portfolio_link}} so each mailbox sends its own link.',
 };

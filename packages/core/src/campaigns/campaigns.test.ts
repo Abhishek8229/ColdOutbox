@@ -285,3 +285,14 @@ describe('forecast', () => {
     expect(f.clockChanges).toContainEqual({ date: '2027-03-28', from: 'UTC+00:00', to: 'UTC+01:00' });
   });
 });
+
+describe('first-message subjects', () => {
+  it('warns about a reply or forward prefix only on a new conversation', () => {
+    const codes = (subject: string, first: boolean) =>
+      checkMessage(subject, 'A plain note.', { first }).map((f) => f.code);
+    expect(codes('Re: your application', true)).toContain('reply_style_subject');
+    expect(codes('FWD: portfolio', true)).toContain('reply_style_subject');
+    expect(codes('Regarding the role', true)).not.toContain('reply_style_subject');
+    expect(codes('Re: your application', false)).not.toContain('reply_style_subject');
+  });
+});

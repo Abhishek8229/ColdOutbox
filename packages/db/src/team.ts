@@ -1,3 +1,4 @@
+import type { ActivityAction } from '@coldoutbox/core';
 import { and, desc, eq, isNull, lt, sql } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
 import type { WorkspaceRole } from './accounts.ts';
@@ -17,7 +18,7 @@ export interface ActivityEntry {
   workspaceId: string;
   actorUserId: string | null;
   actorName: string;
-  action: string;
+  action: ActivityAction;
   reason: string;
   subjectType:
     | 'workspace'
@@ -45,10 +46,23 @@ export interface ActivityEntry {
 }
 
 /** Write one activity entry and return its ID (bulk changes link it to each lead they changed). */
+/** Shorten text to the column's limit (characters, never splitting one), marking what was cut. */
+const fit = (value: string, max: number) => {
+  // Code points, as PostgreSQL's char_length counts.
+  const chars = Array.from(value);
+  return chars.length <= max ? value : `${chars.slice(0, max - 1).join('')}…`;
+};
+
 export async function recordActivity(tx: Transaction, entry: ActivityEntry): Promise<string> {
   const [row] = await tx
     .insert(activityEvents)
-    .values({ ...entry, details: entry.details ?? {} })
+    .values({
+      ...entry,
+      reason: fit(entry.reason, 300),
+      subjectLabel: fit(entry.subjectLabel, 200),
+      actorName: fit(entry.actorName, 100),
+      details: entry.details ?? {},
+    })
     .returning({ id: activityEvents.id });
   if (!row) throw new Error('activity entry was not written');
   return row.id;

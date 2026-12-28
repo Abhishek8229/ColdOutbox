@@ -1083,6 +1083,7 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
     `${ws}/campaigns/:campaignId/ai-batch`,
     {
       preHandler: tools.requireSession,
+      bodyLimit: 64 * 1024,
       schema: {
         params: params('workspaceId', 'campaignId'),
         querystring: stepQuery,
@@ -1130,6 +1131,7 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
     `${ws}/campaigns/:campaignId/ai-batch`,
     {
       preHandler: tools.requireSession,
+      bodyLimit: 64 * 1024,
       config: { rateLimit: { max: 10, timeWindow: 60_000 } },
       schema: {
         params: params('workspaceId', 'campaignId'),

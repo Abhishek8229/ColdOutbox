@@ -115,6 +115,12 @@ export async function syncUntilIdle(deps: MailboxSyncDeps, workspaceId: string, 
 }
 
 /** A CSV of leads at the given addresses, for the import route. */
-export function leadsCsv(rows: { email: string; name?: string; company?: string }[]): string {
-  return ['Email,Name,Company', ...rows.map((r) => `${r.email},${r.name ?? ''},${r.company ?? ''}`)].join('\n');
+export function leadsCsv(
+  rows: { email: string; name?: string; company?: string }[],
+  options: { contacted?: boolean } = {},
+): string {
+  // Mail sync keeps a lead's messages only after outreach to them; a 'Contacted' status records that history.
+  const header = options.contacted ? 'Email,Name,Company,Status' : 'Email,Name,Company';
+  const status = options.contacted ? ',Contacted' : '';
+  return [header, ...rows.map((r) => `${r.email},${r.name ?? ''},${r.company ?? ''}${status}`)].join('\n');
 }
