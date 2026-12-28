@@ -504,7 +504,7 @@ export function RecipientPanel({ check, workspaceId }: { check: RecipientCheck; 
           Last contacted <strong>{relativeText(last.at)}</strong> ({zonedText(last.at, browserZone())}) through{' '}
           {last.sender}
           {last.campaignName ? ` · campaign “${last.campaignName}”` : ` · ${last.label.toLowerCase()}`}
-          {check.contactCount > 1 ? ` · ${plural(check.contactCount, 'email')} in total` : ''}.
+          {check.contactCount > 1 ? ` · ${plural(check.contactCount, 'email')} handed to a provider in total` : ''}.
           {replied ? null : ' No reply recorded.'}
         </>
       ),

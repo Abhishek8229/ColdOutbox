@@ -524,7 +524,8 @@ export async function recipientHistory(
       left join coldoutbox.compose_emails ce on ce.workspace_id = i.workspace_id and ce.intent_id = i.id
      where i.workspace_id = ${workspaceId} and i.email_hash = ${emailHash} and i.kind in ('campaign', 'reply', 'manual')
        and i.status in ('submitting', 'accepted', 'sent', 'unknown', 'scheduled', 'held', 'waiting')
-     order by i.updated_at desc limit 50`);
+     -- Every row: totals and the next planned message are read from them.
+     order by i.updated_at desc`);
   const all = intents.rows.map((r): RecipientContact => ({
     intentId: r.id,
     mailboxId: r.mailbox_id,

@@ -659,3 +659,27 @@ describe('results for someone written to twice', () => {
     expect((await world.ok('GET', `/results?campaignId=${second.id}`)).people.optedOut).toBe(0);
   });
 });
+
+describe('contact history totals', () => {
+  it('counts every email and the next planned one, past fifty rows', async () => {
+    const lead = await world.addLead('many@history-co.test', { firstName: 'Max' });
+    const c = await world.campaign({ name: 'History', leadIds: [lead], followUps: 0 });
+    await world.run(c.base);
+    await world.sendInitial(c.id, lead);
+    await world.arrange(
+      `insert into coldoutbox.send_intents
+         (workspace_id, kind, mailbox_id, sender_email, sender_domain, recipient_email, email_hash, subject, body,
+          status, submitted_at, sent_at, due_at, simulated, operation_key)
+       select workspace_id, 'manual', mailbox_id, sender_email, sender_domain, recipient_email, email_hash, 'Older', 'x',
+              case when g <= 60 then 'sent' else 'scheduled' end,
+              case when g <= 60 then now() - g * interval '1 day' end,
+              case when g <= 60 then now() - g * interval '1 day' end,
+              case when g > 60 then now() + g * interval '1 day' end, simulated, 'history-' || g
+         from coldoutbox.send_intents, generate_series(1, 62) g where lower(recipient_email) = 'many@history-co.test'`,
+    );
+    const check = await world.ok('POST', '/compose/recipient', { recipient: 'many@history-co.test' });
+    expect(check.contactCount).toBe(61);
+    expect(check.planned[0].at).not.toBeNull();
+    expect(Date.parse(check.planned[0].at as string)).toBeLessThan(Date.now() + 62 * 86_400_000);
+  });
+});
