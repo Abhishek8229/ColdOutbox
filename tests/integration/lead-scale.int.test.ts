@@ -193,22 +193,24 @@ describe('12,000 synthetic rows', () => {
     await importFile(b.browser, b.ws, leadFile(2_000, 'campaign', { seed: 3 }).text, { name: 'b.csv' });
     t = performance.now();
     expect((await confirm(a.browser, a.ws, uploaded)).statusCode).toBe(202);
-    const readsDuringImport: number[] = [];
-    let overlapping = 0;
+    // Reads that started and finished while the import ran are measured apart from reads made once it was done.
+    const overlapReads: number[] = [];
+    const idleReads: number[] = [];
     const state = { importing: true };
+    let importMs = 0;
     const importDone = waitForImport(a.browser, a.ws, uploaded.id).finally(() => {
+      importMs = performance.now() - t;
       state.importing = false;
     });
-    while (state.importing || readsDuringImport.length < 20) {
+    while (state.importing || idleReads.length < 20) {
       const s = performance.now();
       const during = state.importing;
       await queryLeads(b.browser, b.ws, { search: 'org', sort: 'company', pageSize: 50 });
-      readsDuringImport.push(performance.now() - s);
-      if (during && state.importing) overlapping += 1;
-      if (readsDuringImport.length > 400) break;
+      const ms = performance.now() - s;
+      if (during && state.importing) overlapReads.push(ms);
+      else if (!during) idleReads.push(ms);
     }
     const done = await importDone;
-    const importMs = performance.now() - t;
     expect(done.status).toBe('completed');
     expect(done.summary?.created).toBe(file.distinct);
 
@@ -350,15 +352,16 @@ describe('12,000 synthetic rows', () => {
       importWorkerMs: done.summary?.durationMs,
       readP50Ms: Math.round(percentile(reads, 50)),
       readP95Ms: Math.round(percentile(reads, 95)),
-      otherWorkspaceReadP95Ms: Math.round(percentile(readsDuringImport, 95)),
-      otherWorkspaceReads: readsDuringImport.length,
+      readDuringImportP95Ms: Math.round(percentile(overlapReads, 95)),
+      readsDuringImport: overlapReads.length,
+      readAfterImportP95Ms: Math.round(percentile(idleReads, 95)),
+      readsAfterImport: idleReads.length,
       facetsMs: Math.round(facetsMs),
       bulkSetStageMs: Math.round(bulkMs),
       exportMs: Math.round(exportMs),
       exportStreamMs: exportHeap.ms,
       exportHeapGrowthMb: exportHeap.heapGrowthMb,
       exportBytesMb: exportHeap.mb,
-      overlappingReads: overlapping,
       peakRssMb: Math.round(Math.max(...memory) / 1_048_576),
     };
     console.log(`S02 scale result: ${JSON.stringify(result)}`);
@@ -366,9 +369,10 @@ describe('12,000 synthetic rows', () => {
     // measured host. CI ceilings are wider so a slow shared runner does not fail a healthy build.
     expect(previewMs).toBeLessThan(60_000);
     expect(percentile(reads, 95)).toBeLessThan(1_000);
-    expect(percentile(readsDuringImport, 95)).toBeLessThan(1_500);
     // The other workspace really read while this import ran, not only after it.
-    expect(overlapping).toBeGreaterThanOrEqual(3);
+    expect(overlapReads.length).toBeGreaterThanOrEqual(3);
+    expect(percentile(overlapReads, 95)).toBeLessThan(1_500);
+    expect(percentile(idleReads, 95)).toBeLessThan(1_500);
     expect(facetsMs).toBeLessThan(3_000);
     expect(bulkMs).toBeLessThan(15_000);
     expect(exportMs).toBeLessThan(15_000);
