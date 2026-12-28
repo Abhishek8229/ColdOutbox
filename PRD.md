@@ -59,7 +59,7 @@ The inbox then becomes the daily work area. A reply cancels outstanding follow-u
 | 2 follow-ups | 3 | Initial email, Follow-up 1, then Follow-up 2. |
 
 - The user chooses during campaign setup. The choice belongs to the campaign revision, never to a lead, so the same lead can sit in campaigns with different choices over time without overlapping outreach (1.11).
-- Follow-up 1 and Follow-up 2 are separate steps, each with its own draft, approval, schedule and status. Follow-up 2 is never planned, approved or sent before Follow-up 1 has been sent and observed in the original conversation. If Follow-up 1 is cancelled, held or uncertain, Follow-up 2 cannot proceed.
+- Follow-up 1 and Follow-up 2 are separate steps, each with its own draft, approval, schedule and status. Follow-up 2 is never scheduled or sent before Follow-up 1 has been sent and observed in the original conversation. Its text can be approved earlier, after Follow-up 1 is approved; approving a text never starts a step. If Follow-up 1 is cancelled, held or uncertain, Follow-up 2 cannot proceed.
 - A reply, bounce, opt-out, stop, out-of-office hold or uncertain send cancels or holds every remaining step for that contact. Changing the choice on an approved campaign changes the plan and returns it for approval.
 - Lead records keep imported outreach history for the initial email, Follow-up 1 and Follow-up 2 separately as historical evidence. History never schedules a step.
 
