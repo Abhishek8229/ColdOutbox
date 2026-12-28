@@ -1360,6 +1360,8 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     `${one}/audience/review`,
     {
       preHandler: tools.requireSession,
+      // Up to 5,000 lead IDs, the most the request accepts.
+      bodyLimit: 256 * 1024,
       schema: {
         params: campaignParams,
         body: jsonInput(audienceSource),
@@ -1418,6 +1420,8 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     `${one}/audience`,
     {
       preHandler: tools.requireSession,
+      // Two lists of up to 5,000 IDs and two of up to 1,000.
+      bodyLimit: 640 * 1024,
       schema: {
         params: campaignParams,
         body: jsonInput(audienceUpdateRequest),

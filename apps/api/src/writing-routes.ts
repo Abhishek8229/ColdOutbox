@@ -580,6 +580,7 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
     `${one}/writing/apply`,
     {
       preHandler: tools.requireSession,
+      bodyLimit: 64 * 1024,
       config: { rateLimit: { max: 20, timeWindow: 60_000 } },
       schema: {
         params: params('workspaceId', 'campaignId'),

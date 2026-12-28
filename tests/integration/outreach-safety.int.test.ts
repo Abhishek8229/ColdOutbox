@@ -610,3 +610,19 @@ describe('list freshness', () => {
     expect([count('address_age_unknown'), count('address_check_old')]).toEqual([1, 1]);
   });
 });
+
+describe('large selections', () => {
+  it('accepts as many IDs as each request allows, without a 413', async () => {
+    const lead = await world.addLead('limits@size-co.test', { firstName: 'Ida' });
+    const c = await world.campaign({ name: 'Sizes', leadIds: [lead] });
+    const d = await world.ok('GET', c.base);
+    const many = (n: number) => Array.from({ length: n }, () => randomUUID());
+    const review = await world.call('POST', `${c.base}/audience/review`, { leadIds: many(5000) });
+    expect(review.status, JSON.stringify(review.body).slice(0, 200)).toBe(200);
+    const update = await world.call('POST', `${c.base}/audience`, {
+      expectedRevision: d.revision,
+      removeLeadIds: many(1000),
+    });
+    expect(update.status, JSON.stringify(update.body).slice(0, 200)).toBe(200);
+  });
+});
