@@ -191,3 +191,17 @@ describe('reply labels (2.11) and company research (2.10)', () => {
     expect(page.facts).toEqual(['Example Co builds scheduling software for small clinics across the region.']);
   });
 });
+
+describe('hiring claims and attributed drafts', () => {
+  const claim = '{"subject":"Hello","body":"I saw you are hiring backend engineers for an open role."}';
+  it('never treats the sender’s own job search as evidence of an opening', () => {
+    expect(parseDraftOutput(claim, request({ purpose: 'Job search outreach' }))).toEqual({
+      ok: false,
+      problem: 'unsupported_claim',
+    });
+    expect(parseDraftOutput(claim, request({ brief: 'I am looking for my first job after graduating.' }))).toEqual({
+      ok: false,
+      problem: 'unsupported_claim',
+    });
+  });
+});
