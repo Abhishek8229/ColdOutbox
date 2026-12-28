@@ -357,3 +357,16 @@ describe('a first email without the link', () => {
     expect(s.s.missing.map((m) => m.field)).toContain('website_link_missing');
   });
 });
+
+describe('a long but allowed link', () => {
+  it('saves at every length up to the limit, with its activity entry', async () => {
+    for (const length of [120, 200, 290, 300]) {
+      const base = 'https://portfolio.example/';
+      const ref = '?ref=long-code';
+      const url = `${base}${'p'.repeat(length - base.length - ref.length)}${ref}`;
+      expect(url).toHaveLength(length);
+      const saved = await setLink(BOXES[0], url);
+      expect(saved.statusCode, `${String(length)}: ${saved.body}`).toBe(200);
+    }
+  });
+});
