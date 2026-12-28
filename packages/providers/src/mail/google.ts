@@ -526,17 +526,20 @@ export function openGmailSender(
       } catch (error) {
         const e = classifyGoogleError(error, 'api');
         const status = e.status;
-        // An explicit 4xx answer is a refusal; anything else may have gone out.
+        // An explicit 4xx answer is a refusal; anything else may have gone out. A rate limit (429, or 403 with a
+        // rate-limit reason) is a temporary refusal, not lost permission.
         const kind =
           status === 400
             ? 'invalid_recipient'
-            : status === 401 || status === 403
-              ? 'permission_missing'
-              : e.kind === 'rate_limited'
-                ? 'rate_limited'
+            : (status === 429 || status === 403) && e.kind === 'rate_limited'
+              ? 'rate_limited'
+              : status === 401 || status === 403
+                ? 'permission_missing'
                 : status !== null && status >= 400 && status < 500
                   ? 'refused'
-                  : e.kind;
+                  : e.kind === 'rate_limited'
+                    ? 'unavailable'
+                    : e.kind;
         throw new MailSendError(kind, 'submit', { status, retryAfterSeconds: e.retryAfterSeconds });
       }
     },

@@ -3,6 +3,7 @@ import {
   DISPATCH_REASON_TEXT,
   OPT_OUT_FOOTER,
   PRE_SUBMIT_RETRY_SECONDS,
+  RATE_LIMIT_RETRY_SECONDS,
   SAFETY_RULE,
   SUBMITTING_STALE_SECONDS,
   activityReason,
@@ -1075,11 +1076,35 @@ export async function dispatchIntent(
     const kind = isMailSendError(error) ? error.kind : 'unexpected';
     const cls = isMailSendError(error) ? classifySendFailure(kind, 'submit') : 'unknown';
     log.warn({ kind, outcome: cls }, 'submission did not succeed');
+    // An explicit temporary limit: the provider took nothing, so the same message is tried again later.
+    if (isMailSendError(error) && kind === 'rate_limited') {
+      const failures = intent.preSubmitFailures + 1;
+      const delay = RATE_LIMIT_RETRY_SECONDS[failures - 1];
+      if (delay !== undefined) {
+        const wait = Math.max(delay, error.retryAfterSeconds ?? 0) * 1000;
+        await back(kind, { status: 'scheduled', dueAt: new Date(now() + wait) }, failures);
+        return 'not_submitted';
+      }
+      // Still limited after every wait: hold this message (nothing is cancelled) and the mailbox.
+      await back(kind, { status: 'held', reason: 'send_unavailable' }, failures);
+      await withDbContext(db, { workspaceId }, async (tx) => {
+        await holdMailboxForRestriction(tx, workspaceId, intent.senderEmail, kind);
+        await notify(tx, workspaceId, {
+          kind: 'send_refused',
+          severity: 'warning',
+          title: 'The provider keeps limiting a mailbox',
+          body: 'Nothing was sent. The mailbox is on hold; release it in Protection once the provider’s limit has passed.',
+          link: `/w/${workspaceId}/protection`,
+          dedupeKey: `limited:${intentId}`,
+        });
+      });
+      return 'held';
+    }
     await withDbContext(db, { workspaceId }, async (tx) => {
       await persistCredential(tx);
       if (cls === 'refused') {
         await recordNotAccepted(tx, { workspaceId, intentId, attemptId, outcome: 'refused', errorKind: kind });
-        if (kind === 'rate_limited' || kind === 'refused' || kind === 'permission_missing')
+        if (kind === 'refused' || kind === 'permission_missing')
           await holdMailboxForRestriction(tx, workspaceId, intent.senderEmail, kind);
         if (intent.campaignId && intent.leadId)
           await cancelOpenSteps(tx, {
@@ -1092,7 +1117,7 @@ export async function dispatchIntent(
           kind: 'send_refused',
           severity: 'warning',
           title: 'The provider refused a message',
-          body: `Nothing was sent (${kind.replace(/_/g, ' ')}). ${kind === 'rate_limited' ? 'The mailbox is on hold for a provider restriction; work is never moved to another mailbox.' : 'Check the recipient and the mailbox.'}`,
+          body: `Nothing was sent (${kind.replace(/_/g, ' ')}). Check the recipient and the mailbox.`,
           link: intent.campaignId
             ? `/w/${workspaceId}/campaigns/${intent.campaignId}/sending?status=failed`
             : intent.kind === 'manual'

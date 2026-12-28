@@ -566,3 +566,28 @@ describe('deliverability readiness', () => {
     );
   });
 });
+
+describe('a temporary provider send limit', () => {
+  it('tries the same message again later, without cancelling follow-ups or blaming permission', async () => {
+    const lead = await world.addLead('limited@rate-co.test', { firstName: 'Ray' });
+    const c = await world.campaign({ name: 'Rate limit', leadIds: [lead], mailboxes: ['two@alpha.test'] });
+    await world.run(c.base);
+    const initial = await world.intent(c.id, lead, 'initial');
+    const userLimit = {
+      error: { code: 403, errors: [{ reason: 'userRateLimitExceeded', message: 'Simulated' }] },
+    };
+    world.sim.fail('google', /messages\/send/, 429, 1, 1);
+    expect(await world.dispatchNow(initial.id)).toBe('not_submitted');
+    world.sim.fail('google', /messages\/send/, 403, 1, undefined, userLimit);
+    expect(await world.dispatchNow(initial.id)).toBe('not_submitted');
+    expect(await world.intent(c.id, lead, 'initial')).toMatchObject({ status: 'scheduled' });
+    expect((await world.intent(c.id, lead, 'follow_up_1')).status).not.toBe('cancelled');
+    expect(
+      await world.sql(
+        `select count(*)::int as n from coldoutbox.protection_holds where reason = 'provider_restriction'`,
+      ),
+    ).toEqual([{ n: 0 }]);
+    expect(await world.dispatchNow(initial.id)).toBe('accepted');
+    expect(world.submissions('limited@rate-co.test')).toBe(1);
+  });
+});

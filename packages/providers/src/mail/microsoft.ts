@@ -547,11 +547,12 @@ export function openGraphSender(client: MicrosoftClient, endpoints: MicrosoftEnd
             ? 'invalid_recipient'
             : res.status === 401 || res.status === 403
               ? 'permission_missing'
-              : e.kind === 'rate_limited'
+              : res.status === 429
                 ? 'rate_limited'
                 : res.status < 500
                   ? 'refused'
-                  : e.kind;
+                  : // A 5xx may have gone out, even with a Retry-After.
+                    'unavailable';
         throw new MailSendError(kind, 'submit', { status: res.status, retryAfterSeconds: e.retryAfterSeconds });
       }
       return { providerMessageId: null, providerThreadId: null, internetMessageId: m.messageId };

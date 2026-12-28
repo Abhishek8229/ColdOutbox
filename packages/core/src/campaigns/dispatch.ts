@@ -387,6 +387,12 @@ export function classifySendFailure(kind: string, phase: 'before_submit' | 'subm
 /** Retries allowed for a failure before submission, with their delays. */
 export const PRE_SUBMIT_RETRY_SECONDS = [60, 300, 900] as const;
 
+/**
+ * Waits after the provider's explicit temporary send limit (nothing was taken), before trying the same message
+ * again. A longer Retry-After wins. When these run out the message is held and the mailbox put on hold.
+ */
+export const RATE_LIMIT_RETRY_SECONDS = [900, 3600, 10_800] as const;
+
 /** A submission without an outcome after this long (a crash or lost response) becomes uncertain. */
 export const SUBMITTING_STALE_SECONDS = 300;
 
