@@ -2,6 +2,7 @@
   "name": "@coldoutbox/web",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Browser app. Displays server decisions; holds no secrets and calculates no permissions.",
   "type": "module",
   "scripts": {

@@ -2,6 +2,7 @@
   "name": "@coldoutbox/contracts",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Request and response schemas shared by the API and the web app.",
   "type": "module",
   "exports": {

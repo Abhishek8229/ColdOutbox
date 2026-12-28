@@ -74,7 +74,9 @@ ENV NODE_ENV=production \
     API_HOST=0.0.0.0 \
     API_PORT=4310 \
     BACKUP_DIR=/backups
+COPY LICENSE ./
 LABEL org.opencontainers.image.title="ColdOutbox" \
+      org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.description="Cold email made simple. Self-hosted API, worker and operator tools." \
       org.opencontainers.image.source="https://github.com/Abhishek8229/ColdOutbox" \
       org.opencontainers.image.version="${COLDOUTBOX_VERSION}"

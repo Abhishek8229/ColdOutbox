@@ -2,6 +2,7 @@
   "name": "@coldoutbox/providers",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Small provider adapters with normalized results: Google ID tokens, DNS, and Google Workspace and Microsoft 365 mailboxes.",
   "type": "module",
   "exports": {

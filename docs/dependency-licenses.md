@@ -1,6 +1,6 @@
 # Dependency licences and notices
 
-**Status (S09, December 2026).** ColdOutbox itself has **no licence yet**. Apache-2.0 is proposed and waits for the owner's decision ([ARCHITECTURE.md](../ARCHITECTURE.md#reproducible-performance-and-recovery-rehearsal)). Until a licence is published, normal copyright applies and nobody may reuse the code. This page records what the third-party software in a ColdOutbox installation is licensed under, so the owner can make that decision and an operator knows what they ship. It is an inventory, not legal advice.
+ColdOutbox itself is released under the [MIT License](../LICENSE), Copyright (c) 2026 Abhishek Kumar Tiwari. That licence covers ColdOutbox's own code only: the third-party software in an installation keeps its own licence and notices. This page records those licences so an operator knows what they ship. It is an inventory, not legal advice.
 
 ## How the inventory was made
 
@@ -47,4 +47,4 @@ Run both again after every dependency change and before a release.
 
 - No copyleft licence applies to code that is linked into ColdOutbox. BusyBox (GPL-2.0) is a separate program in the base image; its source is available from Alpine Linux.
 - MIT, ISC, BSD and BlueOak require keeping their copyright and licence notices. Apache-2.0 also requires keeping any `NOTICE` file the package ships. OFL-1.1 fonts may be bundled but not sold on their own.
-- Before publishing images or a public release, the owner decides the ColdOutbox licence and publishes a notices file generated from the commands above (`pnpm licenses list` prints each package's licence text location). That remains an open release task (see [PROGRESS.md](../PROGRESS.md)).
+- Before publishing images or a public release, publish a notices file generated from the commands above (`pnpm licenses list` prints each package's licence text location). That remains an open release task (see [PROGRESS.md](../PROGRESS.md)).

@@ -2,6 +2,7 @@
   "name": "@coldoutbox/worker",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Background worker: processes queued jobs. No public listener.",
   "type": "module",
   "scripts": {

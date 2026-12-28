@@ -2,6 +2,7 @@
   "name": "@coldoutbox/core",
   "version": "0.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Pure business rules: roles, permissions, invitations and workspace membership. No I/O.",
   "type": "module",
   "sideEffects": false,
