@@ -799,8 +799,11 @@ export const getScheduleLoad = (workspaceId: string, campaignId: string, timeZon
     `/workspaces/${workspaceId}/campaigns/${campaignId}/schedule-load?timeZone=${encodeURIComponent(timeZone)}`,
     scheduleLoad,
   );
-export const getApprovalsOverview = (workspaceId: string) =>
-  request(`/workspaces/${workspaceId}/approvals`, approvalsOverview);
+export const getApprovalsOverview = (workspaceId: string, campaignId: string | null = null) =>
+  request(
+    `/workspaces/${workspaceId}/approvals${campaignId ? `?campaign=${encodeURIComponent(campaignId)}` : ''}`,
+    approvalsOverview,
+  );
 
 // Sending, emergency stop, notifications, replies, handoff and placement tests (S06).
 // The worker sends; these calls only record decisions and requests.

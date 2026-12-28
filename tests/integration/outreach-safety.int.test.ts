@@ -711,3 +711,14 @@ describe('import retention', () => {
     ).toEqual([{ status: 'cancelled', rows: 0 }]);
   });
 });
+
+describe('approvals for an older campaign', () => {
+  it('opens one outside the twenty most recent', async () => {
+    const oldest = await world.ok('POST', '/campaigns', { name: 'Oldest approvals', approvalMode: 'individual' });
+    for (let i = 0; i < 20; i += 1)
+      await world.ok('POST', '/campaigns', { name: `Later ${String(i)}`, approvalMode: 'individual' });
+    const ids = async (path: string) => ((await world.ok('GET', path)).campaigns as { id: string }[]).map((c) => c.id);
+    expect(await ids('/approvals')).not.toContain(oldest.id);
+    expect(await ids(`/approvals?campaign=${String(oldest.id)}`)).toContain(oldest.id);
+  });
+});

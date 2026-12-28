@@ -2237,7 +2237,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
   );
 
   // Every campaign's approval work at a glance.
-  app.get<{ Params: { workspaceId: string } }>(
+  app.get<{ Params: { workspaceId: string }; Querystring: { campaign?: string } }>(
     `${API_PREFIX}/workspaces/:workspaceId/approvals`,
     {
       preHandler: tools.requireSession,
@@ -2246,7 +2246,12 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const out = [];
-        for (const campaign of (await listCampaigns(tx, access.workspaceId, false)).slice(0, 20)) {
+        const all = await listCampaigns(tx, access.workspaceId, false);
+        // The most recent campaigns, and the one asked for when it is older than those.
+        const shown = all.slice(0, 20);
+        const asked = all.find((c) => c.id === request.query.campaign);
+        if (asked && !shown.includes(asked)) shown.push(asked);
+        for (const campaign of shown) {
           const ctx = await loadContext(tx, campaign);
           const evaluated = (await evaluate(tx, ctx)).filter((r) => r.eligibility.status !== 'blocked');
           let awaiting = 0;
