@@ -330,6 +330,13 @@
       "when": 1798320779544,
       "tag": "0046_mailbox_website_links",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1798446103358,
+      "tag": "0047_refusal_replaces_weaker_entry",
+      "breakpoints": true
     }
   ]
 }

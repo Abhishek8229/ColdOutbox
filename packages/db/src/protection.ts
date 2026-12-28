@@ -14,6 +14,7 @@ import {
 import type { Transaction } from './client.ts';
 import { emailHash, textArray } from './leads.ts';
 import { dismissHash } from './mail-sync.ts';
+import { stopPendingOutreach } from './sending.ts';
 import { recordActivity } from './team.ts';
 
 /**
@@ -192,7 +193,7 @@ export type RecipientSignal =
   | { kind: 'delivery_failure'; recipient: string | null; verdict: FailureVerdict }
   | { kind: 'out_of_office'; recipient: string; returnOn: string | null }
   | { kind: 'auto_reply'; recipient: string }
-  | { kind: 'stop_request'; recipient: string };
+  | { kind: 'stop_request'; recipient: string; explicit: boolean };
 
 export interface SignalInput {
   mailboxId: string;
@@ -226,6 +227,7 @@ async function leadsWithHash(tx: Transaction, workspaceId: string, hash: string)
  * - temporary delay or unclear result: the recipient is held
  * - sender restriction: the sending mailbox or its domain is held
  * - out-of-office reply: the recipient is held until the return date it states
+ * - explicit request to stop: the address joins the do-not-contact list for good and queued work stops
  * - possible stop request: the recipient is held for a person to confirm
  */
 export async function recordSignal(tx: Transaction, workspaceId: string, input: SignalInput): Promise<SignalOutcome> {
@@ -306,7 +308,10 @@ export async function recordSignal(tx: Transaction, workspaceId: string, input: 
   } else if (s.kind === 'out_of_office' && hash) {
     await hold('lead', hash, 'out_of_office', { untilOn: s.returnOn });
   } else if (s.kind === 'stop_request' && hash) {
-    await hold('lead', hash, 'opt_out_review');
+    if (s.explicit) {
+      outcome.suppressed = await recordRefusal(tx, { workspaceId, emailHash: hash, eventId });
+      await stopPendingOutreach(tx, workspaceId, hash);
+    } else await hold('lead', hash, 'opt_out_review');
   }
 
   const leadIds = hash ? await leadsWithHash(tx, workspaceId, hash) : [];
@@ -318,13 +323,17 @@ export async function recordSignal(tx: Transaction, workspaceId: string, input: 
           effect,
         )
       : s.kind === 'stop_request'
-        ? activityReason.holdCreatedAutomatically(HOLD_SCOPE_LABELS.lead, HOLD_TEXT.opt_out_review.label)
+        ? s.explicit
+          ? activityReason.refusalReceived()
+          : activityReason.holdCreatedAutomatically(HOLD_SCOPE_LABELS.lead, HOLD_TEXT.opt_out_review.label)
         : activityReason.autoReply(s.kind === 'out_of_office', s.kind === 'out_of_office' ? s.returnOn : null);
   const action =
     s.kind === 'delivery_failure'
       ? 'delivery.failure_recorded'
       : s.kind === 'stop_request'
-        ? 'hold.created'
+        ? s.explicit
+          ? 'lead.opt_out_confirmed'
+          : 'hold.created'
         : 'lead.auto_reply_recorded';
   const correlationId = `mail-${eventId.slice(0, 8)}`;
   if (leadIds.length > 0) {
@@ -583,6 +592,28 @@ export async function addSuppression(
   const res = await tx.execute(sql`
     insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, created_by)
     values (${input.workspaceId}, ${input.emailHash}, ${input.reason}, ${input.note}, ${input.createdBy})
+    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
+  return (res.rowCount ?? 0) > 0;
+}
+
+/**
+ * The recipient's own unmistakable request, read from their reply (1.14). It is recorded without waiting for a
+ * person, as the same permanent entry a one-click opt-out creates. A weaker active entry (by hand, from a
+ * bounce) is withdrawn in its favour in the same transaction, so withdrawing that entry later cannot lift the
+ * refusal. An imported refusal or an earlier request already stands and is kept.
+ */
+export async function recordRefusal(
+  tx: Transaction,
+  input: { workspaceId: string; emailHash: string; eventId: string },
+): Promise<boolean> {
+  await tx.execute(sql`
+    update coldoutbox.suppressions
+       set withdrawn_at = now(), withdrawn_note = 'Replaced by the recipient''s own request to stop contact.'
+     where workspace_id = ${input.workspaceId} and email_hash = ${input.emailHash} and withdrawn_at is null
+       and reason in ('manual', 'delivery_failure')`);
+  const res = await tx.execute(sql`
+    insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, event_id)
+    values (${input.workspaceId}, ${input.emailHash}, 'recipient_request', 'Asked to stop in a reply.', ${input.eventId})
     on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
   return (res.rowCount ?? 0) > 0;
 }

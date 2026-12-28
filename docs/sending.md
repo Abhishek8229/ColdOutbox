@@ -84,7 +84,7 @@ Under a conversation in the inbox, **Review reply** shows the exact sender, reci
 
 ## Opt-out
 
-Every campaign message ends with a plain line: reply "stop". Such a reply is recognised by the S04 rules. When `PUBLIC_ORIGIN` is set, messages also carry a one-click opt-out header (RFC 8058) with an opaque token used for nothing else. Opening the link shows a confirmation page; only a POST, from that page or from the mail client's button, adds the address to the do-not-contact list and cancels its open steps. No login, scripts or redirects, and the token is scrubbed from logs.
+Every campaign message ends with a plain line: reply "stop". A reply that says so adds the address to the do-not-contact list for the whole workspace without waiting for a person ([how replies are read](deliverability.md#automatic-replies-154)). When `PUBLIC_ORIGIN` is set, messages also carry a one-click opt-out header (RFC 8058) with an opaque token used for nothing else. Opening the link shows a confirmation page; only a POST, from that page or from the mail client's button, adds the address to the do-not-contact list and cancels its open steps. No login, scripts or redirects, and the token is scrubbed from logs.
 
 ## Manual placement tests (2.04)
 

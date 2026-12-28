@@ -728,6 +728,46 @@ export async function cancelOpenSteps(
   return ids;
 }
 
+/**
+ * A do-not-contact entry reaches work that is already queued: open campaign steps are cancelled and their
+ * claims released, and a queued manual email or reply to the address is put on hold. Messages already handed
+ * to a provider cannot be recalled. The worker repeats the do-not-contact check before every submission; this
+ * makes schedules, forecasts and status agree with it at once.
+ */
+export async function stopPendingOutreach(tx: Transaction, workspaceId: string, emailHash: string): Promise<number> {
+  const cancelled = await cancelOpenSteps(tx, { workspaceId, emailHash, reason: 'do_not_contact' });
+  await tx.execute(sql`
+    update coldoutbox.outreach_claims set released_at = now(), release_reason = 'do_not_contact'
+     where workspace_id = ${workspaceId} and email_hash = ${emailHash} and released_at is null
+       and not exists (select 1 from coldoutbox.send_intents i
+         where i.workspace_id = ${workspaceId} and i.email_hash = ${emailHash} and i.status in ('submitting', 'accepted', 'unknown'))`);
+  const held = await tx.execute<{ id: string }>(sql`
+    update coldoutbox.send_intents set status = 'held', reason = 'do_not_contact', updated_at = now()
+     where workspace_id = ${workspaceId} and email_hash = ${emailHash} and kind <> 'campaign' and status = 'scheduled'
+     returning id`);
+  const ids = held.rows.map((r) => r.id);
+  if (ids.length > 0)
+    await tx.execute(sql`
+      delete from coldoutbox.send_schedule where workspace_id = ${workspaceId} and intent_id = any(${uuidArray(ids)})`);
+  return cancelled.length + ids.length;
+}
+
+/** The addresses ColdOutbox wrote to that an incoming message answers: by its reply headers or its thread. */
+export async function recipientsAnswered(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  message: { threadId: string; messageIds: string[] },
+): Promise<string[]> {
+  const rows = await tx.execute<{ recipient_email: string }>(sql`
+    select distinct lower(i.recipient_email) as recipient_email from coldoutbox.send_intents i
+     where i.workspace_id = ${workspaceId} and i.submitted_at is not null and i.kind in ('campaign', 'manual', 'reply')
+       and (i.internet_message_id = any(${textArray(message.messageIds)})
+         or (i.mailbox_id = ${mailboxId} and i.provider_thread_id = ${message.threadId}))
+     limit 5`);
+  return rows.rows.map((r) => r.recipient_email);
+}
+
 /** Hold every open step of a person in a campaign after the given step (a refused or uncertain step). */
 export async function holdLaterSteps(
   tx: Transaction,

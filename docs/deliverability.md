@@ -45,7 +45,13 @@ An automatic reply is recognised by `Auto-Submitted`, `X-Autoreply`, `X-Autoresp
 - Other automatic replies (ticket acknowledgements) are labelled and not counted as human replies.
 - Both are labelled in the inbox thread.
 
-A human reply from a lead that may ask to stop contact ("remove me", "unsubscribe", "do not contact me") puts the person on hold as a **Possible stop request**. Quoted text is ignored. A person then confirms the opt-out or releases the hold.
+A human reply is also read for a request to stop, whether its sender is a lead or someone written to from Compose. Quoted text, the signature and the earlier message are ignored.
+
+- **An unmistakable request** adds the address to the do-not-contact list at once as **The person asked to stop**, cancels queued steps and holds queued manual emails to it. This covers a reply that is only "stop", "unsubscribe" or "remove me" (with any capitals, punctuation or "please"), and direct wording such as "please stop emailing me", "never contact me again" or "remove my address from your list".
+- **Wording that may be a request** ("not interested", "no thanks", "opt out") puts the person on hold as a **Possible stop request**. A person then confirms the opt-out or releases the hold.
+- If the request comes from a different address than the one written to, that sender is handled as above and the written-to address is held for review.
+
+A message already handed to a provider cannot be recalled. Replies synced before this behaviour existed are not read again.
 
 ## Holds
 

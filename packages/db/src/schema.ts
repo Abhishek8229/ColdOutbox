@@ -677,7 +677,8 @@ export const suppressions = appSchema.table(
     check('suppressions_note_check', sql`${table.note} is null or char_length(${table.note}) <= 300`),
     check(
       'suppressions_withdrawn_check',
-      sql`(${table.withdrawnAt} is null) = (${table.withdrawnBy} is null) and (${table.withdrawnAt} is null or ${table.reason} in ('manual', 'delivery_failure'))`,
+      // No person is named only when a recipient's own request replaced a weaker entry.
+      sql`(${table.withdrawnBy} is null or ${table.withdrawnAt} is not null) and (${table.withdrawnAt} is null or ${table.reason} in ('manual', 'delivery_failure'))`,
     ),
   ],
 );

@@ -353,6 +353,8 @@ export const activityReason = {
   optOutConfirmed: () =>
     'A person confirmed the recipient asked to stop contact. The address is on the do-not-contact list for good.',
   holdCreated: (scope: string, reason: string) => `${scope} put on hold: ${reason}.`,
+  refusalReceived: () =>
+    'They asked to stop in a reply. The address is on the do-not-contact list for good and queued messages to it are stopped.',
   holdCreatedAutomatically: (scope: string, reason: string) =>
     `${scope} put on hold automatically: ${reason}. A person must release it.`,
   holdReleased: (scope: string, reason: string) => `${scope} hold released (${reason}), with a reason.`,

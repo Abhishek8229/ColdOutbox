@@ -100,7 +100,6 @@ describe('delivery reports (1.08, 1.09)', () => {
         receivedAt: received,
       },
       body,
-      { fromLead: false },
     );
     expect(s).toMatchObject({
       kind: 'delivery_report',
@@ -138,24 +137,75 @@ describe('automatic replies (1.54)', () => {
     expect(parseReturnDate('I am away with limited access.', '', received)).toBeNull();
   });
 
-  it('holds a possible stop request only from a lead’s own words, not quoted text', () => {
-    const base = {
-      direction: 'inbound' as const,
-      from: 'lead@client.test',
-      subject: 'Re: Hello',
-      headers: noHeaders,
-      receivedAt: received,
-    };
-    expect(analyseMessage(base, 'Please remove me from your list.', { fromLead: true })).toEqual({
-      kind: 'stop_request',
-    });
-    expect(analyseMessage(base, 'Sounds good!\n> Reply STOP to unsubscribe', { fromLead: true })).toEqual({
-      kind: 'none',
-    });
-    expect(analyseMessage(base, 'Please remove me.', { fromLead: false })).toEqual({ kind: 'none' });
+  const reply = {
+    direction: 'inbound' as const,
+    from: 'lead@client.test',
+    subject: 'Re: Hello',
+    headers: noHeaders,
+    receivedAt: received,
+  };
+  const quoted =
+    '\n\nOn Mon, 4 Jan 2027, Sam wrote:\n> Hello\n> If you would rather not hear from me again, reply "stop" and I will not write again.';
+
+  it.each([
+    'stop',
+    'STOP',
+    'Stop.',
+    '"stop"',
+    'please stop',
+    'Stop please',
+    'Kindly stop.',
+    'Stop it',
+    'Hi Sam,\n\nstop\n\nJordan Lee\nHead of Platform',
+    'Hi Sam, STOP!',
+    'Unsubscribe',
+    'unsubscribe me please',
+    'remove',
+    'Remove me',
+    'Please remove me from your list.',
+    'Please remove my email',
+    'Please remove my address from your list',
+    'Never contact me again',
+    'Do not email me again.',
+    'Stop emailing me.',
+    'Thanks for reaching out, but please stop sending me these.',
+  ])('reads %j as an explicit refusal', (body) => {
+    expect(analyseMessage(reply, `${body}${quoted}`)).toEqual({ kind: 'stop_request', explicit: true });
+  });
+
+  it.each(['Not interested', 'No thanks.', 'Please unsubscribe from whatever list this is', 'We might opt out later.'])(
+    'holds %j for a person to decide',
+    (body) => {
+      expect(analyseMessage(reply, `${body}${quoted}`)).toEqual({ kind: 'stop_request', explicit: false });
+    },
+  );
+
+  it.each([
+    'Thanks, noted.',
+    'Sounds good!\n> Reply STOP to unsubscribe',
+    "Don't stop building, this is great.",
+    'Can you stop by the office on Tuesday?',
+    'Happy to chat. We had to stop hiring in March but it reopened.',
+    'Yes, send me your CV. If you no longer want the role, tell me.',
+  ])('leaves the ordinary reply %j alone', (body) => {
+    expect(analyseMessage(reply, `${body}${quoted}`)).toEqual({ kind: 'none' });
+  });
+
+  it('ignores the footer quoted back without quote marks, and automatic messages that say stop', () => {
+    expect(
+      analyseMessage(
+        reply,
+        'Great, talk soon.\nIf you would rather not hear from me again, reply "stop" and I will not write again.',
+      ),
+    ).toEqual({ kind: 'none' });
+    expect(
+      analyseMessage({ ...reply, headers: { ...noHeaders, autoSubmitted: 'auto-replied' } }, 'unsubscribe me'),
+    ).toEqual({ kind: 'auto_reply' });
+    expect(analyseMessage({ ...reply, direction: 'outbound' }, 'stop')).toEqual({ kind: 'none' });
+    // A reply that is only a subject line.
+    expect(analyseMessage({ ...reply, subject: 'Re: STOP' }, '')).toEqual({ kind: 'stop_request', explicit: true });
   });
 });
-
 describe('domain health (1.03)', () => {
   it('explains SPF problems', () => {
     expect(evaluateSpf({ kind: 'found', records: ['v=spf1 include:_spf.google.com ~all'] }, ['google']).status).toBe(
