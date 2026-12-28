@@ -5,7 +5,9 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { dispatchIntent } from '../../apps/worker/src/jobs/dispatch.ts';
+import { createSenderDomainHandler } from '../../apps/worker/src/jobs/sender-domain-health.ts';
 import { allWorkspaceIds, purgeStaleImports, withDbContext } from '@coldoutbox/db';
+import { createLogger } from '@coldoutbox/runtime';
 import { OutreachWorld } from '../support/outreach-world.ts';
 
 const world = new OutreachWorld(inject('testCluster'));
@@ -755,5 +757,43 @@ describe('one draft of a campaign', () => {
     expect(await reasons(pat)).toContain('possible_duplicate');
     expect(await reasons(again)).toContain('possible_duplicate');
     expect(await reasons(solo)).not.toContain('possible_duplicate');
+  });
+});
+
+describe('sending domains beyond one check', () => {
+  it('reaches every domain over successive checks, oldest result first', async () => {
+    await world.sql(
+      `insert into coldoutbox.mailboxes (workspace_id, provider, provider_account_id, email, domain, connected_by, simulated)
+       select $1, 'google', 'a@d' || n || '.rotate.test', 'a@d' || n || '.rotate.test', 'd' || n || '.rotate.test', $2, true
+         from generate_series(100, 159) n`,
+      [world.owner.ws, world.owner.userId],
+    );
+    const lookups: string[] = [];
+    const missing = { kind: 'failed' as const, code: 'UNKNOWN' };
+    const resolver = {
+      mode: 'fixture' as const,
+      mx: (domain: string) => {
+        lookups.push(domain);
+        return Promise.resolve(missing);
+      },
+      address: () => Promise.resolve(missing),
+      txt: () => Promise.resolve(missing),
+    };
+    const run = createSenderDomainHandler(
+      world.h.db,
+      resolver,
+      createLogger({ service: 'test', level: 'error', version: 'x' }),
+    );
+    const job = [{ id: 'rotation', data: { workspaceId: world.owner.ws }, signal: new AbortController().signal }];
+    await run(job as unknown as Parameters<typeof run>[0]);
+    expect(lookups).toHaveLength(50);
+    await run(job as unknown as Parameters<typeof run>[0]);
+    const unchecked = await world.sql(
+      `select distinct m.domain from coldoutbox.mailboxes m
+         left join coldoutbox.sender_domains d on d.workspace_id = m.workspace_id and d.domain = m.domain
+        where m.workspace_id = $1 and m.status <> 'disconnected' and d.health_checked_at is null`,
+      [world.owner.ws],
+    );
+    expect(unchecked).toEqual([]);
   });
 });
