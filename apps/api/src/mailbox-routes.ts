@@ -25,6 +25,7 @@ import {
   domainOf,
   isPersonalGoogleAddress,
   sealingContext,
+  grantsSend,
 } from '@coldoutbox/core';
 import {
   consumeConnectAttempt,
@@ -162,7 +163,7 @@ function summary(
     statusReason: row.statusReason,
     statusText: row.statusReason ? STATUS_REASON_TEXT[row.statusReason] : null,
     simulated: row.simulated,
-    canSend: row.grantedScopes.some((s) => /gmail\.send$|mail\.send$/i.test(s)),
+    canSend: grantsSend(row.grantedScopes),
     connectedBy: row.connectedByName,
     connectedByYou,
     connectedAt: row.connectedAt.toISOString(),

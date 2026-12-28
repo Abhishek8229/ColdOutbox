@@ -544,3 +544,13 @@ describe('real sending without a chosen daily limit', () => {
     );
   });
 });
+
+describe('deliverability readiness', () => {
+  it('shows the send permission a connected mailbox really has', async () => {
+    const view = await world.ok('GET', '/deliverability');
+    const box = (view.mailboxes as { email: string; readiness: { items: { key: string; status: string }[] } }[]).find(
+      (m) => m.email === 'one@alpha.test',
+    );
+    expect(box?.readiness.items.find((i) => i.key === 'send_permission')?.status).toBe('ok');
+  });
+});

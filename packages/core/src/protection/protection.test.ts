@@ -11,6 +11,7 @@ import {
   failedRecipients,
   holdApplies,
   isDeliveryReportCandidate,
+  grantsSend,
   mailboxReadiness,
   parseReturnDate,
   canRelease,
@@ -295,5 +296,27 @@ describe('readiness, holds and blocklists (2.07, 1.17, 2.05)', () => {
     expect(
       companyGroupKey({ ...base, companyMatch: 'personal', emailDomain: 'gmail.com', company: ' Acme  Corp ' }),
     ).toBe('name:acme corp');
+  });
+});
+
+describe('send permission in readiness', () => {
+  it('reports only granted and currently confirmable permission', () => {
+    expect(grantsSend(['https://www.googleapis.com/auth/gmail.readonly'])).toBe(false);
+    expect(grantsSend(['https://www.googleapis.com/auth/gmail.send'])).toBe(true);
+    expect(grantsSend(['User.Read', 'Mail.Read', 'Mail.Send'])).toBe(true);
+    expect(grantsSend(['https://graph.microsoft.com/Mail.Send'])).toBe(true);
+    expect(grantsSend(['Mail.Send.Shared'])).toBe(false);
+    const item = (status: 'connected' | 'reconnect_required', canSend: boolean) =>
+      mailboxReadiness({
+        mailbox: { status, coverage: 'complete', lastSuccessAt: new Date(), canSend },
+        domain: null,
+        blocklist: 'unconfigured',
+        holds: [],
+        failures30: { permanent: 0, temporary: 0, senderRestriction: 0, unclear: 0 },
+        now: new Date(),
+      }).items.find((i) => i.key === 'send_permission')?.status;
+    expect(item('connected', true)).toBe('ok');
+    expect(item('connected', false)).toBe('unknown');
+    expect(item('reconnect_required', true)).toBe('unknown');
   });
 });

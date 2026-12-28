@@ -49,7 +49,7 @@ export interface ReadinessInput {
     status: 'connected' | 'reconnect_required' | 'disconnected';
     coverage: 'none' | 'partial' | 'complete';
     lastSuccessAt: Date | null;
-    /** True once the provider granted send permission (S06). Always false in S04. */
+    /** Whether the provider's consent included sending (see grantsSend). */
     canSend: boolean;
   };
   domain: { checkedAt: Date | null; statuses: Partial<Record<HealthCheck, CheckStatus>> } | null;
@@ -65,6 +65,10 @@ export interface Readiness {
 }
 
 const DAY = 86_400_000;
+
+/** Whether granted OAuth scopes allow sending: Gmail's gmail.send or Microsoft Graph's Mail.Send. */
+export const grantsSend = (scopes: readonly string[]): boolean =>
+  scopes.some((s) => /(^|\/)(gmail\.send|mail\.send)$/i.test(s));
 
 export function mailboxReadiness(input: ReadinessInput): Readiness {
   const items: ReadinessItem[] = [];
@@ -130,21 +134,29 @@ export function mailboxReadiness(input: ReadinessInput): Readiness {
   );
 
   items.push(
-    m.canSend
+    m.status !== 'connected'
       ? {
           key: 'send_permission',
           label: 'Send permission',
-          status: 'ok',
-          text: 'The provider granted send permission.',
+          status: 'unknown',
+          text: 'Not known while disconnected.',
           action: null,
         }
-      : {
-          key: 'send_permission',
-          label: 'Send permission',
-          status: 'unknown',
-          text: 'ColdOutbox can read this mailbox but not send from it yet. An owner can allow sending under Mailboxes.',
-          action: null,
-        },
+      : m.canSend
+        ? {
+            key: 'send_permission',
+            label: 'Send permission',
+            status: 'ok',
+            text: 'The provider granted send permission.',
+            action: null,
+          }
+        : {
+            key: 'send_permission',
+            label: 'Send permission',
+            status: 'unknown',
+            text: 'ColdOutbox can read this mailbox but not send from it yet. An owner can allow sending under Mailboxes.',
+            action: null,
+          },
   );
 
   const statuses = input.domain?.statuses ?? {};
