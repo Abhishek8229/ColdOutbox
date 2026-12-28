@@ -561,16 +561,39 @@ export async function userDisplayName(tx: Transaction, userId: string): Promise<
 // Key rotation (docs/mailboxes.md)
 // ---------------------------------------------------------------------------
 
-/** Sealed values per key ID in one workspace: credentials and message bodies. */
+/**
+ * The tables, besides message bodies, that hold values sealed under MAILBOX_TOKEN_KEYS, one row per value.
+ * Every new sealed column must be added here: rotation and its report cover exactly this list.
+ */
+const SEALED_ROWS = {
+  credential: { table: sql`coldoutbox.mailbox_credentials`, ref: sql`mailbox_id::text`, key: sql`mailbox_id` },
+  integration: { table: sql`coldoutbox.workspace_integrations`, ref: sql`provider`, key: sql`provider` },
+  analytics: { table: sql`coldoutbox.analytics_connections`, ref: sql`provider`, key: sql`provider` },
+  ai: { table: sql`coldoutbox.ai_credentials`, ref: sql`provider`, key: sql`provider` },
+  postmaster: { table: sql`coldoutbox.postmaster_connections`, ref: sql`workspace_id::text`, key: sql`workspace_id` },
+} as const;
+export type SealedKind = keyof typeof SEALED_ROWS | 'body';
+
+/** Sealed values per key ID in one workspace, across every store. */
 export async function sealedKeyCounts(tx: Transaction, workspaceId: string): Promise<Map<string, number>> {
-  const rows = await tx.execute<{ key_id: string; n: number }>(sql`
-    select key_id, count(*)::int as n from coldoutbox.mailbox_credentials where workspace_id = ${workspaceId} group by key_id
-    union all
-    select body_key_id, count(*)::int from coldoutbox.mail_messages
-     where workspace_id = ${workspaceId} and body_key_id is not null group by body_key_id`);
+  const parts = Object.values(SEALED_ROWS).map(
+    (s) => sql`select key_id, count(*)::int as n from ${s.table}
+                where workspace_id = ${workspaceId} and sealed is not null group by key_id`,
+  );
+  parts.push(sql`select body_key_id, count(*)::int from coldoutbox.mail_messages
+                  where workspace_id = ${workspaceId} and body_key_id is not null group by body_key_id`);
+  const rows = await tx.execute<{ key_id: string; n: number }>(sql.join(parts, sql` union all `));
   const out = new Map<string, number>();
   for (const r of rows.rows) out.set(r.key_id, (out.get(r.key_id) ?? 0) + r.n);
   return out;
+}
+
+/** What a sealed value belongs to, for its sealing context. */
+export interface SealedValueContext {
+  kind: SealedKind;
+  /** The mailbox ID (credential, body), the provider (integration, analytics, AI) or the workspace ID. */
+  ref: string;
+  providerMessageId?: string;
 }
 
 /**
@@ -584,28 +607,28 @@ export async function resealWorkspace(
   workspaceId: string,
   currentId: string,
   fromIds: string[],
-  reseal: (
-    sealed: Buffer,
-    context: { kind: 'credential' | 'body'; mailboxId: string; providerMessageId?: string },
-  ) => Buffer | null,
+  reseal: (sealed: Buffer, context: SealedValueContext) => Buffer | null,
   pageSize = 500,
 ): Promise<{ changed: number; failed: number }> {
   let changed = 0;
   let failed = 0;
   if (fromIds.length === 0) return { changed, failed };
-  const creds = await tx.execute<{ mailbox_id: string; sealed: Buffer }>(sql`
-    select mailbox_id, sealed from coldoutbox.mailbox_credentials
-     where workspace_id = ${workspaceId} and key_id = any(${sql.param(fromIds)}::text[]) for update`);
-  for (const c of creds.rows) {
-    const next = reseal(c.sealed, { kind: 'credential', mailboxId: c.mailbox_id });
-    if (!next) {
-      failed += 1;
-      continue;
+  for (const [kind, s] of Object.entries(SEALED_ROWS) as [keyof typeof SEALED_ROWS, (typeof SEALED_ROWS)['ai']][]) {
+    const rows = await tx.execute<{ ref: string; sealed: Buffer }>(sql`
+      select ${s.ref} as ref, sealed from ${s.table}
+       where workspace_id = ${workspaceId} and sealed is not null
+         and key_id = any(${sql.param(fromIds)}::text[]) for update`);
+    for (const row of rows.rows) {
+      const next = reseal(row.sealed, { kind, ref: row.ref });
+      if (!next) {
+        failed += 1;
+        continue;
+      }
+      await tx.execute(sql`
+        update ${s.table} set sealed = ${next}, key_id = ${currentId}
+         where workspace_id = ${workspaceId} and ${s.ref} = ${row.ref}`);
+      changed += 1;
     }
-    await tx.execute(sql`
-      update coldoutbox.mailbox_credentials set sealed = ${next}, key_id = ${currentId}, updated_at = now()
-       where workspace_id = ${workspaceId} and mailbox_id = ${c.mailbox_id}`);
-    changed += 1;
   }
   let after = '00000000-0000-0000-0000-000000000000';
   for (;;) {
@@ -621,7 +644,7 @@ export async function resealWorkspace(
     for (const b of bodies.rows) {
       const next = reseal(b.body_sealed, {
         kind: 'body',
-        mailboxId: b.mailbox_id,
+        ref: b.mailbox_id,
         providerMessageId: b.provider_message_id,
       });
       if (!next) {
@@ -638,6 +661,12 @@ export async function resealWorkspace(
     after = last.id;
   }
   return { changed, failed };
+}
+
+/** Every workspace, for operator maintenance that must miss none (read in the scheduler context). */
+export async function allWorkspaceIds(tx: Transaction): Promise<string[]> {
+  const rows = await tx.execute<{ id: string }>(sql`select id from coldoutbox.workspaces order by id`);
+  return rows.rows.map((r) => r.id);
 }
 /** The scheduler queued a run: push the due time out so the next pass does not queue it again meanwhile. */
 export async function claimScheduledSync(

@@ -64,7 +64,7 @@ Put the output in `MAILBOX_TOKEN_KEYS` and set `MAILBOX_TOKEN_KEY_ID=k1`. Keep t
 ### Rotating keys
 
 1. Generate a new entry, for example `k2:...`, and put it first: `MAILBOX_TOKEN_KEYS=k2:...,k1:...`. Set `MAILBOX_TOKEN_KEY_ID=k2`. Restart the API and the worker. New values now use `k2`; old ones stay readable with `k1`.
-2. Run `pnpm mailbox:rotate-keys` (production build: `node apps/worker/dist/cli/rotate-mailbox-keys.js` with the worker's environment). It re-seals every stored authorization and message body under `k2` and prints how many values each key still protects. A value it cannot open (damaged, or under a key the server no longer has) is left unchanged and reported, and the command then exits with code 2.
+2. Run `pnpm mailbox:rotate-keys` (production build: `node apps/worker/dist/cli/rotate-mailbox-keys.js` with the worker's environment). It re-seals every value sealed with these keys under `k2` (mailbox authorizations, message bodies, blocklist, AI, Postmaster Tools and website analytics credentials), in every workspace, and prints how many values each key still protects. Consent screens opened before the change may need to be started again. A value it cannot open (damaged, or under a key the server no longer has) is left unchanged and reported, and the command then exits with code 2.
 3. When the report says `key k1: 0 values`, remove `k1` from `MAILBOX_TOKEN_KEYS` and restart. `pnpm mailbox:rotate-keys --check` reports without changing anything.
 
 Consent attempts in flight (10 minutes) are not re-sealed; finish or restart them before removing the old key.
