@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import type { WorkspaceDetail } from '@coldoutbox/contracts';
 import { emergencyStop, getResumePreview, getSendingOverview, resumeSending } from '../api.ts';
 import { workspaceKey } from './workspace.ts';
@@ -25,6 +25,26 @@ export function useSendingOverview(workspaceId: string) {
   });
 }
 
+/**
+ * The overview has not arrived: its request failed or is taking more than a few seconds. Whether sending is on
+ * is then unknown, and the stop must still be offered.
+ */
+function useOverviewUnknown(query: { data: unknown; isError: boolean; failureCount: number }): boolean {
+  const [slow, setSlow] = useState(false);
+  const missing = query.data === undefined;
+  useEffect(() => {
+    if (!missing) return;
+    const timer = window.setTimeout(() => {
+      setSlow(true);
+    }, 3000);
+    return () => {
+      window.clearTimeout(timer);
+      setSlow(false);
+    };
+  }, [missing]);
+  return missing && (query.isError || query.failureCount > 0 || slow);
+}
+
 /** Whether this person may stop sending right now (allowed and not already stopped). */
 export function useCanStop(workspace: WorkspaceDetail | undefined): boolean {
   return useStopState(workspace).canStop;
@@ -48,9 +68,10 @@ export function useStopState(workspace: WorkspaceDetail | undefined): {
     enabled: allowed,
   });
   const data = overview.data;
+  const unknown = useOverviewUnknown(overview) && allowed;
   const stopped = data?.stop.stopped ?? false;
   const active = Boolean(data && !stopped && data.counts.waiting + data.counts.scheduled + data.counts.submitting > 0);
-  return { canStop: allowed && data?.stop.stopped === false, active, stopped };
+  return { canStop: allowed && (unknown || data?.stop.stopped === false), active, stopped };
 }
 
 /**
@@ -79,10 +100,12 @@ export function EmergencyStop({
       await client.invalidateQueries({ queryKey: workspaceKey(workspace.id) });
     },
   });
+  const unknown = useOverviewUnknown(overview);
   if (!workspace.permissions.includes('sending.stop')) return null;
   const data = overview.data;
-  if (!data) return null;
-  if (data.stop.stopped) {
+  // The server's answer to the stop itself confirms it, even while the overview cannot be read.
+  const confirmed = stop.data !== undefined && stop.submittedAt >= overview.dataUpdatedAt;
+  if (confirmed || data?.stop.stopped) {
     return (
       <span className="stop-state" role="status" data-tip="Nothing new leaves this workspace" data-tip-side="bottom">
         <StopIcon aria-hidden />
@@ -90,7 +113,9 @@ export function EmergencyStop({
       </span>
     );
   }
-  const active = data.counts.waiting + data.counts.scheduled + data.counts.submitting > 0;
+  if (!data && !unknown) return null;
+  const pending = data ? data.counts.waiting + data.counts.scheduled + data.counts.submitting : 0;
+  const active = unknown || pending > 0;
   const label: ReactNode = (
     <>
       <span className="stop-button__pulse" aria-hidden="true" />
@@ -106,7 +131,11 @@ export function EmergencyStop({
           className="btn btn--danger btn--small stop-button"
           aria-label="Emergency stop"
           data-tip="Stop all sending now"
-          data-tip-sub={`${plural(data.counts.waiting + data.counts.scheduled + data.counts.submitting, 'message')} waiting, scheduled or being sent`}
+          data-tip-sub={
+            data
+              ? `${plural(pending, 'message')} waiting, scheduled or being sent`
+              : 'Sending status could not be loaded'
+          }
           data-tip-side="bottom"
           onClick={() => {
             onOpenChange(true);
@@ -133,9 +162,11 @@ export function EmergencyStop({
           manual replies and placement tests. The stop stays on after restarts until someone resumes.
         </p>
         <p className="faint">
-          {data.counts.submitting > 0
-            ? `${plural(data.counts.submitting, 'message is', 'messages are')} being handed to a provider right now and may still arrive.`
-            : 'Nothing is being handed to a provider right now.'}{' '}
+          {!data
+            ? 'The sending status could not be loaded, so ColdOutbox cannot say what is waiting. The stop is sent to the server all the same.'
+            : data.counts.submitting > 0
+              ? `${plural(data.counts.submitting, 'message is', 'messages are')} being handed to a provider right now and may still arrive.`
+              : 'Nothing is being handed to a provider right now.'}{' '}
           A message already accepted by a provider cannot be recalled.
         </p>
         <div className="field">
