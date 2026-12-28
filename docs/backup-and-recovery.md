@@ -110,10 +110,10 @@ node scripts/selfhost-rehearsal.ts --image coldoutbox:rehearsal
 
 ### Rollback
 
-Migrations are additive and backward compatible by rule; applied migrations are never edited and destructive changes go into a separately reviewed later migration. Each schema records a **compatibility floor**, the number of migrations a release must know to run on it (`SCHEMA_COMPAT_FLOOR` in `packages/db/src/migrate.ts`, 33 from S09). A release whose migration count reaches the floor runs on a newer schema; an older one reports `migrations: mismatch` and the worker refuses to start.
+Applied migrations are never edited, and destructive changes go into a separately reviewed later migration. Each schema records a **compatibility floor**, the number of migrations a release must know to run on it (`SCHEMA_COMPAT_FLOOR` in `packages/db/src/migrate.ts`, now 54). A release whose migration count reaches the floor runs on a newer schema; an older one reports `migrations: mismatch` and the worker refuses to start. A release raises the floor whenever an older one would ignore a rule it adds, so most rollbacks across releases restore the pre-upgrade backup.
 
-- **Previous release at or above the floor** (S09 and later, after an additive upgrade): `ops maintenance:on`, set `COLDOUTBOX_IMAGE` back to the previous tag, `docker compose up -d --wait`, check, `ops maintenance:off`. No restore is needed. The older migrator refuses to run against the newer schema, which is intended.
-- **Previous release below the floor** (for example rolling back from S09 to S08, or after a contract migration): restore the pre-upgrade backup into a new database **without migrations**, then point the previous release at it:
+- **Previous release at or above the floor** (it shipped the migration count named by the floor or more): `ops maintenance:on`, set `COLDOUTBOX_IMAGE` back to the previous tag, then `docker compose up -d --wait --no-deps api worker`, check readiness and `ops maintenance:off`. No restore is needed. Use `--no-deps`: the older `migrate` service refuses a newer schema and exits with an error, and without it Compose would not start the API and worker.
+- **Previous release below the floor** (any release before this one, whose floor is 54): restore the pre-upgrade backup into a new database **without migrations**, then point the previous release at it:
 
   ```bash
   docker compose run --rm -v /secure/identity.txt:/run/keys/identity.txt:ro ops restore \
