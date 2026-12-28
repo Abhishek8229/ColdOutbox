@@ -27,7 +27,7 @@ import {
 } from '@coldoutbox/contracts';
 import { createMailProviders } from '@coldoutbox/providers';
 import { dispatchIntent, type DispatchDeps } from '../../apps/worker/src/jobs/dispatch.ts';
-import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
+import { TestBrowser, adminQuery, apiHarness, attest, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, silentLogger, type TestDatabase } from '../support/db-harness.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 import { followCallback, mailEnv, settingsFor, startSimulator, syncDeps, testKeys } from '../support/mail-harness.ts';
@@ -108,6 +108,7 @@ async function confirm(d: ComposeDraft, c: Content, p: ComposePreview, schedule:
     schedule,
     fingerprint: p.fingerprint,
     confirm: true,
+    ...attest(p),
   });
 }
 /** Draft, preview and confirm: the page's whole flow. */
@@ -382,6 +383,74 @@ describe('recipient history and restrictions', () => {
   });
 });
 
+describe('first contact', () => {
+  const body = (d: ComposeDraft, c: Content, p: ComposePreview, schedule: Schedule, extra: object = {}) =>
+    call('POST', api('/compose/send'), {
+      composeId: d.id,
+      expectedRevision: d.revision,
+      content: c,
+      schedule,
+      fingerprint: p.fingerprint,
+      confirm: true,
+      ...extra,
+    });
+  const basis = { permission: { basis: 'referral', reference: 'Introduced by a shared contact' } };
+
+  it('asks for a basis before writing to someone new, and checks it again at sending', async () => {
+    const { schedule, at } = inMinutes(120);
+    const c = content('new.person@person.test', { mailboxId: box(1).id });
+    const d = await newDraft(c);
+    const p = await preview(c, schedule);
+    expect(p.contactBasis).toEqual({ state: 'missing', required: true });
+    const refused = await body(d, c, p, schedule);
+    expect(refused.statusCode).toBe(422);
+    expect(refused.json<{ error: { code: string } }>().error.code).toBe('contact_basis_required');
+    const sent = await body(d, c, p, schedule, basis);
+    expect(sent.statusCode, sent.body).toBe(202);
+    const r = composeResult.parse(sent.json());
+    const hash = `encode(sha256(convert_to($1::text || ':new.person@person.test', 'UTF8')), 'hex')`;
+    expect(
+      await admin(`select basis from coldoutbox.contact_permissions where workspace_id = $1 and email_hash = ${hash}`, [
+        owner.ws,
+      ]),
+    ).toEqual([{ basis: 'referral' }]);
+    // Withdrawn after it was confirmed: the worker holds it.
+    await admin(
+      `update coldoutbox.contact_permissions set withdrawn_at = now(), withdrawn_by = recorded_by, withdrawn_note = 'Test'
+        where workspace_id = $1 and email_hash = ${hash}`,
+      [owner.ws],
+    );
+    expect(await dispatchIntent({ ...deps, now: () => at + 5_000 }, owner.ws, r.intentId)).toBe('held');
+    expect(await intent(r.intentId)).toMatchObject({ status: 'held', reason: 'no_permission' });
+    expect(sentTo('new.person@person.test')).toHaveLength(0);
+    // Writing again needs its own explicit decision.
+    const again = await preview(c, schedule);
+    expect(again.contactBasis).toEqual({ state: 'withdrawn', required: true });
+    const d2 = await newDraft(c);
+    const blocked = await body(d2, c, again, schedule, basis);
+    expect(blocked.statusCode).toBe(409);
+    expect(blocked.json<{ error: { code: string } }>().error.code).toBe('permission_withdrawn');
+    const reinstated = await body(d2, c, again, schedule, {
+      permission: { ...basis.permission, reinstateWithdrawn: true },
+    });
+    expect(reinstated.statusCode, reinstated.body).toBe(202);
+  });
+
+  it('asks again after the review date', async () => {
+    const { schedule } = inMinutes(150);
+    const c = content('dated@person.test', { mailboxId: box(1).id });
+    const d = await newDraft(c);
+    const p = await preview(c, schedule);
+    expect((await body(d, c, p, schedule, basis)).statusCode).toBe(202);
+    await admin(
+      `set session_replication_role = replica;
+       update coldoutbox.contact_permissions set review_on = current_date - 1
+        where reference = 'Introduced by a shared contact' and withdrawn_at is null`,
+    );
+    expect((await preview(c, schedule)).contactBasis).toEqual({ state: 'expired', required: true });
+  });
+});
+
 describe('schedule send', () => {
   it('never sends early, survives a worker restart and sends at its time', async () => {
     const { schedule, at } = inMinutes(120);
@@ -426,6 +495,7 @@ describe('schedule send', () => {
       schedule: first.schedule,
       fingerprint: ep.fingerprint,
       confirm: true,
+      ...attest(ep),
     });
     expect(e1.statusCode, e1.body).toBe(200);
     const after1 = composeResult.parse(e1.json());
@@ -438,6 +508,7 @@ describe('schedule send', () => {
       schedule: first.schedule,
       fingerprint: ep.fingerprint,
       confirm: true,
+      ...attest(ep),
     });
     expect(stale.statusCode).toBe(409);
     // A new recipient replaces the intent (an intent never changes its recipient).
@@ -449,6 +520,7 @@ describe('schedule send', () => {
       schedule: first.schedule,
       fingerprint: mp.fingerprint,
       confirm: true,
+      ...attest(mp),
     });
     expect(e2.statusCode, e2.body).toBe(200);
     const after2 = composeResult.parse(e2.json());

@@ -686,6 +686,19 @@
 .preview-warnings li[data-tone='info'] svg {
   color: var(--color-accent-text);
 }
+.preview-basis {
+  display: grid;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-input);
+}
+.preview-basis legend {
+  padding: 0 4px;
+}
+.preview-basis__why {
+  font-size: var(--text-sm);
+}
 .preview-cap {
   display: flex;
   gap: 6px;

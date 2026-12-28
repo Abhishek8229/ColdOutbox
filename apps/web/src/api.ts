@@ -18,6 +18,7 @@ import {
   recipientCheck,
   type ComposeContentInput,
   type ComposeScheduleInput,
+  type ComposeSendRequest,
   type ActivityQuery,
   type GlobalLimitsUpdate,
   activityPage,
@@ -934,6 +935,7 @@ export const sendCompose = (
     content: ComposeContentInput;
     schedule: ComposeScheduleInput | null;
     fingerprint: string;
+    permission?: ComposeSendRequest['permission'];
   },
 ) =>
   request(`/workspaces/${workspaceId}/compose/send`, composeResult, {
@@ -952,6 +954,7 @@ export const editManualEmail = (
     content: ComposeContentInput;
     schedule: ComposeScheduleInput | null;
     fingerprint: string;
+    permission?: ComposeSendRequest['permission'];
   },
 ) =>
   request(`/workspaces/${workspaceId}/compose/emails/${id}`, composeResult, {

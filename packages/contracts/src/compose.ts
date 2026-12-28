@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { COMPOSE_LIMITS, INTENT_STATUSES } from '@coldoutbox/core';
+import { COMPOSE_LIMITS, CONTACT_BASIS_STATES, INTENT_STATUSES, PERMISSION_BASES } from '@coldoutbox/core';
 import { allowanceSchema } from './sending-activity.ts';
 
 /**
@@ -194,8 +194,18 @@ export const composePreview = z.object({
     .nullable(),
   /** Confirms exactly this preview: sender, recipient, subject, text and website links. */
   fingerprint: z.string().nullable(),
+  /** Null without a usable recipient. When required, confirming needs a basis for writing to them. */
+  contactBasis: z.object({ state: z.enum(CONTACT_BASIS_STATES), required: z.boolean() }).nullable(),
 });
 export type ComposePreview = z.infer<typeof composePreview>;
+
+/** Why the sender may write to this person, recorded as permission evidence when they confirm. */
+const composeBasis = z.object({
+  basis: z.enum(PERMISSION_BASES),
+  reference: z.string().min(3).max(300),
+  /** Required when permission was withdrawn earlier: a deliberate new decision. */
+  reinstateWithdrawn: z.boolean().optional(),
+});
 
 export const composeSendRequest = z.object({
   composeId: z.uuid(),
@@ -205,6 +215,7 @@ export const composeSendRequest = z.object({
   fingerprint: z.string().min(16).max(128),
   /** The person saw the preview and its warnings and confirms. */
   confirm: z.literal(true),
+  permission: composeBasis.optional(),
 });
 export type ComposeSendRequest = z.infer<typeof composeSendRequest>;
 
@@ -215,6 +226,7 @@ export const composeEditRequest = z.object({
   schedule: composeScheduleInput.nullable(),
   fingerprint: z.string().min(16).max(128),
   confirm: z.literal(true),
+  permission: composeBasis.optional(),
 });
 
 export const composeRescheduleRequest = z.object({

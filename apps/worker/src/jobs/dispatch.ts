@@ -30,6 +30,7 @@ import {
   type EligibilityReason,
   type LimitPolicy,
   type SequenceStep,
+  needsContactBasis,
 } from '@coldoutbox/core';
 import {
   addSentIdentifiers,
@@ -69,6 +70,7 @@ import {
   manualAttribution,
   manualFingerprint,
   recipientRestriction,
+  manualContactBasis,
   replyHold,
   renderManual,
   mailboxSyncFreshness,
@@ -590,6 +592,8 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
       if (restriction)
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: restriction }) };
+      const missing = await manualBasisProblem(tx, intent);
+      if (missing) return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: missing }) };
       // Exactly what was confirmed: the sender, its display name, the text and the website links as previewed.
       const attr = await manualAttribution(tx, workspaceId, intent.mailboxId);
       const rendered = renderManual(intent.body, attr);
@@ -687,6 +691,13 @@ type LateProblem =
   | { kind: 'hold'; reason: string }
   | { kind: 'cancel'; reason: string; allSteps?: boolean };
 
+/** A manual email goes only with recorded permission or after the person wrote first. */
+async function manualBasisProblem(tx: Transaction, intent: IntentRow): Promise<string | null> {
+  const state = await manualContactBasis(tx, intent.workspaceId, intent.emailHash, intent.recipientEmail);
+  if (!needsContactBasis(state)) return null;
+  return state === 'expired' ? 'permission_expired' : 'no_permission';
+}
+
 /** What changed about this message since it was reserved, or null when it may still be submitted. */
 async function changedSinceDecision(
   tx: Transaction,
@@ -719,7 +730,8 @@ async function changedSinceDecision(
   }
   if (intent.kind === 'manual') {
     const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
-    return restriction ? { kind: 'hold', reason: restriction } : null;
+    const problem = restriction ?? (await manualBasisProblem(tx, intent));
+    return problem ? { kind: 'hold', reason: problem } : null;
   }
   if (intent.kind !== 'campaign' || !intent.campaignId || !intent.leadId || !intent.step) return null;
 

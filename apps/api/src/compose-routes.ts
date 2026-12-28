@@ -31,7 +31,13 @@ import {
   INTENT_STATUS_TEXT,
   MANUAL_STATUS_TEXT,
   OPT_OUT_FOOTER,
+  PERMISSION_BASIS_TEXT,
+  PERMISSION_REVIEW_DAYS,
   activityReason,
+  addDays,
+  cleanNote,
+  needsContactBasis,
+  todayUtc,
   can,
   composeBody,
   composeProblems,
@@ -41,6 +47,7 @@ import {
   isValidTimeZone,
   scheduleInstant,
   type IntentStatus,
+  type PermissionBasis,
 } from '@coldoutbox/core';
 import {
   armIntent,
@@ -63,6 +70,7 @@ import {
   mailboxConnectors,
   mailboxForSending,
   manualAttribution,
+  manualContactBasis,
   manualFingerprint,
   manualRecipients,
   readableMailboxIds,
@@ -70,11 +78,13 @@ import {
   recipientHistory,
   recipientRestriction,
   recordActivity,
+  recordPermissions,
   renderManual,
   rescheduleIntent,
   setIntentState,
   updateComposeDraft,
   updateManualIntent,
+  withdrawPermission,
   type ComposeRow,
   type ManualEmailRow,
   type RecipientContact,
@@ -87,7 +97,7 @@ import { sendingExplanation, type OutboundMode } from './campaign-routes.ts';
 import { limitsContext, type LimitsContext } from './sending-activity-routes.ts';
 import { leadQuotaReached } from './limits.ts';
 import { reasonText } from './sending-routes.ts';
-import type { SessionTools, WorkspaceAccess } from './session.ts';
+import { permissionDenied, type SessionTools, type WorkspaceAccess } from './session.ts';
 import { workspaceParams } from './workspace-routes.ts';
 
 /**
@@ -428,11 +438,14 @@ async function prepare(
   }
 
   let recipient: Prepared['recipient'] = null;
+  let contactBasis: ComposePreview['contactBasis'] = null;
   const to = composeRecipient(content.recipient);
   if (to.ok) {
     const hash = emailHash(access.workspaceId, to.key);
     recipient = { email: to.email, key: to.key, hash };
     const check = await checkRecipient(tx, access, to.email, input.excludeIntentId);
+    const state = await manualContactBasis(tx, access.workspaceId, hash, to.key);
+    contactBasis = { state, required: needsContactBasis(state) };
     if (check.restriction) blockers.push({ field: 'recipient', text: check.restriction.text });
     const names = (list: typeof check.campaigns) => list.map((x) => `“${x.name}”`).join(', ');
     const outreach = check.campaigns.filter((x) => x.state === 'active' || x.state === 'paused');
@@ -571,6 +584,7 @@ async function prepare(
       adjusted,
       capacity,
       fingerprint,
+      contactBasis,
     },
     mailbox,
     recipient,
@@ -582,7 +596,6 @@ async function prepare(
 // ---------------------------------------------------------------------------
 // Views
 // ---------------------------------------------------------------------------
-
 function statusText(row: { status: IntentStatus; scheduledFor: string | null; reason: string | null }): string {
   if (row.status === 'scheduled') return row.scheduledFor ? MANUAL_STATUS_TEXT.scheduled : MANUAL_STATUS_TEXT.queued;
   return MANUAL_STATUS_TEXT[row.status === 'waiting' ? 'queued' : row.status];
@@ -684,6 +697,56 @@ export function registerComposeRoutes(
       subjectLabel: 'Manual email',
       correlationId: request.id,
     });
+
+  /**
+   * Record why the sender may write to this person, when the preview asked for it. Refused without a basis, and a
+   * withdrawn permission is recorded again only on an explicit choice.
+   */
+  const recordContactBasis = async (
+    tx: Transaction,
+    request: FastifyRequest,
+    access: WorkspaceAccess,
+    p: Prepared,
+    input: { basis: PermissionBasis; reference: string; reinstateWithdrawn?: boolean | undefined } | undefined,
+  ): Promise<void> => {
+    const basis = p.view.contactBasis;
+    if (!basis?.required || !p.recipient) return;
+    if (!input)
+      throw new AppError('contact_basis_required', 'Say why you may write to this person, then confirm.', 422);
+    if (basis.state === 'withdrawn' && !input.reinstateWithdrawn)
+      throw new AppError(
+        'permission_withdrawn',
+        'Permission for this person was withdrawn earlier. Recording it again needs its own explicit confirmation.',
+        409,
+      );
+    const reference = cleanNote(input.reference);
+    if (!reference || reference.length < 3)
+      throw new AppError('reference_required', 'Say where the evidence is kept, in a few words.', 422);
+    if (!can(access.role, 'permissions.record')) throw permissionDenied();
+    if (basis.state === 'expired')
+      await withdrawPermission(tx, {
+        workspaceId: access.workspaceId,
+        hash: p.recipient.hash,
+        userId: access.userId,
+        note: 'Replaced by newer evidence after its review date.',
+      });
+    await recordPermissions(tx, {
+      workspaceId: access.workspaceId,
+      emailHashes: [p.recipient.hash],
+      basis: input.basis,
+      reference,
+      reviewOn: addDays(todayUtc(), PERMISSION_REVIEW_DAYS),
+      userId: access.userId,
+    });
+    await activity(
+      tx,
+      request,
+      access,
+      'permission.recorded',
+      activityReason.permissionRecorded(1, PERMISSION_BASIS_TEXT[input.basis].label.toLowerCase()),
+      p.mailbox?.id ?? '',
+    );
+  };
 
   /** The confirmed row and its intent, both locked after the reservation lock (the worker's order). */
   const lockConfirmed = async (tx: Transaction, access: WorkspaceAccess, composeId: string, revision: number) => {
@@ -1056,6 +1119,7 @@ export function registerComposeRoutes(
               'The email or its sending details changed since the preview. Review the new preview and confirm again.',
               409,
             );
+          await recordContactBasis(tx, request, access, p, input.permission);
           const due = new Date(p.dueAt ?? now());
           const [id] = await insertIntents(tx, access.workspaceId, [
             {
@@ -1178,6 +1242,7 @@ export function registerComposeRoutes(
             'The email or its sending details changed since the preview. Review the new preview and confirm again.',
             409,
           );
+        await recordContactBasis(tx, request, access, p, input.permission);
         const due = new Date(p.dueAt ?? now());
         let intentId = intent.id;
         const sameTarget =
@@ -1287,6 +1352,12 @@ export function registerComposeRoutes(
             'preview_changed',
             'Its sending details changed since it was confirmed (for example the display name or website links). Use Edit to review and confirm it again.',
             409,
+          );
+        if (p.view.contactBasis?.required)
+          throw new AppError(
+            'contact_basis_required',
+            'Use Edit to say why you may write to this person, then confirm it again.',
+            422,
           );
         const due = new Date(p.dueAt);
         await rescheduleIntent(tx, access.workspaceId, intent.id, due, null);

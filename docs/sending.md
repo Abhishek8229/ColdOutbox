@@ -68,6 +68,10 @@ After two distinct permanent address failures among the latest 20 people whose f
 
 One active outreach claim per address in a workspace means two campaigns can never both write to the same person. The claim is released when the person's sequence ends. After every mailbox sync, a human reply from the person (or in the conversation) cancels every remaining step for them; automatic replies never count, and absences, delayed deliveries and possible stop requests hold the steps instead. Compose shows who wrote, when and whether they answered only for mailboxes you may read; contact from any other mailbox appears as one warning without details. Sending Activity lists manual emails and replies only from mailboxes you may read.
 
+## Compose emails: first contact
+
+A Compose email goes to someone new only with a basis. When there is no current permission record for the address and the person has not written to you, the preview asks why you may write to them: one of the same bases campaigns use, plus where the evidence is kept. Confirming records it as permission evidence. A withdrawn permission is recorded again only when you also tick that they agreed again. The worker checks this again just before sending and holds the email if the permission was withdrawn or passed its review date meanwhile. Emails scheduled before this rule, without a record, are held the same way until you open and confirm them.
+
 ## Follow-ups (1.41, 1.42)
 
 Each campaign keeps its choice of zero, one or two follow-ups. Follow-up 1 is scheduled only after the initial message is confirmed in the Sent folder, Follow-up 2 only after Follow-up 1, each after its own delay in calendar days in the campaign's time zone. A follow-up goes from the same mailbox, in the same thread (the Gmail thread ID, In-Reply-To and References), under "Re:" and to exactly the original recipient. Without evidence of the original conversation it is held. A reply, bounce, opt-out, cancellation or uncertain step cancels or holds the rest.

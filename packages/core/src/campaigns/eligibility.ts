@@ -216,3 +216,13 @@ export const PERMISSION_BASIS_TEXT: Record<PermissionBasis, { label: string; exp
 
 /** Evidence older than this needs a fresh review. */
 export const PERMISSION_REVIEW_DAYS = 365;
+
+/**
+ * Why a manual (Compose) email may be written to an address: recorded permission, or a message the person sent
+ * first. Without either, the sender records a basis when they confirm.
+ */
+export const CONTACT_BASIS_STATES = ['recorded', 'conversation', 'missing', 'expired', 'withdrawn'] as const;
+export type ContactBasisState = (typeof CONTACT_BASIS_STATES)[number];
+
+export const needsContactBasis = (state: ContactBasisState): boolean =>
+  state === 'missing' || state === 'expired' || state === 'withdrawn';

@@ -9,7 +9,7 @@ import { expect } from 'vitest';
 import pg from 'pg';
 import { createMailProviders } from '@coldoutbox/providers';
 import { afterMailboxSync, dispatchIntent, type DispatchDeps } from '../../apps/worker/src/jobs/dispatch.ts';
-import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from './api-harness.ts';
+import { TestBrowser, adminQuery, apiHarness, attest, type ApiHarness } from './api-harness.ts';
 import { createTestDatabase, silentLogger, type ClusterInfo, type TestDatabase } from './db-harness.ts';
 import { syntheticIdentity } from './fake-google.ts';
 import {
@@ -353,6 +353,7 @@ export class OutreachWorld {
         schedule: null,
         fingerprint: preview.fingerprint,
         confirm: true,
+        ...attest(preview),
       },
       who,
     );

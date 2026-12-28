@@ -34,6 +34,7 @@ import {
   browserZone,
   MailboxPicker,
   PreviewDialog,
+  type ContactBasisInput,
   RecipientPanel,
   ResultPanel,
   ScheduleDialog,
@@ -309,7 +310,7 @@ function Editor({ workspaceId, overview, initial, editing, onCreated, onNew }: E
   };
 
   const confirm = useMutation({
-    mutationFn: (p: ComposePreview) => {
+    mutationFn: ({ p, permission }: { p: ComposePreview; permission: ContactBasisInput | undefined }) => {
       if (!snapshot || !p.fingerprint) throw new Error('Nothing to confirm.');
       if (editing && initial)
         return editManualEmail(workspaceId, initial.id, {
@@ -317,6 +318,7 @@ function Editor({ workspaceId, overview, initial, editing, onCreated, onNew }: E
           content: snapshot.content,
           schedule: snapshot.schedule,
           fingerprint: p.fingerprint,
+          permission,
         });
       const id = draft.current.id;
       if (!id) throw new Error('Save the draft first.');
@@ -326,6 +328,7 @@ function Editor({ workspaceId, overview, initial, editing, onCreated, onNew }: E
         content: snapshot.content,
         schedule: snapshot.schedule,
         fingerprint: p.fingerprint,
+        permission,
       });
     },
     onSuccess: async (r) => {
@@ -768,8 +771,8 @@ function Editor({ workspaceId, overview, initial, editing, onCreated, onNew }: E
           confirmLabel={editing ? 'Confirm changes' : snapshot.schedule ? 'Confirm schedule' : 'Confirm and send'}
           busy={confirm.isPending}
           error={confirm.isError ? errorText(confirm.error) : null}
-          onConfirm={(p) => {
-            confirm.mutate(p);
+          onConfirm={(p, permission) => {
+            confirm.mutate({ p, permission });
           }}
           onClose={() => {
             if (!confirm.isPending) setDialog(null);

@@ -91,6 +91,8 @@ export const DISPATCH_HOLD_REASONS = [
   'lead_deleted',
   'website_link_changed',
   'company_hold',
+  'no_permission',
+  'permission_expired',
 ] as const;
 export type DispatchHoldReason = (typeof DISPATCH_HOLD_REASONS)[number];
 
@@ -129,6 +131,9 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   no_thread: 'The original conversation could not be found, so the follow-up cannot stay in the same thread.',
   recipient_hold: 'The person is on hold (an absence reply, a delayed delivery or a possible stop request).',
   company_hold: 'Their company is on hold. No one there is contacted while the hold lasts.',
+  no_permission: 'No permission to contact this person is recorded. Open it in Compose, say why, and confirm it again.',
+  permission_expired:
+    'The recorded permission is past its review date. Open it in Compose, review it and confirm it again.',
   safety_pause: 'The campaign was paused by a safety rule and needs review.',
   send_unavailable: 'The provider could not be reached several times before submission. Nothing was sent.',
   mailbox_mode_mismatch: 'The mailbox does not match this server’s sending mode (simulated or live).',

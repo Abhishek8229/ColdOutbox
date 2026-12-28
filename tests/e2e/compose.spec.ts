@@ -257,8 +257,10 @@ test('compose, drafts, preview, schedule and scheduled emails @desktop-only', as
   await expect(preview.locator('.preview-links')).toContainText('https://example.com/notes');
   await expect(preview.locator('.preview-warnings')).toContainText('last contacted 4 days ago');
   await expect(preview.getByRole('button', { name: 'Back to edit' })).toBeFocused();
-  if (mode === 'simulated') await expect(preview.getByRole('button', { name: 'Confirm and send' })).toBeEnabled();
-  else {
+  if (mode === 'simulated') {
+    await expect(preview.getByRole('group', { name: 'Why you may write to them' })).toBeVisible();
+    await expect(preview.getByRole('button', { name: 'Confirm and send' })).toBeDisabled();
+  } else {
     await expect(preview.getByRole('alert')).toContainText('Sending is turned off on this server');
     await expect(preview.getByRole('button', { name: 'Confirm and send' })).toBeDisabled();
   }
@@ -283,6 +285,14 @@ test('compose, drafts, preview, schedule and scheduled emails @desktop-only', as
   const schedPreview = page.getByRole('dialog', { name: 'Review and schedule' });
   await expect(schedPreview).toContainText('Europe/London');
   if (mode === 'simulated') {
+    // Ana never wrote and nothing records permission: confirming needs a basis first.
+    const basis = schedPreview.getByRole('group', { name: 'Why you may write to them' });
+    await expect(schedPreview.getByRole('button', { name: 'Confirm schedule' })).toBeDisabled();
+    await basis.getByLabel('Basis').selectOption('relationship');
+    await basis.getByLabel('Where the evidence is kept').fill('Synthetic: project notes');
+    await settle(page);
+    await page.screenshot({ path: `${SHOTS}/04b-first-contact-basis.png` });
+    await expectAccessible(page);
     await schedPreview.getByRole('button', { name: 'Confirm schedule' }).click();
     await expect(page.locator('.compose-result')).toContainText('Scheduled');
     await page.getByRole('button', { name: 'Write another email' }).click();

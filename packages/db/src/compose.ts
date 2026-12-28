@@ -6,6 +6,7 @@ import {
   isSharedProvider,
   registrableDomain,
   type AttributionSite,
+  type ContactBasisState,
   type IntentStatus,
   type SequenceStep,
 } from '@coldoutbox/core';
@@ -729,4 +730,30 @@ export async function manualRecipients(
       conversationMailboxId: r.conversation_mailbox_id,
     })),
   };
+}
+
+/**
+ * Why a manual email may be written to this address. Permission evidence comes first; a withdrawal asks for a
+ * fresh decision; otherwise a message the person sent themselves is enough.
+ */
+export async function manualContactBasis(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+  email: string,
+): Promise<ContactBasisState> {
+  const rows = await tx.execute<{ permission: 'valid' | 'expired' | null; withdrawn: boolean; wrote: boolean }>(sql`
+    select (select case when p.review_on < current_date then 'expired' else 'valid' end
+              from coldoutbox.contact_permissions p
+             where p.workspace_id = ${workspaceId} and p.email_hash = ${emailHash} and p.withdrawn_at is null) as permission,
+           exists (select 1 from coldoutbox.contact_permissions p
+             where p.workspace_id = ${workspaceId} and p.email_hash = ${emailHash} and p.withdrawn_at is not null) as withdrawn,
+           exists (select 1 from coldoutbox.mail_messages m
+             where m.workspace_id = ${workspaceId} and m.direction = 'inbound' and m.auto_kind is null
+               and m.removed_at is null and lower(m.from_address) = lower(${email})) as wrote`);
+  const r = rows.rows[0];
+  if (r?.permission === 'valid') return 'recorded';
+  if (r?.withdrawn && !r.permission) return 'withdrawn';
+  if (r?.wrote) return 'conversation';
+  return r?.permission === 'expired' ? 'expired' : 'missing';
 }
