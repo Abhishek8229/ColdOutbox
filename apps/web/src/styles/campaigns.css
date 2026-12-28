@@ -1068,3 +1068,8 @@ button.row-menu__item {
 .sender-split__note {
   font-size: 0.85em;
 }
+
+/* The earlier email shared with the writer, as written (line breaks kept). */
+.ai-earlier {
+  white-space: pre-wrap;
+}

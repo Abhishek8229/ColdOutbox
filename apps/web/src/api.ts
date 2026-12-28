@@ -1200,7 +1200,13 @@ export const getExternalOverview = (workspaceId: string, campaignId: string, bat
 export const createExternalBatch = (
   workspaceId: string,
   campaignId: string,
-  input: { batchSize: number; include: string; retryOf?: string; expectedRevision: number },
+  input: {
+    batchSize: number;
+    include: string;
+    retryOf?: string;
+    expectedRevision: number;
+    includeEarlierEmail?: boolean;
+  },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/external/batches`, externalBatchDetail, {
     method: 'POST',

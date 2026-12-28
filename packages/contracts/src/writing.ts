@@ -136,6 +136,8 @@ export const createBatchRequest = z.object({
   include: z.enum(['all', 'initial', 'follow_ups']),
   /** Retry: the people of this batch who still need a draft. That batch is closed. */
   retryOf: z.uuid().optional(),
+  /** Follow-up-only batches: also share each first email, with details not selected removed. Off by default. */
+  includeEarlierEmail: z.boolean().optional(),
   expectedRevision: z.number().int().min(1),
 });
 

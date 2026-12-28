@@ -89,7 +89,7 @@ const dataFor = (ai: AiSettings, hosted: boolean): string => {
   const live = hosted ? ai.hosted.mode === 'live' : ai.mode === 'live';
   const model = hosted ? ai.hosted.model : ai.model;
   return live
-    ? `The campaign’s allowed lead fields, your brief, approved research facts and the chosen samples go to Wiro${model ? ` (model ${model})` : ''}${hosted ? ' through ColdOutbox’s own account' : ' with your workspace’s key'}. Nothing else leaves ColdOutbox.`
+    ? `The campaign’s allowed lead fields, your brief, approved research facts, the chosen samples and, for a follow-up, the earlier email with other details removed, go to Wiro${model ? ` (model ${model})` : ''}${hosted ? ' through ColdOutbox’s own account' : ' with your workspace’s key'}. Nothing else leaves ColdOutbox.`
     : 'Simulated: nothing leaves this server.';
 };
 

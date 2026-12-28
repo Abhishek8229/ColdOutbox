@@ -1384,6 +1384,8 @@ function ExternalPanel({
   const workspaceId = detail.workspaceId;
   const client = useQueryClient();
   const [include, setInclude] = useState<'all' | 'initial' | 'follow_ups'>('all');
+  // Off unless chosen: a first email is free text that may repeat details about the person.
+  const [shareEarlier, setShareEarlier] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [params] = useSearchParams();
   const sizeId = useId();
@@ -1410,6 +1412,7 @@ function ExternalPanel({
         include,
         retryOf,
         expectedRevision: revision,
+        ...(include === 'follow_ups' && retryOf === undefined ? { includeEarlierEmail: shareEarlier } : {}),
       });
     },
     onSuccess: (d) => {
@@ -1487,6 +1490,18 @@ function ExternalPanel({
               ))}
             </div>
           </div>
+        ) : null}
+        {include === 'follow_ups' && followUps > 0 ? (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={shareEarlier}
+              onChange={(e) => {
+                setShareEarlier(e.target.checked);
+              }}
+            />{' '}
+            Share each first email with the AI, with details you did not select removed
+          </label>
         ) : null}
       </div>
       <FieldPicker
@@ -1966,7 +1981,11 @@ function BatchDialog({
                 Paste this into ChatGPT, Claude, Gemini or another AI. Copying shares{' '}
                 {d.fields.map((f) => f.label).join(', ') || 'no lead fields'} of{' '}
                 {plural(d.recipients.length, 'person', 'people')} and your background with that provider. Email
-                addresses, phone numbers and notes are never included. Nothing is sent automatically.
+                addresses, phone numbers and notes are never included.{' '}
+                {d.sample && 'initial_email' in d.sample
+                  ? 'The first email is included with the details you did not select removed. '
+                  : ''}
+                Nothing is sent automatically.
               </p>
               <dl className="share-estimate__list">
                 <div>

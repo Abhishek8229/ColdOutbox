@@ -73,6 +73,8 @@ export interface DraftInputSummary {
   recipient: { key: string; label: string; value: string }[];
   facts: DraftResearchFact[];
   samples: { id: string; title: string }[];
+  /** For a follow-up: the earlier email as the writer receives it. */
+  earlierEmail?: { subject: string; body: string } | null;
   provider: string;
   model: string | null;
 }

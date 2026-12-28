@@ -56,6 +56,7 @@ import {
   recommendedBatchSize,
   shareObject,
   shareValues,
+  scrubEarlierText,
   sharedFingerprint,
   structureStep,
   type BatchSnapshot,
@@ -857,16 +858,19 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
   );
 
   /** What a person's prompt entry shares now, under a selection: the same checks as everywhere. */
-  const shareNow = (r: EvaluatedRecipient, selection: ShareSelection, followOnly: boolean) => {
+  const shareNow = (r: EvaluatedRecipient, selection: ShareSelection, followOnly: boolean, earlier: boolean) => {
     const facts = factsOf(r.row);
+    const values = shareValues(facts, selection);
     const initial = r.steps.find((s) => s.step === 'initial');
     const edit = initial?.edit && !initial.edit.reverted ? initial.edit : null;
+    if (!followOnly || !earlier || !edit || !initial) return { values, initial: null, removed: false };
+    // The first email is free text about this person: every detail not selected is removed before sharing.
+    const subject = scrubEarlierText(initial.subject, facts, values);
+    const body = scrubEarlierText(fill(edit.body, facts, null).text.trim(), facts, values);
     return {
-      values: shareValues(facts, selection),
-      initial:
-        followOnly && edit && initial
-          ? { subject: initial.subject, body: fill(edit.body, facts, null).text.trim() }
-          : null,
+      values,
+      initial: { subject: subject.value, body: body.value },
+      removed: subject.removed || body.removed,
     };
   };
 
@@ -928,7 +932,7 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
       const r = byLead.get(leadId);
       // People removed from the audience, blocked or deleted since the export are left out of the prompt.
       if (!r || r.eligibility.status === 'blocked') return [];
-      const now = shareNow(r, selection, followOnly);
+      const now = shareNow(r, selection, followOnly, snapshot?.earlier === true);
       const kept = frozen.get(leadId);
       if (kept && sharedFingerprint(kept.values, kept.initial) !== sharedFingerprint(now.values, now.initial))
         changed += 1;
@@ -940,7 +944,15 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
             return ok;
           })
         : now.values;
-      return [{ ref: recipientRef(batch.code, i), r, values, initial: kept ? kept.initial : now.initial }];
+      return [
+        {
+          ref: recipientRef(batch.code, i),
+          r,
+          values,
+          initial: kept ? kept.initial : now.initial,
+          removed: now.removed,
+        },
+      ];
     });
     const prompt = buildExternalPrompt({
       batchLabel: label,
@@ -985,14 +997,19 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
         frozen: snapshot !== null,
         preparedAt: snapshot?.preparedAt ? iso(snapshot.preparedAt) : null,
         changed,
-        redacted: all.filter((v) => v.redacted).length,
+        redacted: all.filter((v) => v.redacted).length + recipients.filter((x) => x.initial && x.removed).length,
         shortened: all.filter((v) => v.shortened).length,
         omittedPeople: batch.leadIds.length - recipients.length,
         withheldFields: withheld,
         missingValues: Math.max(0, sharedFields.length * recipients.length - all.length),
       },
       estimate: estimateFor(prompt.length, recipients.length, sharedFields.length, batch.steps, perRecipient),
-      sample: first ? shareObject(first.ref, first.values) : null,
+      sample: first
+        ? {
+            ...shareObject(first.ref, first.values),
+            ...(first.initial ? { initial_email: first.initial } : {}),
+          }
+        : null,
       recipients: recipients.map(({ ref, r }) => ({
         ref,
         leadId: r.row.leadId,
@@ -1008,15 +1025,17 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
     people: EvaluatedRecipient[],
     selection: ShareSelection,
     steps: SequenceStep[],
+    earlier: boolean,
   ): BatchSnapshot => {
     const followOnly = !steps.includes('initial');
     return {
       v: 1,
+      ...(followOnly && earlier ? { earlier: true } : {}),
       preparedAt: new Date().toISOString(),
       fields: [...selection.fields],
       extraFields: [...selection.extraFields],
       people: people.map((r) => {
-        const now = shareNow(r, selection, followOnly);
+        const now = shareNow(r, selection, followOnly, earlier);
         return { leadId: r.row.leadId, values: now.values, initial: now.initial };
       }),
     };
@@ -1044,6 +1063,7 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
           editable(campaign, input.expectedRevision);
           let leadIds: string[];
           let steps: SequenceStep[];
+          let earlier = input.includeEarlierEmail === true;
           if (input.retryOf) {
             const old = await getExternalBatch(tx, access.workspaceId, campaign.id, input.retryOf);
             if (!old) throw new AppError('batch_not_found', 'This batch does not exist in this campaign.', 404);
@@ -1051,6 +1071,8 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
             const st = await externalState(tx, access, campaign, 'all');
             const view = batchView(old, st.byLead, st.digest);
             leadIds = view.pending;
+            // A retry shares what the batch it replaces shared, unless chosen again.
+            earlier = input.includeEarlierEmail ?? readBatchSnapshot(old.snapshot)?.earlier === true;
             steps = old.steps.filter((s) => st.ctx.steps.includes(s));
             if (leadIds.length === 0 || steps.length === 0)
               throw new AppError('nothing_to_retry', 'Everyone in this batch has their drafts.', 409);
@@ -1083,6 +1105,7 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
             ordered,
             cleanSelection({ fields: w.fields, extraFields: w.extraFields ?? [] }),
             steps,
+            earlier,
           );
           if (Buffer.byteLength(JSON.stringify(frozen)) > 4_000_000)
             throw new AppError(

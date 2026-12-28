@@ -335,6 +335,12 @@ export function buildExternalPrompt(input: ExportPromptInput): string {
       `Follow-up ${String(STEP_NUMBER[f])} (sent ${String(f === 'follow_up_2' ? input.delays.follow_up_2 : input.delays.follow_up_1)} days after the previous email if there is no reply, in the same email thread)`,
     );
   parts.push(`## What to write for each recipient\n${what.map((w) => `- ${w}`).join('\n')}`);
+  if (!withInitial)
+    parts.push(
+      input.recipients.some((r) => r.initial)
+        ? '"initial_email" shows the first email as sent to that person, with some details removed. Where it says [not shared] or [removed], do not guess or mention what was there.'
+        : 'The first email is not included. Write follow-ups that refer to it only in general terms, and never invent what it said.',
+    );
   if (s) {
     const lines: string[] = [];
     lines.push(
@@ -633,7 +639,7 @@ export const exportFieldLabel = (key: AiFactField): string => shareFieldLabel(ke
 export interface BatchSnapshotPerson {
   leadId: string;
   values: SharedValue[];
-  /** Follow-up-only batches: the initial email the prompt showed. */
+  /** Follow-up-only batches that include it: the initial email the prompt showed, unshared details removed. */
   initial: StructureStep | null;
 }
 
@@ -646,6 +652,8 @@ export interface BatchSnapshot {
   preparedAt: string;
   fields: AiFactField[];
   extraFields: string[];
+  /** The person chose to share each first email with the writer. Absent in older batches: it is not shared. */
+  earlier?: boolean;
   people: BatchSnapshotPerson[];
 }
 
@@ -682,11 +690,16 @@ export function readBatchSnapshot(value: unknown): BatchSnapshot | null {
     people.push({
       leadId: x.leadId,
       values,
-      initial: i && typeof i === 'object' ? { subject: asText(i.subject, 300), body: asText(i.body, 12_000) } : null,
+      // A batch prepared before sharing the first email was a choice never carries it again.
+      initial:
+        o.earlier === true && i && typeof i === 'object'
+          ? { subject: asText(i.subject, 300), body: asText(i.body, 12_000) }
+          : null,
     });
   }
   return {
     v: 1,
+    ...(o.earlier === true ? { earlier: true } : {}),
     preparedAt: typeof o.preparedAt === 'string' ? o.preparedAt : '',
     fields: Array.isArray(o.fields) ? AI_FACT_FIELDS.filter((f) => (o.fields as unknown[]).includes(f)) : [],
     extraFields: cleanExtraLabels(o.extraFields),
