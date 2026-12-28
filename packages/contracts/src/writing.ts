@@ -238,13 +238,26 @@ export const importRequest = z.object({
   raw: z.string().min(1).max(1_000_000),
   /** Explicit: replace existing drafts that are not approved. Without it they are kept. */
   replace: z.boolean().optional(),
+  /** Explicit: also write entries marked for checking, after seeing why. */
+  includeFlagged: z.boolean().optional(),
 });
 
 export const importEntryView = z.object({
   ref: z.string().nullable(),
   leadId: z.uuid().nullable(),
   name: z.string().nullable(),
-  status: z.enum(['valid', 'invalid', 'missing', 'unchanged', 'conflict', 'approved', 'removed', 'blocked']),
+  status: z.enum([
+    'valid',
+    'invalid',
+    'missing',
+    'unchanged',
+    'conflict',
+    'approved',
+    'removed',
+    'blocked',
+    /** Held back until a person asks for it: changed details, another name or an unknown link. */
+    'needs_check',
+  ]),
   problems: z.array(z.string()),
   steps: z.array(z.object({ step, subject: z.string(), body: z.string() })),
 });
@@ -260,6 +273,7 @@ export const importReport = z.object({
   unchanged: z.number().int(),
   conflicts: z.number().int(),
   skipped: z.number().int(),
+  needsCheck: z.number().int(),
   stale: z.boolean(),
   entries: z.array(importEntryView),
   /** Set after a confirmed import: draft versions written. Zero for a validation. */

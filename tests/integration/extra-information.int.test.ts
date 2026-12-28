@@ -301,7 +301,15 @@ describe('sharing with AI', () => {
     const check = importReport.parse(
       (await call('POST', ws(`/campaigns/${c.id}/external/batches/${batchId}/validate`), { raw })).json(),
     );
-    expect(check).toMatchObject({ ok: true, valid: 3 });
+    // Bo's details changed after the batch was prepared: held back for a look, written only when asked.
+    expect(check).toMatchObject({ ok: true, valid: 2, needsCheck: 1 });
+    expect(check.entries.find((e) => e.status === 'needs_check')?.problems.join(' ')).toContain('changed after');
+    const included = importReport.parse(
+      (
+        await call('POST', ws(`/campaigns/${c.id}/external/batches/${batchId}/validate`), { raw, includeFlagged: true })
+      ).json(),
+    );
+    expect(included).toMatchObject({ ok: true, valid: 3, needsCheck: 0 });
   });
 
   it('previews exactly what Copy and Download export, with its size and what was left out, and revalidates', async () => {

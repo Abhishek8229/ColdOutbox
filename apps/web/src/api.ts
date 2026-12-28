@@ -1250,7 +1250,7 @@ export const readExternalAnswer = (
   workspaceId: string,
   campaignId: string,
   batchId: string,
-  input: { raw: string; replace?: boolean },
+  input: { raw: string; replace?: boolean; includeFlagged?: boolean },
   write: boolean,
 ) =>
   request(

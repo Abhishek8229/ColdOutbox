@@ -1766,6 +1766,7 @@ function BatchDialog({
   const [view, setView] = useState<'prompt' | 'import'>('prompt');
   const [raw, setRaw] = useState('');
   const [replace, setReplace] = useState(false);
+  const [includeFlagged, setIncludeFlagged] = useState(false);
   const [copied, setCopied] = useState(false);
   const [report, setReport] = useState<ImportReport | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -1774,7 +1775,8 @@ function BatchDialog({
     queryFn: () => getExternalBatch(workspaceId, campaignId, batchId),
   });
   const read = useMutation({
-    mutationFn: (write: boolean) => readExternalAnswer(workspaceId, campaignId, batchId, { raw, replace }, write),
+    mutationFn: (write: boolean) =>
+      readExternalAnswer(workspaceId, campaignId, batchId, { raw, replace, includeFlagged }, write),
     onSuccess: (r) => {
       setReport(r);
       if (r.imported) {
@@ -2124,6 +2126,19 @@ function BatchDialog({
                   />{' '}
                   Replace existing drafts (approved ones are always kept)
                 </label>
+                {report && (report.needsCheck > 0 || includeFlagged) ? (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={includeFlagged}
+                      onChange={(e) => {
+                        setIncludeFlagged(e.target.checked);
+                        setReport(null);
+                      }}
+                    />{' '}
+                    Also import the ones marked “Check first”; I will check each before approving it
+                  </label>
+                ) : null}
               </div>
               {read.isError ? <ErrorNotice error={read.error} /> : null}
               {report ? <ImportSummary r={report} /> : null}
@@ -2145,6 +2160,7 @@ const emptyReport: ImportReport = {
   unchanged: 0,
   conflicts: 0,
   skipped: 0,
+  needsCheck: 0,
   stale: false,
   entries: [],
   written: 0,
@@ -2160,6 +2176,7 @@ const ENTRY_TONE: Record<string, 'ok' | 'warn' | 'muted' | 'info'> = {
   approved: 'muted',
   removed: 'muted',
   blocked: 'muted',
+  needs_check: 'warn',
 };
 const ENTRY_LABEL: Record<string, string> = {
   valid: 'Ready to import',
@@ -2170,6 +2187,7 @@ const ENTRY_LABEL: Record<string, string> = {
   approved: 'Approved, kept',
   removed: 'Not in audience',
   blocked: 'Blocked',
+  needs_check: 'Check first',
 };
 
 function ImportSummary({ r }: { r: ImportReport }) {
@@ -2198,6 +2216,12 @@ function ImportSummary({ r }: { r: ImportReport }) {
           <dt>Invalid</dt>
           <dd>{n(r.invalid)}</dd>
         </div>
+        {r.needsCheck > 0 ? (
+          <div className="tally__item" data-tone="down">
+            <dt>To check</dt>
+            <dd>{n(r.needsCheck)}</dd>
+          </div>
+        ) : null}
         {r.unchanged + r.conflicts + r.skipped > 0 ? (
           <div className="tally__item">
             <dt>Kept as is</dt>

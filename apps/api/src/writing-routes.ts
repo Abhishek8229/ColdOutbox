@@ -51,7 +51,9 @@ import {
   parseExternalResponse,
   perRecipientChars,
   planBatches,
+  linksIn,
   readBatchSnapshot,
+  importedDraftConcerns,
   recipientRef,
   recommendedBatchSize,
   shareObject,
@@ -1183,6 +1185,7 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
       unchanged: 0,
       conflicts: 0,
       skipped: 0,
+      needsCheck: 0,
       stale: false,
       entries: [],
       written: 0,
@@ -1208,6 +1211,39 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
     const edits: NewEdit[] = [];
     const people = new Set<string>();
     const leadOf = (ref: string) => batch.leadIds[refs.indexOf(ref)] ?? null;
+    const snapshot = readBatchSnapshot(batch.snapshot);
+    const frozen = new Map(snapshot?.people.map((p) => [p.leadId, p]) ?? []);
+    const writing = writingOf(ctx);
+    const campaignText = [
+      writing.background,
+      writing.instructions,
+      JSON.stringify(writing.structure ?? {}),
+      JSON.stringify(ctx.settings.sequence),
+    ].join('\n');
+    /** Why a person should look at this answer before it becomes their draft. */
+    const concerns = (r: EvaluatedRecipient, drafts: { subject: string; body: string }[]): string[] => {
+      const out: string[] = [];
+      const kept = frozen.get(r.row.leadId);
+      if (snapshot && kept) {
+        const now = shareNow(
+          r,
+          { fields: snapshot.fields, extraFields: snapshot.extraFields },
+          !batch.steps.includes('initial'),
+          snapshot.earlier === true,
+        );
+        if (sharedFingerprint(kept.values, kept.initial) !== sharedFingerprint(now.values, now.initial))
+          out.push('Their details changed after this batch was prepared, so the answer may be out of date.');
+      }
+      const facts = factsOf(r.row);
+      const names = [r.row.firstName, r.row.lastName, r.row.fullName, nameOf(r.row)];
+      const approvedLinks = linksIn(
+        `${campaignText}\n${Object.values(facts)
+          .filter((v) => typeof v === 'string')
+          .join('\n')}`,
+      );
+      for (const d of drafts) out.push(...importedDraftConcerns(d, { names, approvedLinks }));
+      return [...new Set(out)];
+    };
     for (const d of parsed.drafts) {
       const leadId = leadOf(d.ref);
       const r = leadId ? byLead.get(leadId) : undefined;
@@ -1236,7 +1272,12 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
         });
         continue;
       }
-      const notes: string[] = [];
+      const flagged = concerns(r, shown);
+      if (flagged.length > 0 && input.includeFlagged !== true) {
+        entries.push({ ...base, status: 'needs_check', problems: flagged });
+        continue;
+      }
+      const notes: string[] = [...flagged];
       let wrote = 0;
       let approved = 0;
       let conflict = 0;
@@ -1302,6 +1343,7 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
       unchanged: count('unchanged'),
       conflicts: count('conflict'),
       skipped: count('approved') + count('removed') + count('blocked'),
+      needsCheck: count('needs_check'),
       stale,
       entries,
       written: 0,

@@ -45,6 +45,8 @@ AI help is off unless the operator sets `AI_DRAFTS`, and off for each campaign u
 
 **Checks on the answer.** The prompt marks every value as untrusted data. The answer must be JSON with a subject and a body; it is refused if it contains HTML or images, unfilled placeholders, a link nobody wrote into the campaign, or a claim the inputs do not support (a job opening, a meeting, a referral, funding, congratulations). A refused answer saves nothing.
 
+**Imported External AI answers.** An answer is matched to each person by reference. It is held back as _Check first_ when the person's shared details changed after the batch was prepared, when the greeting names someone else, or when it adds a link the campaign never mentions. It is imported only if you ask for those too, and each draft still needs approval.
+
 **Versions and approvals.** A generated draft is saved as one more version of that person's draft, with the campaign's signature added, exactly like a hand edit: every earlier approval of it stops counting, it needs approval in every mode, and earlier versions stay in **Earlier versions** with what each AI version was written from. _Write again with AI_ asks again and creates another version. A person can still edit, reject or return to the template.
 
 **Pasted text.** _Edit for this person_ has _I pasted this text from another tool_; the version is recorded as pasted and reviewed like any edit. No key is needed.

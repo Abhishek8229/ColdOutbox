@@ -710,3 +710,36 @@ export function readBatchSnapshot(value: unknown): BatchSnapshot | null {
 /** What a person shares, as a comparable string: a frozen batch notices when current details differ. */
 export const sharedFingerprint = (values: readonly SharedValue[], initial: StructureStep | null): string =>
   JSON.stringify([values.map((v) => [v.extra ? 'x' : 's', v.key, v.value]), initial]);
+
+const GENERIC_GREETINGS = new Set(['there', 'all', 'team', 'everyone', 'sir', 'madam', 'folks', 'hiring', 'friend']);
+const GREETING = /^\s*(?:hi|hello|hey|dear)[ \t]+(\p{L}[\p{L}'’-]*)/iu;
+
+const bareLink = (l: string) =>
+  l
+    .replace(/[).,;:!?'"\]]+$/, '')
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/\/$/, '');
+
+/**
+ * Things in an imported message that a person should check before it is written: a greeting that names someone
+ * else, and links the campaign never mentions. A reference match cannot catch either.
+ */
+export function importedDraftConcerns(
+  draft: { subject: string; body: string },
+  facts: { names: readonly (string | null)[]; approvedLinks: readonly string[] },
+): string[] {
+  const out: string[] = [];
+  const greeted = GREETING.exec(draft.body)?.[1];
+  const known = new Set(
+    facts.names.flatMap((n) => (n ?? '').toLowerCase().split(/[\s,.()]+/)).filter((w) => w.length > 0),
+  );
+  if (greeted && !GENERIC_GREETINGS.has(greeted.toLowerCase()) && !known.has(greeted.toLowerCase()))
+    out.push(`The greeting names “${greeted}”, who is not this person.`);
+  const approved = new Set(facts.approvedLinks.map(bareLink));
+  const extra = linksIn(`${draft.subject}\n${draft.body}`).filter((l) => !approved.has(bareLink(l)));
+  if (extra.length > 0)
+    out.push(`It adds a link that is not in your campaign: ${extra.slice(0, 3).map(bareLink).join(', ')}.`);
+  return out;
+}

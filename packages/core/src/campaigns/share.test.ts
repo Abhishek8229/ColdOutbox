@@ -18,7 +18,7 @@ import {
   shareValues,
   type ShareFacts,
 } from './share.ts';
-import { buildExternalPrompt, readBatchSnapshot, sharedFingerprint } from './writing.ts';
+import { buildExternalPrompt, importedDraftConcerns, readBatchSnapshot, sharedFingerprint } from './writing.ts';
 import { normalizeSettings } from './settings.ts';
 
 const person = (over: Partial<ShareFacts> = {}): ShareFacts => ({
@@ -329,5 +329,18 @@ describe('earlier email text quoted to a writer', () => {
       value: 'Hi Jordan, about Zzqcorp Holdings.',
       removed: false,
     });
+  });
+});
+
+describe('checks on imported drafts', () => {
+  const facts = { names: ['Ada', 'Lovelace'], approvedLinks: ['https://portfolio.example/work'] };
+  it('names another greeting and links the campaign never mentions', () => {
+    expect(importedDraftConcerns({ subject: 'Hi', body: 'Hi Grace,\n\nA note.' }, facts)).toHaveLength(1);
+    expect(importedDraftConcerns({ subject: 'Hi', body: 'Hi Ada,\n\nSee www.portfolio.example/work.' }, facts)).toEqual(
+      [],
+    );
+    expect(
+      importedDraftConcerns({ subject: 'Hi', body: 'Hello there, see https://invented.example/apply' }, facts),
+    ).toEqual(['It adds a link that is not in your campaign: invented.example/apply.']);
   });
 });
