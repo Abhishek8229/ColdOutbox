@@ -752,7 +752,11 @@ function AccessPanel({
       <div className="disclosure__body">
         <p className="faint">
           Only these people see this mailbox’s conversations in the inbox and on lead profiles.
-          {m.connectedByYou ? ' You connected it, so you decide.' : ''}
+          {m.connectedByYou
+            ? ' You connected it, so you decide.'
+            : m.canGrantAccess
+              ? ' The person who connected it has left, so an owner decides.'
+              : ''}
         </p>
         <ul className="plain-list">
           {access.map((a) => (
@@ -775,7 +779,7 @@ function AccessPanel({
             </li>
           ))}
         </ul>
-        {m.connectedByYou && eligible.length > 0 ? (
+        {m.canGrantAccess && eligible.length > 0 ? (
           <form
             className="form--inline"
             onSubmit={(event) => {

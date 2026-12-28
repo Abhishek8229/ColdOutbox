@@ -198,6 +198,7 @@ function summary(
         ? (grants.get(row.id) ?? []).map((g) => ({ ...g, grantedAt: g.grantedAt.toISOString() }))
         : null,
     canManageAccess: connectedByYou || owner,
+    canGrantAccess: connectedByYou || (owner && !row.connectorIsMember),
   };
 }
 

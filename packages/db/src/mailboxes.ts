@@ -456,6 +456,8 @@ export async function listMailboxAccess(
 
 export interface MailboxOverviewRow extends MailboxRecord {
   connectedByName: string | null;
+  /** Whether the person who connected it still belongs to the workspace. */
+  connectorIsMember: boolean;
   aliases: string[];
   phase: string;
   coverage: string;
@@ -477,6 +479,7 @@ export async function listMailboxOverview(tx: Transaction, workspaceId: string):
   const rows = await tx.execute<
     MailboxDbRow & {
       connected_by_name: string | null;
+      connector_is_member: boolean;
       aliases: string[] | null;
       phase: string | null;
       coverage: string | null;
@@ -497,6 +500,8 @@ export async function listMailboxOverview(tx: Transaction, workspaceId: string):
     select m.id, m.workspace_id, m.provider, m.provider_account_id, m.email, m.display_name, m.domain, m.status,
            m.status_reason, m.granted_scopes, m.simulated, m.connected_by, m.connected_at, m.status_changed_at,
            u.display_name as connected_by_name,
+           exists (select 1 from coldoutbox.memberships mm
+             where mm.workspace_id = m.workspace_id and mm.user_id = m.connected_by) as connector_is_member,
            (select array_agg(a.address order by a.address) from coldoutbox.mailbox_aliases a where a.mailbox_id = m.id) as aliases,
            s.phase, s.coverage, s.last_success_at, s.last_attempt_at, s.last_error, s.last_error_at,
            s.consecutive_failures, s.last_rebuild_at, sc.next_sync_at,
@@ -519,6 +524,7 @@ export async function listMailboxOverview(tx: Transaction, workspaceId: string):
   return rows.rows.map((r) => ({
     ...toMailbox(r),
     connectedByName: r.connected_by_name,
+    connectorIsMember: r.connector_is_member,
     aliases: r.aliases ?? [],
     phase: r.phase ?? 'initial',
     coverage: r.coverage ?? 'none',

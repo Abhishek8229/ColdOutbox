@@ -168,3 +168,27 @@ describe('manual analytics refresh', () => {
     expect((await world.ok('GET', '/website')).can.refresh).toBe(true);
   });
 });
+
+describe('access to a mailbox whose connector has left', () => {
+  it('lets an owner give access only once the person who connected it is gone', async () => {
+    type Box = { id: string; canManageAccess: boolean; canGrantAccess: boolean };
+    const boxes = async () =>
+      ((await world.ok('GET', '/mailboxes')).domains as { mailboxes: Box[] }[]).flatMap((d) => d.mailboxes);
+    const beta = async () => (await boxes()).find((m) => m.id === world.mailbox(BETA));
+    // Connected by a current member who is not the person asking: the owner may remove access, not give it.
+    await world.sql(`update coldoutbox.mailboxes set connected_by = $1 where id = $2`, [
+      operator.userId,
+      world.mailbox(BETA),
+    ]);
+    expect(await beta()).toMatchObject({ canManageAccess: true, canGrantAccess: false });
+    await world.sql(`delete from coldoutbox.memberships where workspace_id = $1 and user_id = $2`, [
+      world.owner.ws,
+      operator.userId,
+    ]);
+    expect(await beta()).toMatchObject({ canManageAccess: true, canGrantAccess: true });
+    const granted = await world.call('PUT', `/mailboxes/${world.mailbox(BETA)}/access`, {
+      userId: world.owner.userId,
+    });
+    expect(granted.status).toBe(204);
+  });
+});

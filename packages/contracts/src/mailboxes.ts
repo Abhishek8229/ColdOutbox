@@ -87,6 +87,8 @@ export const mailboxSummary = z.object({
   /** Who may read it. Shown to the person who connected it and to owners. */
   access: z.array(accessEntry).nullable(),
   canManageAccess: z.boolean(),
+  /** Giving access: the person who connected it, or an owner once that person has left the workspace. */
+  canGrantAccess: z.boolean(),
 });
 export type MailboxSummary = z.infer<typeof mailboxSummary>;
 
