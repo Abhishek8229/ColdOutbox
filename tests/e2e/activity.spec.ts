@@ -3,7 +3,7 @@
  * request ID, readable by owners and operators only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { createInvitation, expect, openProfile, signInAs, test } from './fixtures.ts';
+import { createInvitation, expect, openProfile, settle, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 test.describe('activity history', () => {
@@ -53,6 +53,8 @@ test.describe('activity history', () => {
       await expect(second.page.getByRole('link', { name: 'Activity', exact: true })).toHaveCount(0);
       await expect(second.page.getByRole('heading', { name: 'Recent activity' })).toHaveCount(0);
 
+      // Let the screen finish loading: navigating away would cancel its requests.
+      await settle(second.page);
       await second.page.goto(`${new URL(second.page.url()).pathname}/activity`);
       await expect(second.page.getByRole('alert')).toContainText('Your role in this workspace does not include');
       await expectAccessible(second.page);
