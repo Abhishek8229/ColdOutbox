@@ -76,7 +76,7 @@ afterAll(async () => {
 });
 
 describe('upgrade from the S09 release', () => {
-  it('keeps S09 data, keeps the compatibility floor and secures the Postmaster tables', async () => {
+  it('keeps S09 data, declares the compatibility floor and secures the Postmaster tables', async () => {
     const s09 = folderUpTo(LAST_S09);
     try {
       await runMigrations({
@@ -120,7 +120,8 @@ describe('upgrade from the S09 release', () => {
     expect(await admin(`select schema_compat_floor from coldoutbox.installation_state`)).toEqual([
       { schema_compat_floor: SCHEMA_COMPAT_FLOOR },
     ]);
-    expect(SCHEMA_COMPAT_FLOOR).toBe(33);
+    // The floor is raised since S10: an S09 release would ignore rules added later, so it now refuses this schema.
+    expect(SCHEMA_COMPAT_FLOOR).toBe(54);
 
     const secured = await admin<{ relname: string; forced: boolean }>(
       `select c.relname, c.relrowsecurity and c.relforcerowsecurity as forced
