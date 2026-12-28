@@ -8,7 +8,7 @@
  * replace a retried batch; another workspace is refused all of it; no AI
  * request is ever made.
  */
-import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, inject, it } from 'vitest';
 import {
   campaignDetail,
   draftView,
@@ -132,9 +132,12 @@ describe('creating a campaign', () => {
 describe('Manual: filling drafts from a structure', () => {
   let c: CampaignDetail;
   const ids: Record<string, string> = {};
-  beforeAll(async () => {
-    ids.asha = await lead('asha@alpha.example', 'Asha', 'Alpha');
-    ids.ben = await lead('ben@beta.example', 'Ben', 'Beta');
+  // A fresh campaign and people for every test, so each one runs alone and in any order.
+  let run = 0;
+  beforeEach(async () => {
+    run += 1;
+    ids.asha = await lead(`asha${String(run)}@alpha.example`, 'Asha', 'Alpha');
+    ids.ben = await lead(`ben${String(run)}@beta.example`, 'Ben', 'Beta');
     c = await campaign('Manual', { writingMethod: 'manual' }, [ids.asha, ids.ben], 0);
   });
 
@@ -176,6 +179,12 @@ describe('Manual: filling drafts from a structure', () => {
   });
 
   it('keeps approved drafts and returns an edited one for approval', async () => {
+    const filled = await call('POST', ws(`/campaigns/${c.id}/writing/apply`), {
+      scope: 'missing',
+      steps: ['initial'],
+      expectedRevision: c.revision,
+    });
+    expect(filled.statusCode, filled.body).toBe(200);
     let ben = (await draft(c.id, ids.ben ?? '')).steps[0];
     // Advisory warnings are acknowledged for this exact version first, as always; nothing is skipped.
     for (const f of ben?.findings.filter((x) => !x.blocking && !x.acknowledged) ?? []) {
@@ -272,16 +281,28 @@ describe('Manual: filling drafts from a structure', () => {
 
 describe('External AI batches', () => {
   let c: CampaignDetail;
-  const ids: string[] = [];
-  beforeAll(async () => {
+  let run = 0;
+  beforeEach(async () => {
+    run += 1;
+    const ids: string[] = [];
     for (const [e, f, co] of [
-      ['dev@one.example', 'Dev', 'One'],
-      ['eli@two.example', 'Eli', 'Two'],
-      ['fay@three.example', 'Fay', 'Three'],
+      [`dev${String(run)}@one.example`, 'Dev', 'One'],
+      [`eli${String(run)}@two.example`, 'Eli', 'Two'],
+      [`fay${String(run)}@three.example`, 'Fay', 'Three'],
     ] as const)
       ids.push(await lead(e, f, co));
     c = await campaign('External', { writingMethod: 'external_ai' }, ids, 1);
   });
+
+  const exportBatch = async (size: number) => {
+    const res = await call('POST', ws(`/campaigns/${c.id}/external/batches`), {
+      batchSize: size,
+      include: 'all',
+      expectedRevision: c.revision,
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return externalBatchDetail.parse(res.json());
+  };
 
   const answer = (label: string, refs: string[], text = (r: string) => `Body for ${r}`) =>
     JSON.stringify({
@@ -296,13 +317,7 @@ describe('External AI batches', () => {
     });
 
   it('exports a batch with references and no addresses, and plans the rest', async () => {
-    const res = await call('POST', ws(`/campaigns/${c.id}/external/batches`), {
-      batchSize: 2,
-      include: 'all',
-      expectedRevision: c.revision,
-    });
-    expect(res.statusCode, res.body).toBe(201);
-    const b = externalBatchDetail.parse(res.json());
+    const b = await exportBatch(2);
     expect(b.recipients).toHaveLength(2);
     expect(b.prompt).toContain(b.recipients[0]?.ref ?? 'x');
     expect(b.prompt).not.toMatch(/@(one|two|three)\.example/);
@@ -315,10 +330,7 @@ describe('External AI batches', () => {
   });
 
   it('matches a reordered answer by reference and writes nothing new the second time', async () => {
-    const o = externalOverview.parse((await call('GET', ws(`/campaigns/${c.id}/external`))).json());
-    const b = externalBatchDetail.parse(
-      (await call('GET', ws(`/campaigns/${c.id}/external/batches/${o.batches[0]?.id ?? ''}`))).json(),
-    );
+    const b = await exportBatch(2);
     const refs = b.recipients.map((r) => r.ref);
     const raw = '```json\n' + answer(b.batch.label, [...refs].reverse()) + '\n```';
     const check = importReport.parse(
@@ -344,12 +356,16 @@ describe('External AI batches', () => {
   });
 
   it('reports unknown, duplicate and missing references, and replaces a retried batch', async () => {
-    const res = await call('POST', ws(`/campaigns/${c.id}/external/batches`), {
-      batchSize: 5,
-      include: 'all',
-      expectedRevision: c.revision,
+    // Two people already have their drafts; the third is in the batch under test.
+    const first = await exportBatch(2);
+    const written = await call('POST', ws(`/campaigns/${c.id}/external/batches/${first.batch.id ?? ''}/import`), {
+      raw: answer(
+        first.batch.label,
+        first.recipients.map((r) => r.ref),
+      ),
     });
-    const b = externalBatchDetail.parse(res.json());
+    expect(written.statusCode, written.body).toBe(200);
+    const b = await exportBatch(5);
     expect(b.recipients).toHaveLength(1);
     const ref = b.recipients[0]?.ref ?? '';
     // Messages and follow-ups is not complete while this person's drafts are missing, and says where they are.
@@ -439,7 +455,10 @@ describe('External AI batches', () => {
       (await call('POST', ws('/campaigns'), { name: 'Builtin', writingMethod: 'builtin_ai' })).json(),
     );
     expect(builtin.settings.ai).toBeTruthy();
-    const tasks = await admin<{ n: number }>('select count(*)::int as n from coldoutbox.ai_tasks');
+    const tasks = await admin<{ n: number }>(
+      'select count(*)::int as n from coldoutbox.ai_tasks where campaign_id = any($1::uuid[])',
+      [[c.id, builtin.id]],
+    );
     expect(tasks[0]?.n).toBe(0);
   });
 });
