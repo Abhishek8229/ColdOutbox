@@ -54,7 +54,7 @@ describe('the worker', () => {
     const who = syntheticIdentity('worker-owner');
     const browser = new TestBrowser(h.app);
     const ws = (await browser.signIn(h.keys, who)).activeWorkspaceId ?? '';
-    await importFile(browser, ws, leadsCsv([{ email: 'rae@client.test', name: 'Rae Lead' }]), {
+    await importFile(browser, ws, leadsCsv([{ email: 'rae@client.test', name: 'Rae Lead' }], { contacted: true }), {
       sourceName: 'Synthetic',
     });
     sim.addMailbox('microsoft', 'loop@gamma.test');

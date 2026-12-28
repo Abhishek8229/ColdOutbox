@@ -92,11 +92,14 @@ beforeAll(async () => {
   await importFile(
     owner.browser,
     owner.ws,
-    leadsCsv([
-      { email: 'ana@client.test', name: 'Ana Lead', company: 'Client' },
-      { email: 'bo@client.test', name: 'Bo Lead', company: 'Client' },
-      { email: 'cy@client.test', name: 'Cy Lead', company: 'Client' },
-    ]),
+    leadsCsv(
+      [
+        { email: 'ana@client.test', name: 'Ana Lead', company: 'Client' },
+        { email: 'bo@client.test', name: 'Bo Lead', company: 'Client' },
+        { email: 'cy@client.test', name: 'Cy Lead', company: 'Client' },
+      ],
+      { contacted: true },
+    ),
     { sourceName: 'Synthetic' },
   );
   sim.addMailbox('google', BOX);

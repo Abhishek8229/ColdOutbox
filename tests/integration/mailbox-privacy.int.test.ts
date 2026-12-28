@@ -129,3 +129,30 @@ describe('manual email in a mailbox the person cannot read', () => {
     expect((await world.call('GET', `/compose/emails/${id}`, undefined, operator)).status).toBe(200);
   });
 });
+
+describe('unrelated mail involving a saved lead', () => {
+  it('stays out until there was outreach, and a copied lead never counts', async () => {
+    await world.addLead('friend@family.test', { first_name: 'Frida' });
+    world.sim.deliver(ALPHA, {
+      from: { address: 'friend@family.test' },
+      to: [{ address: ALPHA }],
+      subject: 'Weekend plans',
+      text: 'Are you free on Saturday?',
+    });
+    world.sim.deliver(ALPHA, {
+      from: { address: 'someone@elsewhere.test' },
+      to: [{ address: ALPHA }],
+      cc: [{ address: PERSON }],
+      subject: 'Unrelated thread',
+      text: 'Copying Pat.',
+    });
+    await world.sync(ALPHA);
+    const stored = JSON.stringify(await world.ok('GET', '/inbox/conversations'));
+    expect(stored).not.toContain('Weekend plans');
+    expect(stored).not.toContain('Unrelated thread');
+    expect(
+      await world.sql(`select count(*)::int as n from coldoutbox.mail_messages
+        where subject in ('Weekend plans', 'Unrelated thread')`),
+    ).toEqual([{ n: 0 }]);
+  });
+});

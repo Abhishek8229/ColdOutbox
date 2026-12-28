@@ -91,8 +91,8 @@ describe('upgrade from the S02 release', () => {
       [workspaceId, userId],
     );
     await admin(
-      `insert into coldoutbox.leads (workspace_id, email, email_key, email_hash, email_domain, full_name, created_via)
-       values ($1, 'old.lead@legacy.test', 'old.lead@legacy.test', repeat('a', 64), 'legacy.test', 'Old Lead', 'manual')`,
+      `insert into coldoutbox.leads (workspace_id, email, email_key, email_hash, email_domain, full_name, created_via, prior_state)
+       values ($1, 'old.lead@legacy.test', 'old.lead@legacy.test', repeat('a', 64), 'legacy.test', 'Old Lead', 'manual', 'contacted')`,
       [workspaceId],
     );
     const before = await admin<{ table: string; n: number }>(

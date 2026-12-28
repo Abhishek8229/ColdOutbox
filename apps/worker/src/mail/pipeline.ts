@@ -22,6 +22,7 @@ import {
   knownMessages,
   leadsByAddress,
   manualSentMatches,
+  outreachEvidence,
   mailboxAddresses,
   persistMessages,
   recipientsAnswered,
@@ -140,6 +141,7 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
     const context: MatchContext = {
       ownAddresses: own,
       leadByAddress: await leadsByAddress(tx, ctx.workspaceId, addresses),
+      outreachSince: await outreachEvidence(tx, ctx.workspaceId, addresses),
       conversationByThread: await conversationsByThread(tx, ctx.workspaceId, ctx.mailboxId, [
         ...new Set(messages.map((m) => m.providerThreadId)),
       ]),

@@ -39,6 +39,7 @@ function ctx(over: Partial<MatchContext> = {}): MatchContext {
   return {
     ownAddresses: own,
     leadByAddress: new Map([['lena@client.test', 'lead-1']]),
+    outreachSince: new Map([['lena@client.test', null]]),
     conversationByThread: new Map(),
     conversationByMessageId: new Map(),
     conversationsBySubject: new Map(),
@@ -119,6 +120,32 @@ describe('which messages are kept', () => {
       ctx({ conversationByMessageId: new Map([['<kept@x.test>', { id: 'c1', leadIds: ['lead-1'] }]]) }),
     );
     expect(decision).toMatchObject({ kind: 'include', basis: 'reply_headers', conversationId: null });
+  });
+
+  it('needs outreach to the lead, after it, from or to their own address', () => {
+    const since = Date.parse('2026-11-02T00:00:00Z');
+    const at = (iso: string) => ({ receivedAt: new Date(iso) });
+    const contacted = ctx({ outreachSince: new Map([['lena@client.test', since]]) });
+    const excluded = { kind: 'exclude', reason: 'not_work' };
+    // A lead never written to: their unrelated mail stays in the mailbox.
+    expect(matchMessage('p1', facts(), ctx({ outreachSince: new Map() }))).toEqual(excluded);
+    // Mail from before the first message is earlier, unrelated history.
+    expect(matchMessage('p1', facts(at('2026-11-01T00:00:00Z')), contacted)).toEqual(excluded);
+    expect(matchMessage('p1', facts(at('2026-11-03T00:00:00Z')), contacted)).toMatchObject({ kind: 'include' });
+    // Only copied on someone else's message.
+    const copied = facts({
+      from: { address: 'colleague@other.test', name: null },
+      cc: [{ address: 'lena@client.test', name: null }],
+      ...at('2026-11-03T00:00:00Z'),
+    });
+    expect(matchMessage('p1', copied, contacted)).toEqual(excluded);
+    // This mailbox writing to them is part of the conversation.
+    const outbound = facts({
+      from: { address: 'me@alpha.test', name: null },
+      to: [{ address: 'lena@client.test', name: null }],
+      ...at('2026-11-03T00:00:00Z'),
+    });
+    expect(matchMessage('p1', outbound, contacted)).toMatchObject({ kind: 'include', leadIds: ['lead-1'] });
   });
 
   it('never matches by subject alone: a matching subject from a lead domain is held for review', () => {

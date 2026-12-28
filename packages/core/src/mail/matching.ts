@@ -11,8 +11,11 @@ import { subjectKey } from './headers.ts';
  * 1. Provider thread. The message is in a provider thread (Gmail thread ID,
  *    Microsoft Graph conversation ID) that already holds a kept conversation
  *    in the same mailbox.
- * 2. Lead address. Someone other than the mailbox itself in From, To or Cc is
- *    exactly the address of a lead in the workspace.
+ * 2. Lead address. The message is from a lead's exact address, or sent to it by
+ *    this mailbox, and there was outreach to that lead: ColdOutbox submitted a
+ *    message to the address (only mail after it counts), or the imported history
+ *    records earlier contact. A lead's address alone, and anyone merely copied,
+ *    says nothing about whether a message is about that outreach.
  * 3. Reply headers. In-Reply-To or References names the Message-ID of a kept
  *    message in the same mailbox (RFC 5322 threading).
  *
@@ -31,6 +34,7 @@ export interface MessageFacts {
   to: readonly MailAddress[];
   cc: readonly MailAddress[];
   subject: string;
+  receivedAt?: Date;
 }
 
 export interface KnownConversation {
@@ -49,6 +53,11 @@ export interface MatchContext {
   ownAddresses: ReadonlySet<string>;
   /** Lead ID by address comparison key, for the addresses in this batch. */
   leadByAddress: ReadonlyMap<string, string>;
+  /**
+   * Outreach evidence by address: the time of the first message ColdOutbox submitted to it, or null when only
+   * the imported history records contact. Addresses without an entry had no outreach.
+   */
+  outreachSince: ReadonlyMap<string, number | null>;
   /** Kept conversation by provider thread ID, in this mailbox. */
   conversationByThread: ReadonlyMap<string, KnownConversation>;
   /** Kept conversation by the Message-ID of one of its messages, in this mailbox. */
@@ -92,7 +101,8 @@ export function matchMessage(providerMessageId: string, facts: MessageFacts, ctx
   if (thread) {
     return { kind: 'include', basis: 'thread', conversationId: thread.id, leadIds: union(thread.leadIds, leadIds) };
   }
-  if (leadIds.length > 0) return { kind: 'include', basis: 'lead_address', conversationId: null, leadIds };
+  const contacted = outreachParties(facts, ctx);
+  if (contacted.length > 0) return { kind: 'include', basis: 'lead_address', conversationId: null, leadIds: contacted };
 
   const referenced = [facts.inReplyTo, ...facts.references]
     .filter((id): id is string => !!id)
@@ -111,6 +121,23 @@ export function matchMessage(providerMessageId: string, facts: MessageFacts, ctx
     if (candidate) return { kind: 'review', reason: 'subject_only', candidateConversationId: candidate.id };
   }
   return { kind: 'exclude', reason: 'not_work' };
+}
+
+/** The leads whose own address sent the message, or was written to by this mailbox, after outreach to them. */
+function outreachParties(facts: MessageFacts, ctx: MatchContext): string[] {
+  const outbound = isOutbound(facts, ctx.ownAddresses);
+  const parties = outbound ? facts.to.map((a) => a.address) : facts.from ? [facts.from.address] : [];
+  return [
+    ...new Set(
+      parties.flatMap((address) => {
+        const lead = ctx.leadByAddress.get(address);
+        const since = ctx.outreachSince.get(address);
+        if (!lead || since === undefined) return [];
+        if (since !== null && facts.receivedAt && facts.receivedAt.getTime() < since - 60_000) return [];
+        return [lead];
+      }),
+    ),
+  ];
 }
 
 function union(a: readonly string[], b: readonly string[]): string[] {
