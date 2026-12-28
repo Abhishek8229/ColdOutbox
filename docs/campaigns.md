@@ -24,7 +24,7 @@ The review panel shows the exact message for one person and one step: sender, re
 Deterministic rules, no model.
 
 - **Not allowed (cannot be acknowledged):** analytics or tracking parameters in links (`utm_*`, `gclid`, `fbclid`, `mc_eid` and similar), link shorteners, image tags that can act as pixels, and invisible characters that can act as hidden markers.
-- **Warnings (can be acknowledged):** a subject in capitals, many words in capitals, exclamation marks, repeated punctuation, more than three links, promotional wording, a long subject or message, HTML markup, unusual spacing, and no way to opt out mentioned.
+- **Warnings (can be acknowledged):** a subject in capitals, many words in capitals, exclamation marks, repeated punctuation, more than three links, promotional wording, a long subject or message, HTML markup, unusual spacing, no way to opt out mentioned, and a first-message subject that starts like a reply or forward ("Re:", "Fwd:").
 
 **I reviewed this warning** is recorded for that exact version: a step's template (fingerprint of subject, body, signature and delay) or one hand-edited draft. Changing the text asks again. An acknowledgment never changes eligibility, permission, suppression, sender limits or any other safety rule.
 

@@ -159,6 +159,7 @@ function templateState(
   const raw = checkMessage(
     ownSubject ? withoutPlaceholders(t.subject) : '',
     withoutPlaceholders(`${t.body}\n\n${settings.sequence.signature}`.trim()),
+    { first: step === 'initial' },
   );
   const findings = raw.map((f) => ({
     ...f,
@@ -404,7 +405,7 @@ export async function evaluate(
           body: edit.body,
           signature: personal ? ctx.settings.sequence.signature : '',
         });
-        findings = checkMessage(draft.subject, draft.body).map((f) => ({
+        findings = checkMessage(draft.subject, draft.body, { first: step === 'initial' }).map((f) => ({
           ...f,
           acknowledged: !f.blocking && ctx.ackKeys.has(ackKey(step, r.leadId, fp, f.code)),
         }));

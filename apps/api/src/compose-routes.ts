@@ -33,6 +33,8 @@ import {
   OPT_OUT_FOOTER,
   PERMISSION_BASIS_TEXT,
   PERMISSION_REVIEW_DAYS,
+  QUALITY_TEXT,
+  REPLY_STYLE_SUBJECT,
   activityReason,
   addDays,
   cleanNote,
@@ -559,6 +561,9 @@ async function prepare(
       });
   }
 
+  // Compose always starts a new message.
+  if (REPLY_STYLE_SUBJECT.test(content.subject))
+    warnings.push({ code: 'reply_style_subject', tone: 'warn', text: QUALITY_TEXT.reply_style_subject.explanation });
   const body = composeBody(content.body, content.signature);
   if (mailbox) {
     const foreign = await foreignReference(tx, access.workspaceId, mailbox.id, body);
