@@ -192,6 +192,8 @@ describe('launch and worker', () => {
     expect(saved.statusCode, saved.body).toBe(200);
     const permission = await call('POST', `${base()}/permissions`, {
       allMissing: true,
+      audienceDigest: (await call('GET', `${base()}/checks`)).json<{ permissionTargets: { digest: string } }>()
+        .permissionTargets.digest,
       basis: 'assessed',
       reference: 'Synthetic pattern test',
     });
@@ -464,6 +466,8 @@ describe('reliability: claims, shared mailboxes, long horizons and long recovery
       (
         await call('POST', `${base(c2)}/permissions`, {
           allMissing: true,
+          audienceDigest: (await call('GET', `${base(c2)}/checks`)).json<{ permissionTargets: { digest: string } }>()
+            .permissionTargets.digest,
           basis: 'assessed',
           reference: 'Synthetic',
         })

@@ -157,6 +157,8 @@ beforeAll(async () => {
   expect(saved.statusCode, saved.body).toBe(200);
   const permission = await call('POST', `${base()}/permissions`, {
     allMissing: true,
+    audienceDigest: (await call('GET', `${base()}/checks`)).json<{ permissionTargets: { digest: string } }>()
+      .permissionTargets.digest,
     basis: 'assessed',
     reference: 'Synthetic attribution test',
   });

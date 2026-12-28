@@ -194,8 +194,15 @@ beforeAll(async () => {
     200,
   );
   expect(
-    (await call('POST', `${base()}/permissions`, { allMissing: true, basis: 'assessed', reference: 'Synthetic' }))
-      .statusCode,
+    (
+      await call('POST', `${base()}/permissions`, {
+        allMissing: true,
+        audienceDigest: (await call('GET', `${base()}/checks`)).json<{ permissionTargets: { digest: string } }>()
+          .permissionTargets.digest,
+        basis: 'assessed',
+        reference: 'Synthetic',
+      })
+    ).statusCode,
   ).toBe(200);
   for (const n of NAMES)
     for (const step of ['initial', 'follow_up_1', 'follow_up_2']) {

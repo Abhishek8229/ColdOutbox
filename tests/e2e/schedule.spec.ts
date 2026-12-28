@@ -144,6 +144,9 @@ test('sending patterns, live figures, capacity notes and the preview in both mod
   });
   await api(page, 'POST', `/workspaces/${ws}/campaigns/${id}/permissions`, {
     allMissing: true,
+    audienceDigest: (
+      await api<{ permissionTargets: { digest: string } }>(page, 'GET', `/workspaces/${ws}/campaigns/${id}/checks`)
+    ).permissionTargets.digest,
     basis: 'assessed',
     reference: 'Synthetic browser test',
   });

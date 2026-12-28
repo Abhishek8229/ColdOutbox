@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import type { AudienceSourceInput, CampaignDetail } from '@coldoutbox/contracts';
+import type { AudienceSourceInput, CampaignChecks, CampaignDetail } from '@coldoutbox/contracts';
 import {
   APPROVAL_MODES,
   APPROVAL_MODE_TEXT,
@@ -1719,13 +1719,7 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
               ))}
             </ul>
           ) : null}
-          <PermissionBulk
-            detail={detail}
-            missing={c.reasons
-              .filter((r) => r.code === 'no_permission' || r.code === 'permission_expired')
-              .reduce((a, r) => a + r.count, 0)}
-            onDone={refresh}
-          />
+          <PermissionBulk detail={detail} targets={c.permissionTargets} onDone={refresh} />
 
           <h3 className="subhead">Drafts and approval</h3>
           <dl className="tally" aria-label="Drafts">
@@ -2041,28 +2035,39 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
 
 function PermissionBulk({
   detail,
-  missing,
+  targets,
   onDone,
 }: {
   detail: CampaignDetail;
-  missing: number;
+  targets: CampaignChecks['permissionTargets'];
   onDone: () => void;
 }): ReactNode {
+  const missing = targets.count;
   const workspaceId = detail.workspaceId;
   const [open, setOpen] = useState(false);
   const [basis, setBasis] = useState<PermissionBasis>('assessed');
   const [reference, setReference] = useState('');
   const id = useId();
+  // The exact people shown when the dialog opened; the server refuses the confirmation if that set changed.
+  const [reviewed, setReviewed] = useState(targets);
   const record = useMutation({
     mutationFn: () =>
-      recordPermission(workspaceId, detail.id, { allMissing: true, basis, reference: reference.trim() }),
+      recordPermission(workspaceId, detail.id, {
+        allMissing: true,
+        audienceDigest: reviewed.digest,
+        basis,
+        reference: reference.trim(),
+      }),
     onSuccess: () => {
       setOpen(false);
       setReference('');
       onDone();
     },
+    onError: () => {
+      onDone();
+    },
   });
-  if (missing === 0 || !detail.can.recordPermission) return null;
+  if ((missing === 0 && targets.withdrawn === 0) || !detail.can.recordPermission) return null;
   return (
     <div className="well">
       <p>
@@ -2070,10 +2075,19 @@ function PermissionBulk({
         checked address is not permission. Record the evidence one by one from a person’s drafts, or for all of them at
         once if the same basis really applies to each.
       </p>
+      {targets.withdrawn > 0 ? (
+        <p className="faint">
+          {plural(targets.withdrawn, 'person', 'people')} withdrew permission earlier and are never included here.
+          Record new evidence for one of them only from their drafts, if they agreed again.
+        </p>
+      ) : null}
       <button
         type="button"
         className="btn btn--secondary"
+        disabled={missing === 0}
         onClick={() => {
+          record.reset();
+          setReviewed(targets);
           setOpen(true);
         }}
       >
@@ -2087,7 +2101,7 @@ function PermissionBulk({
       <ConfirmDialog
         open={open}
         title="Record permission evidence"
-        confirmLabel={`Record for ${n(missing)}`}
+        confirmLabel={`Record for ${n(reviewed.count)}`}
         tone="primary"
         busy={record.isPending}
         confirmDisabled={reference.trim().length < 3}
@@ -2100,8 +2114,8 @@ function PermissionBulk({
         }}
       >
         <p>
-          You confirm that this basis applies to each of the {plural(missing, 'person', 'people')} without evidence, not
-          only to some. The record names you and today’s date, and is due for review in a year.
+          You confirm that this basis applies to each of the {plural(reviewed.count, 'person', 'people')} without
+          evidence, not only to some. The record names you and today’s date, and is due for review in a year.
         </p>
         <div className="field">
           <label htmlFor={`${id}-basis`}>Basis</label>

@@ -790,11 +790,20 @@ function PermissionSection({
   const refId = useId();
   const noteId = useId();
   const active = draft.permission.find((p) => !p.withdrawnAt) ?? null;
+  const withdrawn = active ? null : (draft.permission.find((p) => p.withdrawnAt) ?? null);
+  const [agreedAgain, setAgreedAgain] = useState(false);
+  const ready = reference.trim().length >= 3 && (!withdrawn || agreedAgain);
   const record = useMutation({
     mutationFn: () =>
-      recordPermission(workspaceId, campaignId, { leadIds: [draft.lead.id], basis, reference: reference.trim() }),
+      recordPermission(workspaceId, campaignId, {
+        leadIds: [draft.lead.id],
+        basis,
+        reference: reference.trim(),
+        ...(withdrawn ? { reinstateWithdrawn: true } : {}),
+      }),
     onSuccess: async () => {
       setReference('');
+      setAgreedAgain(false);
       await client.invalidateQueries({ queryKey: campaignKey(workspaceId, campaignId) });
     },
   });
@@ -839,9 +848,27 @@ function PermissionSection({
           className="form-row"
           onSubmit={(e) => {
             e.preventDefault();
-            if (reference.trim().length >= 3) record.mutate();
+            if (ready) record.mutate();
           }}
         >
+          {withdrawn ? (
+            <div className="field">
+              <p className="notice notice--warn">
+                Permission was withdrawn on {formatDate(withdrawn.withdrawnAt ?? withdrawn.recordedAt)}
+                {withdrawn.withdrawnNote ? `: ${withdrawn.withdrawnNote}` : '.'}
+              </p>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={agreedAgain}
+                  onChange={(e) => {
+                    setAgreedAgain(e.target.checked);
+                  }}
+                />{' '}
+                They have agreed again since then, and the evidence below shows it
+              </label>
+            </div>
+          ) : null}
           <div className="field">
             <label htmlFor={basisId}>Basis</label>
             <select
@@ -874,11 +901,7 @@ function PermissionSection({
               }}
             />
           </div>
-          <button
-            type="submit"
-            className="btn btn--secondary"
-            disabled={record.isPending || reference.trim().length < 3}
-          >
+          <button type="submit" className="btn btn--secondary" disabled={record.isPending || !ready}>
             Record evidence
           </button>
           {record.isError ? <ErrorNotice error={record.error} /> : null}

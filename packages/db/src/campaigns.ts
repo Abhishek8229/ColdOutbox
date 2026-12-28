@@ -500,6 +500,8 @@ export interface RecipientRow {
   otherCampaign: boolean;
   previousFailure: boolean;
   permission: 'valid' | 'expired' | 'none';
+  /** No current evidence, and an earlier entry was withdrawn: only a deliberate single decision records again. */
+  permissionWithdrawn: boolean;
 }
 
 const ACTIVE_HOLD = sql`h.released_at is null and (h.reason <> 'out_of_office' or h.until_on is null or h.until_on >= current_date)`;
@@ -619,6 +621,7 @@ export async function campaignRecipients(
     other_campaign: boolean;
     previous_failure: boolean;
     permission: 'valid' | 'expired' | null;
+    had_withdrawn: boolean;
   }>(sql`
     select l.id as lead_id, l.email, l.email_hash, l.first_name, l.last_name, l.full_name, l.title, l.company,
            l.company_domain, l.website, l.city, l.region, l.country, l.location, l.industry, l.category,
@@ -647,7 +650,9 @@ export async function campaignRecipients(
                and re.kind = 'delivery_failure') as previous_failure,
            (select case when p.review_on < current_date then 'expired' else 'valid' end
               from coldoutbox.contact_permissions p
-             where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is null) as permission
+             where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is null) as permission,
+           exists (select 1 from coldoutbox.contact_permissions p
+             where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is not null) as had_withdrawn
       from coldoutbox.campaign_enrollments e
       join coldoutbox.leads l on l.workspace_id = e.workspace_id and l.id = e.lead_id
      where e.workspace_id = ${workspaceId} and e.campaign_id = ${campaignId} and e.removed_at is null ${only}
@@ -692,6 +697,7 @@ export async function campaignRecipients(
     otherCampaign: r.other_campaign,
     previousFailure: r.previous_failure,
     permission: r.permission ?? 'none',
+    permissionWithdrawn: r.permission === null && r.had_withdrawn,
   }));
 }
 

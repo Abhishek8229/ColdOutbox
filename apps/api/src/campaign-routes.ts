@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   API_PREFIX,
@@ -141,6 +141,7 @@ import {
   unenroll,
   withdrawPermission,
   type CampaignMarks,
+  type RecipientRow,
   type CampaignRow,
   type DecisionRow,
   type Transaction,
@@ -420,6 +421,24 @@ function websiteLinkGap(ctx: CampaignContext): string | null {
   return `Website attribution is on, but ${names.join(', ')} ${without.length === 1 ? 'has' : 'have'} no website link. Set it up under Mailboxes or turn attribution off for this campaign; messages that use {{portfolio_link}} wait until then.`;
 }
 
+/**
+ * The people a bulk permission confirmation records, and a digest naming exactly them. Someone whose
+ * permission was withdrawn is never among them.
+ */
+function permissionTargets(rows: RecipientRow[]) {
+  const open = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+  const people = open.filter((r) => !r.permissionWithdrawn);
+  const digest = createHash('sha256')
+    .update(
+      people
+        .map((r) => `${r.leadId}:${r.emailHash}`)
+        .sort()
+        .join('\n'),
+    )
+    .digest('hex');
+  return { people, withdrawn: open.length - people.length, digest };
+}
+
 function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbound: OutboundMode): CampaignChecks {
   const reasonCount = new Map<EligibilityReason, { count: number; primary: number }>();
   const warningCount = new Map<string, number>();
@@ -519,6 +538,9 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
       count: warningCount.get(w) ?? 0,
     })),
     content,
+    permissionTargets: ((t) => ({ count: t.people.length, digest: t.digest, withdrawn: t.withdrawn }))(
+      permissionTargets(evaluated.map((r) => r.row)),
+    ),
     missing: [...missing.entries()]
       .map(([field, count]) => ({
         field,
@@ -2041,6 +2063,12 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         throw new AppError('reference_required', 'Say where the evidence is kept, in a few words.', 422);
       if (!input.allMissing && !input.leadIds?.length)
         throw new AppError('nobody_selected', 'Choose the people the evidence applies to.', 422);
+      if (input.allMissing && input.reinstateWithdrawn)
+        throw new AppError(
+          'invalid_request',
+          'Record permission again after a withdrawal one person at a time, not for everyone at once.',
+          422,
+        );
       return tools.inWorkspace(request, request.params.workspaceId, 'permissions.record', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const rows = await campaignRecipients(
@@ -2049,7 +2077,27 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           campaign.id,
           input.allMissing ? {} : { leadIds: input.leadIds ?? [] },
         );
-        const targets = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+        let targets: RecipientRow[];
+        let skippedWithdrawn = 0;
+        if (input.allMissing) {
+          const found = permissionTargets(rows);
+          if (input.audienceDigest !== found.digest)
+            throw new AppError(
+              'audience_changed',
+              'The people without permission evidence changed after you looked. Review them again; nothing was recorded.',
+              409,
+            );
+          targets = found.people;
+          skippedWithdrawn = found.withdrawn;
+        } else {
+          targets = rows.filter((r) => r.permission !== 'valid' && !r.suppressed && !r.archived);
+          if (!input.reinstateWithdrawn && targets.some((r) => r.permissionWithdrawn))
+            throw new AppError(
+              'permission_withdrawn',
+              'Permission for this person was withdrawn earlier. Recording it again needs its own explicit confirmation.',
+              409,
+            );
+        }
         const reviewOn = addDays(todayUtc(), PERMISSION_REVIEW_DAYS);
         for (const r of targets.filter((t) => t.permission === 'expired'))
           await withdrawPermission(tx, {
@@ -2075,7 +2123,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             'permission.recorded',
             activityReason.permissionRecorded(recorded, PERMISSION_BASIS_TEXT[input.basis].label.toLowerCase()),
           );
-        return { recorded, alreadyRecorded: rows.length - targets.length };
+        return { recorded, alreadyRecorded: rows.length - targets.length - skippedWithdrawn, skippedWithdrawn };
       });
     },
   );

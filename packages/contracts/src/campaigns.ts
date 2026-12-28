@@ -495,6 +495,11 @@ export const campaignChecks = z.object({
     realReady: z.number().int(),
     realReasons: z.array(z.string()),
   }),
+  /**
+   * The people a bulk permission confirmation would cover. The digest identifies exactly those people, so a
+   * confirmation is refused when the set changed after it was shown. Withdrawn permissions are never included.
+   */
+  permissionTargets: z.object({ count: z.number().int(), digest: z.string(), withdrawn: z.number().int() }),
   senders: z.array(
     z.object({
       id: z.uuid(),
@@ -767,10 +772,18 @@ export const planApprovalRequest = z.object({ fingerprint, revision: z.number().
 export const recordPermissionRequest = z.object({
   leadIds: z.array(z.uuid()).max(1000).optional(),
   allMissing: z.boolean().optional(),
+  /** With allMissing: permissionTargets.digest of the checks the person confirmed. */
+  audienceDigest: z.string().max(64).optional(),
+  /** For people chosen one by one only: record again after an earlier withdrawal, as its own decision. */
+  reinstateWithdrawn: z.boolean().optional(),
   basis: z.enum(PERMISSION_BASES),
   reference: z.string().min(3).max(300),
 });
-export const recordPermissionResult = z.object({ recorded: z.number().int(), alreadyRecorded: z.number().int() });
+export const recordPermissionResult = z.object({
+  recorded: z.number().int(),
+  alreadyRecorded: z.number().int(),
+  skippedWithdrawn: z.number().int(),
+});
 export const withdrawPermissionRequest = z.object({ note: z.string().min(1).max(300) });
 
 // ---------------------------------------------------------------------------

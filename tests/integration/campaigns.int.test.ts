@@ -174,6 +174,8 @@ describe('campaign drafts', () => {
     expect(checks.missingSamples[0]?.email).toBe('cy@other.test');
     const recorded = await call('POST', `${base()}/permissions`, {
       allMissing: true,
+      audienceDigest: (await call('GET', `${base()}/checks`)).json<{ permissionTargets: { digest: string } }>()
+        .permissionTargets.digest,
       basis: 'assessed',
       reference: 'Outreach assessment, synthetic test',
     });

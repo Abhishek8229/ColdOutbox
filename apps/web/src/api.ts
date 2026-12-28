@@ -769,7 +769,14 @@ export const approvePlan = (workspaceId: string, campaignId: string, fingerprint
 export const recordPermission = (
   workspaceId: string,
   campaignId: string,
-  input: { leadIds?: string[]; allMissing?: boolean; basis: string; reference: string },
+  input: {
+    leadIds?: string[];
+    allMissing?: boolean;
+    audienceDigest?: string;
+    reinstateWithdrawn?: boolean;
+    basis: string;
+    reference: string;
+  },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/permissions`, recordPermissionResult, {
     method: 'POST',

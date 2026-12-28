@@ -123,6 +123,9 @@ async function launchCampaign(name: string, mailbox: string, people: number): Pr
   expect(saved.statusCode, saved.body).toBe(200);
   const perm = await call('POST', api(`/campaigns/${id}/permissions`), {
     allMissing: true,
+    audienceDigest: (await call('GET', api(`/campaigns/${id}/checks`))).json<{
+      permissionTargets: { digest: string };
+    }>().permissionTargets.digest,
     basis: 'assessed',
     reference: 'Synthetic global limit test',
   });

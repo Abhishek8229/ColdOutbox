@@ -265,3 +265,73 @@ describe('a company hold', () => {
     expect((await world.compose('zed@free-co.test')).status).toBe(202);
   });
 });
+
+describe('bulk permission evidence', () => {
+  const basis = { basis: 'assessed', reference: 'Synthetic list review' };
+  const active = async (leadId: string) =>
+    (
+      await world.sql(
+        `select 1 from coldoutbox.contact_permissions p join coldoutbox.leads l
+           on l.workspace_id = p.workspace_id and l.email_hash = p.email_hash
+         where l.id = $1 and p.withdrawn_at is null`,
+        [leadId],
+      )
+    ).length;
+
+  it('covers only the people reviewed, even when the audience changed to the same size', async () => {
+    const [a, b, other] = [
+      await world.addLead('a@aud-co.test'),
+      await world.addLead('b@aud-co.test'),
+      await world.addLead('c@aud-co.test'),
+    ];
+    const c = await world.campaign({ name: 'Audience', leadIds: [a, b] });
+    const reviewed = (await world.ok('GET', `${c.base}/checks`)).permissionTargets;
+    expect(reviewed.count).toBe(2);
+    // One person is swapped for another after the review: the count stays 2.
+    let d = await world.ok('GET', c.base);
+    await world.ok('POST', `${c.base}/audience`, { expectedRevision: d.revision, removeLeadIds: [b] });
+    d = await world.ok('GET', c.base);
+    await world.ok('POST', `${c.base}/audience`, { expectedRevision: d.revision, addLeadIds: [other] });
+    const stale = await world.call('POST', `${c.base}/permissions`, {
+      allMissing: true,
+      audienceDigest: reviewed.digest,
+      ...basis,
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('audience_changed');
+    const without = await world.call('POST', `${c.base}/permissions`, { allMissing: true, ...basis });
+    expect(without.status).toBe(409);
+    expect((await active(a)) + (await active(b)) + (await active(other))).toBe(0);
+    const fresh = await world.permit(c.base);
+    expect(fresh.body).toMatchObject({ recorded: 2 });
+  });
+
+  it('never restores a withdrawn permission without a separate decision', async () => {
+    const [kept, left] = [await world.addLead('kept@with-co.test'), await world.addLead('left@with-co.test')];
+    const c = await world.campaign({ name: 'Withdrawn', leadIds: [kept, left] });
+    expect((await world.permit(c.base)).status).toBe(200);
+    await world.ok('POST', `${c.base}/drafts/${left}/permission/withdraw`, { note: 'They withdrew by phone' });
+    const checks = await world.ok('GET', `${c.base}/checks`);
+    expect(checks.permissionTargets).toMatchObject({ count: 0, withdrawn: 1 });
+    const bulk = await world.permit(c.base);
+    expect(bulk.body).toMatchObject({ recorded: 0, skippedWithdrawn: 1 });
+    expect(await active(left)).toBe(0);
+    const single = await world.call('POST', `${c.base}/permissions`, { leadIds: [left], ...basis });
+    expect(single.status).toBe(409);
+    expect(single.body.error.code).toBe('permission_withdrawn');
+    const many = await world.call('POST', `${c.base}/permissions`, {
+      allMissing: true,
+      reinstateWithdrawn: true,
+      audienceDigest: checks.permissionTargets.digest,
+      ...basis,
+    });
+    expect(many.status).toBe(422);
+    const agreed = await world.ok('POST', `${c.base}/permissions`, {
+      leadIds: [left],
+      reinstateWithdrawn: true,
+      ...basis,
+    });
+    expect(agreed.recorded).toBe(1);
+    expect(await active(left)).toBe(1);
+  });
+});
