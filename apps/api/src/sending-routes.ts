@@ -111,6 +111,7 @@ import {
   rearmScheduled,
   reasonCounts,
   recordActivity,
+  refreshSendStatistics,
   recordHandoff,
   recordObservation,
   refreshHeldIntent,
@@ -759,274 +760,287 @@ export function registerSendingRoutes(
     async (request) => {
       const input = launchRequest.parse(request.body);
       if (outbound === 'off') throw sendingOff();
-      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.launch', async (tx, access) => {
-        const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
-        if (campaign.revision !== input.expectedRevision)
-          throw new AppError(
-            'stale_revision',
-            'Someone changed this campaign after you opened it. Reload and check the launch again; nothing was launched.',
-            409,
-          );
-        // The stop row is not locked while the launch writes: an emergency stop must never wait for a launch.
-        // It is read again as the launch goes, and under a brief lock just before commit; a stop in between
-        // rolls the whole launch back.
-        const state = await getSendingState(tx, access.workspaceId);
-        if (state.stoppedAt) throw stopped();
-        const checkStop = async (lock: 'none' | 'share') => {
-          const latest = await getSendingState(tx, access.workspaceId, lock);
-          if (latest.stoppedAt || latest.stopVersion !== state.stopVersion) throw stoppedDuringLaunch();
-        };
-        const ctx = await loadContext(tx, campaign);
-        const plan = await launchPlan(tx, ctx, outbound, false);
-        if (plan.blockers.length > 0) throw new AppError('cannot_launch', plan.blockers[0] ?? 'Not ready.', 409);
-        if (plan.ready.length !== input.confirmPeople)
-          throw new AppError(
-            'launch_changed',
-            `The number of people ready changed from ${input.confirmPeople.toLocaleString('en')} to ${plan.ready.length.toLocaleString('en')} since you looked. Review it again; nothing was launched.`,
-            409,
-          );
-        const steps = plannedSteps(ctx.settings);
-        const now = Date.now();
-        // Spread first sends per mailbox through the sending windows; the worker still checks every limit.
-        const byMailbox = new Map<string, EvaluatedRecipient[]>();
-        for (const r of plan.ready) {
-          const id = r.sender?.id ?? '';
-          byMailbox.set(id, [...(byMailbox.get(id) ?? []), r]);
-        }
-        const domainsCount = new Map<string, number>();
-        for (const id of byMailbox.keys()) {
-          const d = plan.ready.find((r) => r.sender?.id === id)?.sender?.domain ?? '';
-          domainsCount.set(d, (domainsCount.get(d) ?? 0) + 1);
-        }
-        const perMailbox = (domain: string) =>
-          Math.max(
-            1,
-            Math.min(
-              ctx.settings.limits.mailboxDaily,
-              Math.floor(ctx.settings.limits.domainDaily / Math.max(1, domainsCount.get(domain) ?? 1)),
-              Math.floor(gradualDailyLimit(ctx.settings, now, null, now) / Math.max(1, byMailbox.size)),
-            ),
-          );
-        let added = 0;
-        const toArm: { id: string; at: Date }[] = [];
-        // Sending patterns: the shared planner decides each person's day (every limit, the hours left, other
-        // campaigns' use of shared ceilings, room for follow-ups) and time (the pattern). Campaigns saved before
-        // patterns existed keep the original fixed pacing below, unchanged.
-        let plannedAt: Map<string, number | null> | null = null;
-        if (ctx.settings.pacing) {
-          const ids = ctx.settings.senders.mailboxIds;
-          const index = new Map(ids.map((id, i) => [id, i]));
-          const tz = ctx.settings.schedule.timeZone;
-          const load = (which: 'others' | 'own') =>
-            sharedScheduleLoad(tx, {
-              workspaceId: access.workspaceId,
-              campaignId: campaign.id,
-              mailboxIds: ids,
-              timeZone: tz,
-              which,
-            });
-          const others = await load('others');
-          const own = campaign.runState === 'not_launched' ? undefined : await load('own');
-          const input = {
-            settings: ctx.settings,
-            mailboxes: ids.map((id, i) => ({
-              id,
-              email: ctx.senders[i]?.email ?? '',
-              domain: ctx.senders[i]?.domain ?? '',
-            })),
-            recipients: plan.ready.map((r) => ({
-              mailbox: index.get(r.sender?.id ?? '') ?? -1,
-              company: r.row.personal ? null : r.row.companyGroup,
-            })),
-            now,
-            seed: campaign.id,
-            shared: sharedByDate(others),
-            own: own ? sharedByDate(own) : undefined,
-            workspaceDaily: state.dailyLimit,
-            globalLimits: await globalLimitsForMailboxes(
-              tx,
-              access.workspaceId,
-              ids.map((id, i) => ({ id, email: ctx.senders[i]?.email ?? '', domain: ctx.senders[i]?.domain ?? '' })),
-            ),
-            launchedAt: campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+      const result = await tools.inWorkspace(
+        request,
+        request.params.workspaceId,
+        'campaigns.launch',
+        async (tx, access) => {
+          const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
+          if (campaign.revision !== input.expectedRevision)
+            throw new AppError(
+              'stale_revision',
+              'Someone changed this campaign after you opened it. Reload and check the launch again; nothing was launched.',
+              409,
+            );
+          // The stop row is not locked while the launch writes: an emergency stop must never wait for a launch.
+          // It is read again as the launch goes, and under a brief lock just before commit; a stop in between
+          // rolls the whole launch back.
+          const state = await getSendingState(tx, access.workspaceId);
+          if (state.stoppedAt) throw stopped();
+          const checkStop = async (lock: 'none' | 'share') => {
+            const latest = await getSendingState(tx, access.workspaceId, lock);
+            if (latest.stoppedAt || latest.stopVersion !== state.stopVersion) throw stoppedDuringLaunch();
           };
-          let laid = planLaunchTimes(input);
-          // Exact times other campaigns (or this one, already running) hold in the same mailboxes, over the
-          // whole span this plan covers, however long: one date-range query per mailbox in use, then the plan
-          // is laid again clear of them. Skipped when nothing else uses these mailboxes.
-          const span = laid.times.filter((t): t is number => t !== null);
-          const busyIds = ids.filter(
-            (id) =>
-              (others.mailboxes.find((m) => m.id === id)?.days.length ?? 0) > 0 ||
-              (own?.mailboxes.find((m) => m.id === id)?.days.length ?? 0) > 0,
-          );
-          if (span.length > 0 && busyIds.length > 0) {
-            const from = span.reduce((a, t) => Math.min(a, t), Infinity) - 86_400_000;
-            const to = span.reduce((a, t) => Math.max(a, t), -Infinity) + 86_400_000;
-            const busy: Record<string, BusyPoint[]> = {};
-            for (const id of busyIds)
-              busy[id] = await mailboxBusyPoints(tx, {
-                workspaceId: access.workspaceId,
-                mailboxId: id,
-                campaignId: campaign.id,
-                settings: ctx.settings,
-                from,
-                to,
-              });
-            laid = planLaunchTimes({ ...input, busy });
+          const ctx = await loadContext(tx, campaign);
+          const plan = await launchPlan(tx, ctx, outbound, false);
+          if (plan.blockers.length > 0) throw new AppError('cannot_launch', plan.blockers[0] ?? 'Not ready.', 409);
+          if (plan.ready.length !== input.confirmPeople)
+            throw new AppError(
+              'launch_changed',
+              `The number of people ready changed from ${input.confirmPeople.toLocaleString('en')} to ${plan.ready.length.toLocaleString('en')} since you looked. Review it again; nothing was launched.`,
+              409,
+            );
+          const steps = plannedSteps(ctx.settings);
+          const now = Date.now();
+          // Spread first sends per mailbox through the sending windows; the worker still checks every limit.
+          const byMailbox = new Map<string, EvaluatedRecipient[]>();
+          for (const r of plan.ready) {
+            const id = r.sender?.id ?? '';
+            byMailbox.set(id, [...(byMailbox.get(id) ?? []), r]);
           }
-          plannedAt = new Map(plan.ready.map((r, i) => [r.row.leadId, laid.times[i] ?? null]));
-        }
-        for (const [mailboxId, people] of byMailbox) {
-          const domain = people[0]?.sender?.domain ?? '';
-          const times = plannedAt ? [] : spreadDueTimes(ctx.settings, now, people.length, perMailbox(domain));
-          const experiment = ctx.settings.experiment ?? null;
-          // Written in batches, so a large launch costs a few queries per batch instead of several per person.
-          for (let start = 0; start < people.length; start += LAUNCH_BATCH) {
-            await checkStop('none');
-            const batch = people.slice(start, start + LAUNCH_BATCH).map((r, j) => ({ r, k: start + j }));
-            const claimed = await claimOutreachMany(tx, {
-              workspaceId: access.workspaceId,
-              campaignId: campaign.id,
-              people: batch.map(({ r }) => ({ emailHash: r.row.emailHash, leadId: r.row.leadId })),
-            });
-            const mine = batch.filter(({ r }) => r.sender && claimed.has(r.row.emailHash));
-            // S07: write each person's A/B variant down once; every step below carries it.
-            const variants = experiment
-              ? await assignVariantsOnce(tx, {
+          const domainsCount = new Map<string, number>();
+          for (const id of byMailbox.keys()) {
+            const d = plan.ready.find((r) => r.sender?.id === id)?.sender?.domain ?? '';
+            domainsCount.set(d, (domainsCount.get(d) ?? 0) + 1);
+          }
+          const perMailbox = (domain: string) =>
+            Math.max(
+              1,
+              Math.min(
+                ctx.settings.limits.mailboxDaily,
+                Math.floor(ctx.settings.limits.domainDaily / Math.max(1, domainsCount.get(domain) ?? 1)),
+                Math.floor(gradualDailyLimit(ctx.settings, now, null, now) / Math.max(1, byMailbox.size)),
+              ),
+            );
+          let added = 0;
+          const toArm: { id: string; at: Date }[] = [];
+          // Sending patterns: the shared planner decides each person's day (every limit, the hours left, other
+          // campaigns' use of shared ceilings, room for follow-ups) and time (the pattern). Campaigns saved before
+          // patterns existed keep the original fixed pacing below, unchanged.
+          let plannedAt: Map<string, number | null> | null = null;
+          if (ctx.settings.pacing) {
+            const ids = ctx.settings.senders.mailboxIds;
+            const index = new Map(ids.map((id, i) => [id, i]));
+            const tz = ctx.settings.schedule.timeZone;
+            const load = (which: 'others' | 'own') =>
+              sharedScheduleLoad(tx, {
+                workspaceId: access.workspaceId,
+                campaignId: campaign.id,
+                mailboxIds: ids,
+                timeZone: tz,
+                which,
+              });
+            const others = await load('others');
+            const own = campaign.runState === 'not_launched' ? undefined : await load('own');
+            const input = {
+              settings: ctx.settings,
+              mailboxes: ids.map((id, i) => ({
+                id,
+                email: ctx.senders[i]?.email ?? '',
+                domain: ctx.senders[i]?.domain ?? '',
+              })),
+              recipients: plan.ready.map((r) => ({
+                mailbox: index.get(r.sender?.id ?? '') ?? -1,
+                company: r.row.personal ? null : r.row.companyGroup,
+              })),
+              now,
+              seed: campaign.id,
+              shared: sharedByDate(others),
+              own: own ? sharedByDate(own) : undefined,
+              workspaceDaily: state.dailyLimit,
+              globalLimits: await globalLimitsForMailboxes(
+                tx,
+                access.workspaceId,
+                ids.map((id, i) => ({ id, email: ctx.senders[i]?.email ?? '', domain: ctx.senders[i]?.domain ?? '' })),
+              ),
+              launchedAt: campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+            };
+            let laid = planLaunchTimes(input);
+            // Exact times other campaigns (or this one, already running) hold in the same mailboxes, over the
+            // whole span this plan covers, however long: one date-range query per mailbox in use, then the plan
+            // is laid again clear of them. Skipped when nothing else uses these mailboxes.
+            const span = laid.times.filter((t): t is number => t !== null);
+            const busyIds = ids.filter(
+              (id) =>
+                (others.mailboxes.find((m) => m.id === id)?.days.length ?? 0) > 0 ||
+                (own?.mailboxes.find((m) => m.id === id)?.days.length ?? 0) > 0,
+            );
+            if (span.length > 0 && busyIds.length > 0) {
+              const from = span.reduce((a, t) => Math.min(a, t), Infinity) - 86_400_000;
+              const to = span.reduce((a, t) => Math.max(a, t), -Infinity) + 86_400_000;
+              const busy: Record<string, BusyPoint[]> = {};
+              for (const id of busyIds)
+                busy[id] = await mailboxBusyPoints(tx, {
                   workspaceId: access.workspaceId,
+                  mailboxId: id,
                   campaignId: campaign.id,
-                  experimentId: experiment.id,
-                  people: mine.flatMap(({ r }) => (r.variant ? [{ leadId: r.row.leadId, variant: r.variant }] : [])),
-                })
-              : new Map<string, 'a' | 'b'>();
-            const items: NewIntent[] = [];
-            for (const { r, k } of mine) {
-              const m = r.sender;
-              if (!m) continue;
-              const planned = plannedAt ? plannedAt.get(r.row.leadId) : times[k];
-              const due = planned ?? undefined;
-              const variant = experiment && r.variant ? (variants.get(r.row.leadId) ?? r.variant) : null;
-              // A different variant on record means these drafts were reviewed for the other text.
-              if (variant !== null && variant !== r.variant)
-                throw new AppError(
-                  'launch_changed',
-                  'A person’s A/B variant on record differs from the reviewed drafts. Reload and review again; nothing was launched.',
-                  409,
-                );
-              for (const s of r.steps) {
-                if (!steps.includes(s.step)) continue;
-                items.push({
-                  kind: 'campaign',
-                  campaignId: campaign.id,
-                  leadId: r.row.leadId,
-                  step: s.step,
-                  mailboxId,
-                  senderEmail: m.email,
-                  senderDomain: m.domain,
-                  recipientEmail: r.row.email,
-                  emailHash: r.row.emailHash,
-                  companyKey: r.row.personal ? null : r.row.companyGroup,
-                  subject: s.subject,
-                  body: s.body,
-                  fingerprint: s.fingerprint,
-                  status: s.step === 'initial' ? (due === undefined ? 'held' : 'scheduled') : 'waiting',
-                  reason: s.step === 'initial' && due === undefined ? 'schedule_ended' : null,
-                  dueAt: s.step === 'initial' && due !== undefined ? new Date(due) : null,
-                  simulated: m.simulated,
-                  experimentId: variant ? (experiment?.id ?? null) : null,
-                  variant,
+                  settings: ctx.settings,
+                  from,
+                  to,
                 });
+              laid = planLaunchTimes({ ...input, busy });
+            }
+            plannedAt = new Map(plan.ready.map((r, i) => [r.row.leadId, laid.times[i] ?? null]));
+          }
+          for (const [mailboxId, people] of byMailbox) {
+            const domain = people[0]?.sender?.domain ?? '';
+            const times = plannedAt ? [] : spreadDueTimes(ctx.settings, now, people.length, perMailbox(domain));
+            const experiment = ctx.settings.experiment ?? null;
+            // Written in batches, so a large launch costs a few queries per batch instead of several per person.
+            for (let start = 0; start < people.length; start += LAUNCH_BATCH) {
+              await checkStop('none');
+              const batch = people.slice(start, start + LAUNCH_BATCH).map((r, j) => ({ r, k: start + j }));
+              const claimed = await claimOutreachMany(tx, {
+                workspaceId: access.workspaceId,
+                campaignId: campaign.id,
+                people: batch.map(({ r }) => ({ emailHash: r.row.emailHash, leadId: r.row.leadId })),
+              });
+              const mine = batch.filter(({ r }) => r.sender && claimed.has(r.row.emailHash));
+              // S07: write each person's A/B variant down once; every step below carries it.
+              const variants = experiment
+                ? await assignVariantsOnce(tx, {
+                    workspaceId: access.workspaceId,
+                    campaignId: campaign.id,
+                    experimentId: experiment.id,
+                    people: mine.flatMap(({ r }) => (r.variant ? [{ leadId: r.row.leadId, variant: r.variant }] : [])),
+                  })
+                : new Map<string, 'a' | 'b'>();
+              const items: NewIntent[] = [];
+              for (const { r, k } of mine) {
+                const m = r.sender;
+                if (!m) continue;
+                const planned = plannedAt ? plannedAt.get(r.row.leadId) : times[k];
+                const due = planned ?? undefined;
+                const variant = experiment && r.variant ? (variants.get(r.row.leadId) ?? r.variant) : null;
+                // A different variant on record means these drafts were reviewed for the other text.
+                if (variant !== null && variant !== r.variant)
+                  throw new AppError(
+                    'launch_changed',
+                    'A person’s A/B variant on record differs from the reviewed drafts. Reload and review again; nothing was launched.',
+                    409,
+                  );
+                for (const s of r.steps) {
+                  if (!steps.includes(s.step)) continue;
+                  items.push({
+                    kind: 'campaign',
+                    campaignId: campaign.id,
+                    leadId: r.row.leadId,
+                    step: s.step,
+                    mailboxId,
+                    senderEmail: m.email,
+                    senderDomain: m.domain,
+                    recipientEmail: r.row.email,
+                    emailHash: r.row.emailHash,
+                    companyKey: r.row.personal ? null : r.row.companyGroup,
+                    subject: s.subject,
+                    body: s.body,
+                    fingerprint: s.fingerprint,
+                    status: s.step === 'initial' ? (due === undefined ? 'held' : 'scheduled') : 'waiting',
+                    reason: s.step === 'initial' && due === undefined ? 'schedule_ended' : null,
+                    dueAt: s.step === 'initial' && due !== undefined ? new Date(due) : null,
+                    simulated: m.simulated,
+                    experimentId: variant ? (experiment?.id ?? null) : null,
+                    variant,
+                  });
+                }
+              }
+              const inserted = await insertIntentRows(tx, access.workspaceId, items);
+              added += new Set(inserted.map((i) => i.leadId)).size;
+              const dueByLead = new Map(
+                items.flatMap((i) => (i.step === 'initial' && i.dueAt ? [[i.leadId ?? '', i.dueAt] as const] : [])),
+              );
+              for (const i of inserted) {
+                const at = dueByLead.get(i.leadId ?? '');
+                if (i.step === 'initial' && i.status === 'scheduled' && at) toArm.push({ id: i.id, at });
               }
             }
-            const inserted = await insertIntentRows(tx, access.workspaceId, items);
-            added += new Set(inserted.map((i) => i.leadId)).size;
-            const dueByLead = new Map(
-              items.flatMap((i) => (i.step === 'initial' && i.dueAt ? [[i.leadId ?? '', i.dueAt] as const] : [])),
-            );
-            for (const i of inserted) {
-              const at = dueByLead.get(i.leadId ?? '');
-              if (i.step === 'initial' && i.status === 'scheduled' && at) toArm.push({ id: i.id, at });
+          }
+          let refreshed = 0;
+          for (const x of plan.refreshable) {
+            const previousSent =
+              x.intent.step === 'initial'
+                ? true
+                : (await leadIntents(tx, access.workspaceId, campaign.id, x.intent.leadId ?? '')).some(
+                    (i) =>
+                      i.step === (x.intent.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
+                  );
+            let due =
+              x.intent.step === 'initial'
+                ? new Date(nextSendTime(ctx.settings, now) ?? now)
+                : previousSent
+                  ? new Date(now)
+                  : null;
+            // With a sending pattern, a message approved again joins its mailbox's day in a free place
+            // instead of everyone re-approved at once leaving together.
+            if (due && ctx.settings.pacing) {
+              const placed = await placeMessage(tx, {
+                workspaceId: access.workspaceId,
+                campaignId: campaign.id,
+                intentId: x.intent.id,
+                mailboxId: x.intent.mailboxId,
+                settings: ctx.settings,
+                notBefore: due.getTime(),
+                campaignAllowance: gradualDailyLimit(
+                  ctx.settings,
+                  campaign.launchedAt ? Date.parse(campaign.launchedAt) : now,
+                  campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
+                  now,
+                ),
+              });
+              if (placed !== null) due = new Date(placed.at);
+            }
+            if (
+              await refreshHeldIntent(tx, {
+                workspaceId: access.workspaceId,
+                intentId: x.intent.id,
+                subject: x.subject,
+                body: x.body,
+                fingerprint: x.fingerprint,
+                status: due ? 'scheduled' : 'waiting',
+                dueAt: due,
+              })
+            ) {
+              refreshed += 1;
+              if (due) toArm.push({ id: x.intent.id, at: due });
             }
           }
-        }
-        let refreshed = 0;
-        for (const x of plan.refreshable) {
-          const previousSent =
-            x.intent.step === 'initial'
-              ? true
-              : (await leadIntents(tx, access.workspaceId, campaign.id, x.intent.leadId ?? '')).some(
-                  (i) =>
-                    i.step === (x.intent.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
-                );
-          let due =
-            x.intent.step === 'initial'
-              ? new Date(nextSendTime(ctx.settings, now) ?? now)
-              : previousSent
-                ? new Date(now)
-                : null;
-          // With a sending pattern, a message approved again joins its mailbox's day in a free place
-          // instead of everyone re-approved at once leaving together.
-          if (due && ctx.settings.pacing) {
-            const placed = await placeMessage(tx, {
+          const first = campaign.runState === 'not_launched' || campaign.runState === 'completed';
+          if (first)
+            await setRunState(tx, {
               workspaceId: access.workspaceId,
               campaignId: campaign.id,
-              intentId: x.intent.id,
-              mailboxId: x.intent.mailboxId,
-              settings: ctx.settings,
-              notBefore: due.getTime(),
-              campaignAllowance: gradualDailyLimit(
-                ctx.settings,
-                campaign.launchedAt ? Date.parse(campaign.launchedAt) : now,
-                campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
-                now,
-              ),
+              state: 'running',
+              userId: access.userId,
+              launch: true,
             });
-            if (placed !== null) due = new Date(placed.at);
-          }
-          if (
-            await refreshHeldIntent(tx, {
-              workspaceId: access.workspaceId,
-              intentId: x.intent.id,
-              subject: x.subject,
-              body: x.body,
-              fingerprint: x.fingerprint,
-              status: due ? 'scheduled' : 'waiting',
-              dueAt: due,
-            })
-          ) {
-            refreshed += 1;
-            if (due) toArm.push({ id: x.intent.id, at: due });
-          }
-        }
-        const first = campaign.runState === 'not_launched' || campaign.runState === 'completed';
-        if (first)
-          await setRunState(tx, {
-            workspaceId: access.workspaceId,
-            campaignId: campaign.id,
-            state: 'running',
-            userId: access.userId,
-            launch: true,
-          });
-        const runningNow = first || campaign.runState === 'running';
-        if (runningNow) await armIntents(tx, access.workspaceId, toArm);
-        await activity(
-          tx,
-          request,
-          access,
-          first ? 'campaign.launched' : 'campaign.approvals_applied',
-          first
-            ? activityReason.campaignLaunched(added, added * steps.length)
-            : activityReason.approvalsApplied(added, refreshed),
-          { type: 'campaign', id: campaign.id, label: campaign.name },
+          const runningNow = first || campaign.runState === 'running';
+          if (runningNow) await armIntents(tx, access.workspaceId, toArm);
+          await activity(
+            tx,
+            request,
+            access,
+            first ? 'campaign.launched' : 'campaign.approvals_applied',
+            first
+              ? activityReason.campaignLaunched(added, added * steps.length)
+              : activityReason.approvalsApplied(added, refreshed),
+            { type: 'campaign', id: campaign.id, label: campaign.name },
+          );
+          const fresh = await loadCampaign(tx, access, campaign.id);
+          const run = await runView(tx, access, fresh, outbound);
+          // A stop committed before this lock ends the launch; one that arrives after it waits only for the
+          // commit and then parks everything the launch scheduled.
+          await checkStop('share');
+          return { added, refreshed, run };
+        },
+      );
+      // Fresh statistics after a large launch, so the first mailbox syncs plan their reply lookups well.
+      if (result.added >= LAUNCH_BATCH)
+        await withDbContext(db, { workspaceId: request.params.workspaceId }, (tx) => refreshSendStatistics(tx)).catch(
+          (err: unknown) => {
+            request.log.warn({ err }, 'planner statistics not refreshed after launch');
+          },
         );
-        const fresh = await loadCampaign(tx, access, campaign.id);
-        const run = await runView(tx, access, fresh, outbound);
-        // A stop committed before this lock ends the launch; one that arrives after it waits only for the
-        // commit and then parks everything the launch scheduled.
-        await checkStop('share');
-        return { added, refreshed, run };
-      });
+      return result;
     },
   );
 

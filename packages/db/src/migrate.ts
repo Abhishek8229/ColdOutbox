@@ -259,6 +259,7 @@ export function runtimeGrantStatements(runtimeRole: string): string[] {
         `do $$ begin if to_regclass('${APP_SCHEMA}.${t}') is not null then revoke maintain on ${app}.${quoteIdent(t)} from ${role}; end if; end $$`,
     ),
     `do $$ begin if to_regprocedure('${APP_SCHEMA}.refresh_lead_statistics()') is not null then grant execute on function ${app}.refresh_lead_statistics() to ${role}; end if; end $$`,
+    `do $$ begin if to_regprocedure('${APP_SCHEMA}.refresh_send_statistics()') is not null then grant execute on function ${app}.refresh_send_statistics() to ${role}; end if; end $$`,
     // S08: the credit ledger, payment notices and refunds are append-only; balances, orders,
     // disputes and trial grants are never deleted, and a trial grant is never changed by the
     // runtime role (its network digest is erased by an owner-owned function). The operator's

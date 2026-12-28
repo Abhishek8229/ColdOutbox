@@ -611,6 +611,11 @@ export async function refreshLeadStatistics(db: { execute: Transaction['execute'
   await db.execute(sql`select coldoutbox.refresh_lead_statistics()`);
 }
 
+/** Refresh planner statistics on the sending tables after a large launch (see refreshLeadStatistics). */
+export async function refreshSendStatistics(db: { execute: Transaction['execute'] }): Promise<void> {
+  await db.execute(sql`select coldoutbox.refresh_send_statistics()`);
+}
+
 /** Put addresses on the do-not-contact list by hand. Returns the hashes that were not already there. */
 export async function addManualSuppressions(
   tx: Transaction,

@@ -365,6 +365,13 @@
       "when": 1798459569678,
       "tag": "0051_inbound_sender_index",
       "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798460046564,
+      "tag": "0052_send_statistics",
+      "breakpoints": true
     }
   ]
 }
