@@ -104,12 +104,13 @@ export function compareHistory(files: readonly MigrationFile[], applied: readonl
  * coldoutbox.installation_state. Additive (expand) migrations keep it, so the
  * previous compatible release can still run after an upgrade and a rollback
  * needs no restore; a migration that older code cannot live with (contract)
- * raises it to the new migration count in the same release. 33 = migrations
- * 0000 to 0032: releases before S09 check the schema strictly and cannot run
- * on it, so rolling back across S09 itself means restoring the pre-upgrade
- * backup (docs/backup-and-recovery.md).
+ * raises it to the new migration count in the same release. 54 = migrations
+ * 0000 to 0053. Earlier releases ignore rules added since they shipped (mailbox
+ * and domain limits, Compose and resumed messages, plan approval fingerprints,
+ * refusal handling), so they must not run on this schema: rolling back to them
+ * means restoring the pre-upgrade backup (docs/backup-and-recovery.md).
  */
-export const SCHEMA_COMPAT_FLOOR = 33;
+export const SCHEMA_COMPAT_FLOOR = 54;
 
 export interface MigrationStatus {
   expected: number;
