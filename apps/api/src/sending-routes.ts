@@ -172,6 +172,12 @@ const sendingOff = () =>
     'Sending is turned off on this server (OUTBOUND_SENDING=off). Nothing can be launched or sent.',
     409,
   );
+const stoppedDuringLaunch = () =>
+  new AppError(
+    'sending_stopped',
+    'The emergency stop was pressed while this campaign was launching. Nothing was launched.',
+    409,
+  );
 const stopped = () =>
   new AppError(
     'workspace_stopped',
@@ -724,8 +730,15 @@ export function registerSendingRoutes(
             'Someone changed this campaign after you opened it. Reload and check the launch again; nothing was launched.',
             409,
           );
-        const state = await getSendingState(tx, access.workspaceId, 'share');
+        // The stop row is not locked while the launch writes: an emergency stop must never wait for a launch.
+        // It is read again as the launch goes, and under a brief lock just before commit; a stop in between
+        // rolls the whole launch back.
+        const state = await getSendingState(tx, access.workspaceId);
         if (state.stoppedAt) throw stopped();
+        const checkStop = async (lock: 'none' | 'share') => {
+          const latest = await getSendingState(tx, access.workspaceId, lock);
+          if (latest.stoppedAt || latest.stopVersion !== state.stopVersion) throw stoppedDuringLaunch();
+        };
         const ctx = await loadContext(tx, campaign);
         const plan = await launchPlan(tx, ctx, outbound, false);
         if (plan.blockers.length > 0) throw new AppError('cannot_launch', plan.blockers[0] ?? 'Not ready.', 409);
@@ -833,6 +846,7 @@ export function registerSendingRoutes(
           for (const [k, r] of people.entries()) {
             const m = r.sender;
             if (!m) continue;
+            if (k % 200 === 0) await checkStop('none');
             if (
               !(await claimOutreach(tx, {
                 workspaceId: access.workspaceId,
@@ -964,7 +978,11 @@ export function registerSendingRoutes(
           { type: 'campaign', id: campaign.id, label: campaign.name },
         );
         const fresh = await loadCampaign(tx, access, campaign.id);
-        return { added, refreshed, run: await runView(tx, access, fresh, outbound) };
+        const run = await runView(tx, access, fresh, outbound);
+        // A stop committed before this lock ends the launch; one that arrives after it waits only for the
+        // commit and then parks everything the launch scheduled.
+        await checkStop('share');
+        return { added, refreshed, run };
       });
     },
   );

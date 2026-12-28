@@ -6,6 +6,7 @@
 /* eslint-disable @typescript-eslint/no-unsafe-return, @typescript-eslint/no-unsafe-argument */
 import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
+import pg from 'pg';
 import { createMailProviders } from '@coldoutbox/providers';
 import { afterMailboxSync, dispatchIntent, type DispatchDeps } from '../../apps/worker/src/jobs/dispatch.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from './api-harness.ts';
@@ -104,6 +105,35 @@ export class OutreachWorld {
 
   sql = async <T extends Record<string, unknown>>(text: string, values: unknown[] = []): Promise<T[]> =>
     (await adminQuery<T>(this.cluster.adminUrl, this.database.name, text, values)).rows;
+
+  /**
+   * Hold a lock in the disposable database until released, so a request that needs the table waits part-way
+   * through, deterministically.
+   */
+  async lockTable(table: string): Promise<{ waiting: () => Promise<void>; release: () => Promise<void> }> {
+    const url = new URL(this.cluster.adminUrl);
+    url.pathname = `/${this.database.name}`;
+    const client = new pg.Client({ connectionString: url.toString() });
+    await client.connect();
+    await client.query('begin');
+    await client.query(`lock table coldoutbox.${table} in exclusive mode`);
+    return {
+      waiting: async () => {
+        for (let i = 0; i < 200; i += 1) {
+          const [row] = await this.sql<{ n: number }>(
+            `select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`,
+          );
+          if ((row?.n ?? 0) > 0) return;
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        throw new Error('nothing waited for the lock');
+      },
+      release: async () => {
+        await client.query('rollback');
+        await client.end();
+      },
+    };
+  }
 
   /** Arrange time only: bypasses history guards, in the disposable database. */
   arrange = (text: string) => this.sql(`set session_replication_role = replica; ${text}`);

@@ -47,7 +47,7 @@ A message left in Submitting by a crash becomes Uncertain after five minutes. On
 
 ## Emergency stop (1.07)
 
-**Emergency stop** sits in the top bar for owners and operators. It commits at once, parks every scheduled message of the workspace and survives restarts, because it is a database row. Messages already handed to a provider are counted and may still arrive. **Review and resume** shows how many messages go back on the schedule, how many stay held and how many are uncertain, and each message is checked again before it goes out.
+**Emergency stop** sits in the top bar for owners and operators. It commits at once, parks every scheduled message of the workspace and survives restarts, because it is a database row. It never waits for a campaign launch: a launch that the stop interrupts launches nothing. Messages already handed to a provider are counted and may still arrive. **Review and resume** shows how many messages go back on the schedule, how many stay held and how many are uncertain, and each message is checked again before it goes out.
 
 ## Limits and gradual sending (1.05, 1.12, 2.08)
 

@@ -38,14 +38,18 @@ async function ensureSendingRow(tx: Transaction, workspaceId: string): Promise<v
     insert into coldoutbox.workspace_sending (workspace_id) values (${workspaceId}) on conflict (workspace_id) do nothing`);
 }
 
-/** The workspace's stop and limit. `lock` takes a share lock (dispatch) or an update lock (stop, resume). */
+/**
+ * The workspace's stop and limit. `lock` takes a share lock (dispatch) or an update lock (stop, resume); only a
+ * short transaction may take one, or the emergency stop would have to wait for it. A read without a lock writes
+ * nothing, so it can never make another request wait.
+ */
 export async function getSendingState(
   tx: Transaction,
   workspaceId: string,
   lock: 'none' | 'share' | 'update' = 'none',
 ): Promise<SendingStateRow> {
-  await ensureSendingRow(tx, workspaceId);
   if (lock !== 'none') {
+    await ensureSendingRow(tx, workspaceId);
     await tx.execute(sql`
       select 1 from coldoutbox.workspace_sending where workspace_id = ${workspaceId}
       ${lock === 'share' ? sql`for share` : sql`for update`}`);

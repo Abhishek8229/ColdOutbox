@@ -182,3 +182,46 @@ describe('an event that arrives while a follow-up is being prepared', () => {
     expect(world.submissions(email)).toBe(2);
   });
 });
+
+describe('the emergency stop while a campaign is being launched', () => {
+  it('stops at once, and the launch then launches nothing', async () => {
+    const running = await contacted('Already running', ['sam@running-co.test']);
+    const due = await world.intent(running.id, running.ids[0] as string, 'follow_up_1');
+
+    const ids = [
+      await world.addLead('new-one@launch-co.test', { firstName: 'One' }),
+      await world.addLead('new-two@launch-co.test', { firstName: 'Two' }),
+    ];
+    const launching = await world.campaign({ name: 'Being launched', leadIds: ids });
+    expect((await world.permit(launching.base)).status).toBe(200);
+    await world.acknowledgeTemplates(launching.base);
+    const approval = await world.approvePlan(launching.base);
+    expect(approval.status, JSON.stringify(approval.body)).toBe(200);
+
+    // The launch waits half-way through, after it has started writing.
+    const lock = await world.lockTable('outreach_claims');
+    const launch = world.launch(launching.base);
+    let stopped;
+    try {
+      await lock.waiting();
+      const started = Date.now();
+      stopped = await world.ok('POST', '/sending/stop', { note: 'Wrong list' });
+      expect(Date.now() - started).toBeLessThan(3000);
+      // Another campaign's due follow-up does not leave while the launch is still in progress.
+      expect(await world.dispatchNow(due.id)).not.toBe('accepted');
+    } finally {
+      await lock.release();
+    }
+    expect(stopped).toMatchObject({ stopped: true });
+    const result = await launch;
+    expect(result.status, JSON.stringify(result.body)).toBe(409);
+    expect(result.body.error.code).toBe('sending_stopped');
+    const [planned] = await world.sql<{ n: number }>(
+      'select count(*)::int as n from coldoutbox.send_intents where campaign_id = $1',
+      [launching.id],
+    );
+    expect(planned?.n).toBe(0);
+    expect(world.submissions('sam@running-co.test')).toBe(1);
+    await world.ok('POST', '/sending/resume', { confirm: true });
+  });
+});
