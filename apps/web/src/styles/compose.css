@@ -486,6 +486,10 @@
   .compose-row__label {
     padding-top: 0;
   }
+  /* A stuck bar would cover the message on a phone: the actions follow it instead. */
+  .compose-actions {
+    position: static;
+  }
   .compose-actions__spacer {
     display: none;
   }
