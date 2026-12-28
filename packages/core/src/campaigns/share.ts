@@ -1,6 +1,6 @@
 import { headerKey } from '../leads/mapping.ts';
 import { nameKey } from '../leads/text.ts';
-import { AI_FACT_FIELDS, type AiFactField } from './settings.ts';
+import { AI_FACT_FIELDS, type AiFactField } from './fact-fields.ts';
 import type { RecipientFacts } from './template.ts';
 
 /**

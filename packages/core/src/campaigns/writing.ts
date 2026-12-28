@@ -1,5 +1,5 @@
 import type { SequenceStep } from '../leads/followups.ts';
-import { AI_FACT_FIELDS, type AiFactField } from './settings.ts';
+import { AI_FACT_FIELDS, type AiFactField } from './fact-fields.ts';
 import { nameKey } from '../leads/text.ts';
 import { SHARE_LIMITS, classifyFieldLabel, shareFieldLabel, shareObject, type SharedValue } from './share.ts';
 import { fill, linksIn, templateIssues, type RecipientFacts } from './template.ts';

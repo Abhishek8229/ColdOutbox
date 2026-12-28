@@ -1,5 +1,6 @@
 import type { SequenceStep } from '../leads/followups.ts';
-import { type CampaignSettings, type Variant, stepTemplateFor } from './settings.ts';
+import type { CampaignSettings, Variant } from './settings.ts';
+import { stepTemplateFor } from './steps.ts';
 
 /**
  * Manual email templates (1.15, 1.50): plain text with personalization from
