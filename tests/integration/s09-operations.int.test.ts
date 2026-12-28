@@ -296,6 +296,9 @@ describe('holds, quarantine, limits and quotas', () => {
       }),
       await a.browser.request('POST', `${ws}/sending/resume`, { payload: { confirm: true } }),
       await a.browser.request('POST', `${ws}/website/analytics/refresh`),
+      await a.browser.request('POST', `${ws}/leads/${randomUUID()}/outreach-resume`, {
+        payload: { intentIds: [randomUUID()] },
+      }),
     ];
     for (const res of refused) {
       expect(res.statusCode, res.body).toBe(423);
@@ -303,6 +306,11 @@ describe('holds, quarantine, limits and quotas', () => {
         'abuse@coldoutbox.example.com',
       );
     }
+    // With sending off, resuming a restored lead's steps is refused before anything is armed.
+    const off = await b.browser.request('POST', `/api/v1/workspaces/${b.ws}/leads/${randomUUID()}/outreach-resume`, {
+      payload: { intentIds: [randomUUID()] },
+    });
+    expect(off.json<{ error: { code: string } }>().error.code, off.body).toBe('sending_off');
     expect((await a.browser.request('POST', `${ws}/leads/query`, { payload: {} })).statusCode).toBe(200);
     expect((await a.browser.request('POST', `${ws}/sending/stop`, { payload: {} })).statusCode).toBe(200);
     const sending = await a.browser.request('GET', `${ws}/sending`);

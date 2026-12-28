@@ -168,7 +168,7 @@ const PAGE_SIZE = 50;
 const actor = (request: FastifyRequest) => request.auth?.session.displayName ?? 'Member';
 const iso = (v: string | null | undefined): string | null => (v ? new Date(v).toISOString() : null);
 
-const sendingOff = () =>
+export const sendingOff = () =>
   new AppError(
     'sending_off',
     'Sending is turned off on this server (OUTBOUND_SENDING=off). Nothing can be launched or sent.',

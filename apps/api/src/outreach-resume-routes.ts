@@ -52,6 +52,8 @@ import {
 import { AppError } from '@coldoutbox/runtime';
 import type { FastifyRequest } from 'fastify';
 import type { ApiApp } from './app.ts';
+import { sendingExplanation, type OutboundMode } from './campaign-routes.ts';
+import { sendingOff } from './sending-routes.ts';
 import type { SessionTools, WorkspaceAccess } from './session.ts';
 
 /**
@@ -147,7 +149,7 @@ async function review(
   tx: Transaction,
   workspaceId: string,
   leadId: string,
-  options: { lock: boolean; now: number },
+  options: { lock: boolean; now: number; outbound: OutboundMode },
 ): Promise<{ view: OutreachResumeView; plans: CampaignPlan[] }> {
   const lead = await leadForResume(tx, workspaceId, leadId, options.lock);
   if (!lead) throw new AppError('lead_not_found', 'This lead does not exist in this workspace.', 404);
@@ -175,6 +177,7 @@ async function review(
     else if (campaign.runState === 'completed') reasons.push('The campaign has finished. It is never restarted.');
     else if (campaign.runState === 'not_launched') reasons.push('The campaign was never launched.');
     if (state.stoppedAt) reasons.push('Sending is stopped for the whole workspace (emergency stop).');
+    if (options.outbound === 'off') reasons.push(sendingExplanation(options.outbound));
     const [r]: (EvaluatedRecipient | undefined)[] = await evaluate(tx, ctx, { leadIds: [leadId], only: true });
     if (!r) reasons.push('The person is no longer in this campaign’s audience.');
     else {
@@ -310,8 +313,8 @@ function followUpDelay(ctx: CampaignContext, step: SequenceStep): number {
   return step === 'follow_up_2' ? ctx.settings.sequence.followUp2.delayDays : ctx.settings.sequence.followUp1.delayDays;
 }
 
-export function registerOutreachResumeRoutes(app: ApiApp, deps: { tools: SessionTools }): void {
-  const { tools } = deps;
+export function registerOutreachResumeRoutes(app: ApiApp, deps: { tools: SessionTools; outbound: OutboundMode }): void {
+  const { tools, outbound } = deps;
   const path = `${API_PREFIX}/workspaces/:workspaceId/leads/:leadId/outreach-resume`;
 
   app.get<{ Params: Params }>(
@@ -322,7 +325,11 @@ export function registerOutreachResumeRoutes(app: ApiApp, deps: { tools: Session
     },
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
-        const { view } = await review(tx, access.workspaceId, request.params.leadId, { lock: false, now: Date.now() });
+        const { view } = await review(tx, access.workspaceId, request.params.leadId, {
+          lock: false,
+          now: Date.now(),
+          outbound,
+        });
         return view;
       }),
   );
@@ -340,9 +347,10 @@ export function registerOutreachResumeRoutes(app: ApiApp, deps: { tools: Session
     },
     async (request) => {
       const input = outreachResumeRequest.parse(request.body);
-      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.launch', (tx, access) =>
-        resume(tx, request, access, request.params.leadId, [...new Set(input.intentIds)]),
-      );
+      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.launch', (tx, access) => {
+        if (outbound === 'off') throw sendingOff();
+        return resume(tx, request, access, request.params.leadId, [...new Set(input.intentIds)], outbound);
+      });
     },
   );
 }
@@ -353,12 +361,13 @@ async function resume(
   access: WorkspaceAccess,
   leadId: string,
   requested: string[],
+  outbound: OutboundMode,
 ): Promise<OutreachResumeResult> {
   const workspaceId = access.workspaceId;
   const now = Date.now();
   // The lead first (a delete or restore of it waits), then its cancelled steps and their campaigns, so two
   // requests for the same person are decided one after the other and the second sees the first's result.
-  const { plans } = await review(tx, workspaceId, leadId, { lock: true, now });
+  const { plans } = await review(tx, workspaceId, leadId, { lock: true, now, outbound });
   const done = await replacementsOf(tx, workspaceId, requested);
   const already = requested.filter((id) => done.has(id));
   const wanted = new Set(requested.filter((id) => !done.has(id)));
