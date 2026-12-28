@@ -583,6 +583,9 @@ export async function campaignRecipients(
   options: { leadIds?: string[] } = {},
 ): Promise<RecipientRow[]> {
   const only = options.leadIds ? sql`and e.lead_id = any(${uuidArray(options.leadIds)})` : sql``;
+  // At 12,000 people the estimated cost of the per-person checks makes PostgreSQL compile the plan first, which
+  // took longer than running it (over 700 ms of about 850 ms). Off for the rest of this transaction only.
+  await tx.execute(sql`set local jit = off`);
   const rows = await tx.execute<{
     lead_id: string;
     email: string;
