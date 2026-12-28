@@ -320,6 +320,7 @@ async function checkRecipient(
   const viewer = await viewerOf(tx, access);
   const parsed = composeRecipient(raw);
   const empty = {
+    otherContact: false,
     restriction: null,
     lastContact: null,
     contactCount: 0,
@@ -334,8 +335,15 @@ async function checkRecipient(
   const hash = emailHash(access.workspaceId, parsed.key);
   const restriction = await recipientRestriction(tx, access.workspaceId, hash, parsed.key);
   const h = await recipientHistory(tx, access.workspaceId, hash);
-  const contacted = h.contacted.filter((c) => c.intentId !== excludeIntentId);
-  const planned = h.planned.filter((c) => c.intentId !== excludeIntentId);
+  // Who wrote, when and whether they answered are shown only for mailboxes this person may read. Activity from
+  // other mailboxes is reported as a single warning, so duplicate approaches are still caught without naming
+  // another mailbox, time or reply.
+  const mine = (c: { mailboxId: string }) => viewer.readable.has(c.mailboxId);
+  const all = [...h.contacted, ...h.planned].filter((c) => c.intentId !== excludeIntentId);
+  const otherContact = all.some((c) => !mine(c)) || (h.replied !== null && !mine(h.replied));
+  const contacted = h.contacted.filter((c) => c.intentId !== excludeIntentId && mine(c));
+  const planned = h.planned.filter((c) => c.intentId !== excludeIntentId && mine(c));
+  const replied = h.replied && mine(h.replied) ? h.replied : null;
   const last = contacted[0];
   const restrictionText =
     restriction === 'do_not_contact' && h.suppression
@@ -350,13 +358,8 @@ async function checkRecipient(
     restriction: restriction && restrictionText ? { code: restriction, text: restrictionText } : null,
     lastContact: last ? contactView(last, viewer) : null,
     contactCount: contacted.length,
-    replied: h.replied
-      ? {
-          at: h.replied.at,
-          conversationId:
-            viewer.can.inbox && viewer.readable.has(h.replied.mailboxId) ? h.replied.conversationId : null,
-        }
-      : null,
+    replied: replied ? { at: replied.at, conversationId: viewer.can.inbox ? replied.conversationId : null } : null,
+    otherContact,
     planned: planned.slice(0, 5).map((c) => contactView(c, viewer)),
     recent: contacted.slice(0, 5).map((c) => contactView(c, viewer)),
     lead: h.lead
@@ -371,7 +374,13 @@ async function checkRecipient(
           priorLastContactOn: h.lead.priorLastContactOn,
         }
       : null,
-    campaigns: h.campaigns.map((m) => ({ id: m.id, name: m.name, sent: m.sent, ...campaignState(m) })),
+    campaigns: h.campaigns.map((m) => ({
+      id: m.id,
+      name: m.name,
+      // Counted from the messages this person may see.
+      sent: contacted.filter((c) => c.campaignId === m.id).length,
+      ...campaignState(m),
+    })),
     can: viewer.can,
   };
 }
@@ -461,6 +470,12 @@ async function prepare(
         code: 'replied',
         tone: 'warn',
         text: `They replied ${ago(check.replied.at, now)}. Answering in that Inbox conversation keeps the thread together.`,
+      });
+    if (check.otherContact)
+      warnings.push({
+        code: 'contacted',
+        tone: 'warn',
+        text: 'This address has been contacted, has replied or has email planned in a mailbox you cannot read. Check with your team before writing.',
       });
     const next = check.planned[0];
     if (next)
@@ -622,8 +637,16 @@ async function mailboxEmails(tx: Transaction, workspaceId: string): Promise<Map<
   return new Map(ctx.mailboxes.filter((m) => m.mailboxId).map((m) => [m.mailboxId ?? '', m.email]));
 }
 
-async function oneManual(tx: Transaction, workspaceId: string, composeId: string) {
-  const [row] = await listManualEmails(tx, workspaceId, { id: composeId }, 1);
+/** Whose manual emails this person may see: their own, and those from mailboxes they may read. */
+async function manualViewer(tx: Transaction, access: WorkspaceAccess) {
+  return {
+    userId: access.userId,
+    readableMailboxIds: await readableMailboxIds(tx, access.workspaceId, access.userId),
+  };
+}
+
+async function oneManual(tx: Transaction, access: WorkspaceAccess, composeId: string) {
+  const [row] = await listManualEmails(tx, access.workspaceId, { id: composeId }, await manualViewer(tx, access), 1);
   if (!row) throw notFound();
   return toManual(row);
 }
@@ -670,6 +693,12 @@ export function registerComposeRoutes(
     if (row.createdBy !== access.userId && access.role !== 'owner') throw notFound();
     const intent = await getIntent(tx, access.workspaceId, row.intentId, { lock: true });
     if (!intent || intent.kind !== 'manual') throw notFound();
+    // An owner manages a teammate's email only from a mailbox they may read.
+    if (
+      row.createdBy !== access.userId &&
+      !(await readableMailboxIds(tx, access.workspaceId, access.userId)).includes(intent.mailboxId)
+    )
+      throw notFound();
     if (!OPEN.includes(intent.status))
       throw new AppError(
         'already_submitted',
@@ -692,7 +721,7 @@ export function registerComposeRoutes(
         const boxes = await mailboxFacts(tx, access, outbound, ctx);
         const blocker = await workspaceBlocker(tx, access.workspaceId, outbound);
         const drafts = await listComposeDrafts(tx, access.workspaceId, access.userId, 200);
-        const open = await listManualEmails(tx, access.workspaceId, 'open', 200);
+        const open = await listManualEmails(tx, access.workspaceId, 'open', await manualViewer(tx, access), 200);
         return {
           mode: outbound,
           blocker,
@@ -859,6 +888,8 @@ export function registerComposeRoutes(
       tools.inWorkspace(request, request.params.workspaceId, 'compose.send', async (tx, access) => {
         const row = await getCompose(tx, access.workspaceId, request.params.composeId);
         if (!row || (row.createdBy !== access.userId && !(row.intentId && access.role === 'owner'))) throw notFound();
+        // A teammate's confirmed email is shown only to someone who may read its mailbox.
+        if (row.createdBy !== access.userId) await oneManual(tx, access, row.id);
         return draftView(tx, access.workspaceId, row, await mailboxEmails(tx, access.workspaceId));
       }),
   );
@@ -997,7 +1028,7 @@ export function registerComposeRoutes(
           // Already confirmed (a double click, a retry, a refresh): the first confirmation stands.
           if (row.intentId) {
             const intent = await getIntent(tx, access.workspaceId, row.intentId);
-            const email = await oneManual(tx, access.workspaceId, row.id);
+            const email = await oneManual(tx, access, row.id);
             return {
               composeId: row.id,
               intentId: row.intentId,
@@ -1066,7 +1097,7 @@ export function registerComposeRoutes(
               activityReason.composeScheduled(whenText(p.dueAt, input.schedule?.timeZone ?? 'UTC')),
               p.mailbox.id,
             );
-          const email = await oneManual(tx, access.workspaceId, row.id);
+          const email = await oneManual(tx, access, row.id);
           return {
             composeId: row.id,
             intentId,
@@ -1100,6 +1131,7 @@ export function registerComposeRoutes(
           tx,
           access.workspaceId,
           request.query.which === 'recent' ? 'recent' : 'open',
+          await manualViewer(tx, access),
         );
         return { emails: rows.map(toManual) };
       }),
@@ -1110,7 +1142,7 @@ export function registerComposeRoutes(
     { ...session, schema: { params: idParams, response: { 200: json(manualEmail), ...errors } } },
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'compose.send', (tx, access) =>
-        oneManual(tx, access.workspaceId, request.params.composeId),
+        oneManual(tx, access, request.params.composeId),
       ),
   );
 
@@ -1204,7 +1236,7 @@ export function registerComposeRoutes(
           ),
           p.mailbox.id,
         );
-        const email = await oneManual(tx, access.workspaceId, saved.id);
+        const email = await oneManual(tx, access, saved.id);
         return {
           composeId: saved.id,
           intentId,
@@ -1274,7 +1306,7 @@ export function registerComposeRoutes(
           activityReason.composeUpdated(whenText(p.dueAt, input.schedule.timeZone)),
           p.mailbox.id,
         );
-        const email = await oneManual(tx, access.workspaceId, saved.id);
+        const email = await oneManual(tx, access, saved.id);
         return {
           composeId: saved.id,
           intentId: intent.id,
@@ -1319,7 +1351,7 @@ export function registerComposeRoutes(
           timeZone: row.timeZone,
         });
         await activity(tx, request, access, 'compose.cancelled', activityReason.composeCancelled(), intent.mailboxId);
-        const email = await oneManual(tx, access.workspaceId, saved.id);
+        const email = await oneManual(tx, access, saved.id);
         return {
           composeId: saved.id,
           intentId: intent.id,

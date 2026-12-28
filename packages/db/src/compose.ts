@@ -232,6 +232,7 @@ export async function listManualEmails(
   tx: Transaction,
   workspaceId: string,
   which: 'open' | 'recent' | { id: string },
+  viewer: { userId: string; readableMailboxIds: string[] },
   limit = 100,
 ): Promise<ManualEmailRow[]> {
   const filter =
@@ -262,6 +263,7 @@ export async function listManualEmails(
       join coldoutbox.send_intents i on i.workspace_id = c.workspace_id and i.id = c.intent_id
       left join coldoutbox.users u on u.id = c.created_by
      where c.workspace_id = ${workspaceId} and i.kind = 'manual' and ${filter}
+       and (c.created_by = ${viewer.userId} or i.mailbox_id = any(${sql.param(viewer.readableMailboxIds)}::uuid[]))
      order by ${order} limit ${limit}`);
   return rows.rows.map((r) => ({
     ...toRow(r),

@@ -51,6 +51,7 @@ import {
   type RollingScopeUsage,
   type RollingUsage,
   type Transaction,
+  readableMailboxIds,
 } from '@coldoutbox/db';
 import { AppError } from '@coldoutbox/runtime';
 import type { FastifyRequest } from 'fastify';
@@ -643,6 +644,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
         const range = dateRange(zone, from, to);
         const page = q.page ?? 1;
         const res = await activityRecords(tx, access.workspaceId, {
+          readableMailboxIds: await readableMailboxIds(tx, access.workspaceId, access.userId),
           from: range.start,
           to: range.end,
           status: q.status ?? null,

@@ -127,6 +127,8 @@ export const recipientCheck = z.object({
   lastContact: contact.nullable(),
   contactCount: z.number().int(),
   replied: z.object({ at: isoDateTime, conversationId: z.uuid().nullable() }).nullable(),
+  /** Contact, a reply or planned email in a mailbox the person cannot read, without any detail of it. */
+  otherContact: z.boolean(),
   planned: z.array(contact),
   recent: z.array(contact),
   lead: z

@@ -66,7 +66,7 @@ After two distinct permanent address failures among the latest 20 people whose f
 
 ## Duplicate prevention and replies (1.11, 1.13)
 
-One active outreach claim per address in a workspace means two campaigns can never both write to the same person. The claim is released when the person's sequence ends. After every mailbox sync, a human reply from the person (or in the conversation) cancels every remaining step for them; automatic replies never count, and absences, delayed deliveries and possible stop requests hold the steps instead.
+One active outreach claim per address in a workspace means two campaigns can never both write to the same person. The claim is released when the person's sequence ends. After every mailbox sync, a human reply from the person (or in the conversation) cancels every remaining step for them; automatic replies never count, and absences, delayed deliveries and possible stop requests hold the steps instead. Compose shows who wrote, when and whether they answered only for mailboxes you may read; contact from any other mailbox appears as one warning without details. Sending Activity lists manual emails and replies only from mailboxes you may read.
 
 ## Follow-ups (1.41, 1.42)
 

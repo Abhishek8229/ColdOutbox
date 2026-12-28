@@ -247,11 +247,16 @@ export interface ActivityRecord {
   simulated: boolean;
 }
 
-/** One page of sending records in [from, to), newest first (upcoming ones soonest first). */
+/**
+ * One page of sending records in [from, to), newest first (upcoming ones soonest first). Manual emails and
+ * replies are listed only from mailboxes the reader may open: their recipients are private correspondence.
+ * Campaign and placement test records follow their own campaign and deliverability permissions.
+ */
 export async function activityRecords(
   tx: Transaction,
   workspaceId: string,
   input: {
+    readableMailboxIds: string[];
     from: number;
     to: number;
     status: RecordStatus | null;
@@ -274,7 +279,8 @@ export async function activityRecords(
     ? byStatus[input.status]
     : sql`((${byStatus.sent}) or (${byStatus.failed}) or (${byStatus.uncertain}) or (${byStatus.in_flight})
            or (${byStatus.scheduled}))`;
-  const where = sql`${filters(workspaceId, input.filter)} and ${status}`;
+  const readable = sql`(i.kind not in ('manual', 'reply') or i.mailbox_id = any(${sql.param(input.readableMailboxIds)}::uuid[]))`;
+  const where = sql`${filters(workspaceId, input.filter)} and ${status} and ${readable}`;
   const at = sql`(case when i.status in ('accepted', 'sent') then ${SENT_AT}
                        when i.status in ('failed', 'unknown', 'submitting') then ${SUBMITTED_AT}
                        when i.status = 'scheduled' then i.due_at else i.updated_at end)`;

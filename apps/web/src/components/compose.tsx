@@ -527,6 +527,12 @@ export function RecipientPanel({ check, workspaceId }: { check: RecipientCheck; 
         </>
       ),
     });
+  if (check.otherContact)
+    items.push({
+      key: 'other',
+      tone: 'warn',
+      node: 'Contacted, replied or has email planned in a mailbox you cannot read. Check with your team before writing.',
+    });
   if (lead?.priorStateText && !check.restriction)
     items.push({
       key: 'i',

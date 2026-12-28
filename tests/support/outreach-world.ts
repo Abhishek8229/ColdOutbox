@@ -58,16 +58,23 @@ export class OutreachWorld {
   private readonly cluster: ClusterInfo;
   readonly senders: string[];
 
-  constructor(cluster: ClusterInfo, senders: string[] = ['one@alpha.test', 'two@alpha.test', 'one@beta.test']) {
+  private readonly extraEnv: Record<string, string>;
+
+  constructor(
+    cluster: ClusterInfo,
+    senders: string[] = ['one@alpha.test', 'two@alpha.test', 'one@beta.test'],
+    extraEnv: Record<string, string> = {},
+  ) {
     this.cluster = cluster;
     this.senders = senders;
+    this.extraEnv = extraEnv;
   }
 
   async start(label: string): Promise<void> {
     this.database = await createTestDatabase(this.cluster);
     this.sim = await startSimulator();
     for (const email of this.senders) this.sim.addMailbox('google', email, { displayName: 'Sam Sender' });
-    this.env = mailEnv(this.sim, testKeys(), { OUTBOUND_SENDING: 'simulated' });
+    this.env = mailEnv(this.sim, testKeys(), { OUTBOUND_SENDING: 'simulated', ...this.extraEnv });
     this.h = await apiHarness(this.database.url, { env: this.env });
     this.owner = await this.signIn(`${label}-owner`);
     for (const email of this.senders) {

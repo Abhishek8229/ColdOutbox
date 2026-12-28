@@ -123,7 +123,7 @@ export async function leadTimeline(
       select h.marked_at, 'handoff', 'interested', null, null, null, u.display_name, null
         from coldoutbox.conversation_handoffs h
         left join coldoutbox.users u on u.id = h.marked_by
-       where h.workspace_id = ${ws} and h.lead_id = ${lead}
+       where h.workspace_id = ${ws} and h.lead_id = ${lead} and h.mailbox_id = any(${mailboxes})
       union all
       select o.recorded_at, 'outcome', o.outcome, null, o.campaign_id, c.name, u.display_name,
              case when o.withdrawn_at is not null then 'withdrawn' else null end
