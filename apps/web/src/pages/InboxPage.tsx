@@ -425,7 +425,7 @@ export function InboxPage() {
                             <span className="visually-hidden">{n(c.unreadCount)} unread: </span>
                           </span>
                         ) : null}
-                        {c.subject || '(no subject)'}
+                        <span className="conversation__subject-text">{c.subject || '(no subject)'}</span>
                       </span>
                       {c.preview ? <span className="conversation__preview">{c.preview}</span> : null}
                       <span className="conversation__meta">
