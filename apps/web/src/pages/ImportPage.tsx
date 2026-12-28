@@ -145,7 +145,9 @@ export function NewImportPage() {
           </p>
           <h1 className="tool-head__title">Import a file</h1>
           <p className="tool-head__lead">
-            Nothing is saved until you press Import, and importing never schedules email.
+            Choosing a file uploads it and keeps a temporary copy of its rows so you can match the columns. Nothing is
+            added to your leads until you press Import, and importing never schedules email. Cancel removes the copy; an
+            unfinished upload is removed after 24 hours.
           </p>
         </div>
       </header>
