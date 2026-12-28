@@ -109,10 +109,16 @@ export function SenderDistribution({
               </tfoot>
             </table>
           </div>
+          {d.unassigned > 0 ? (
+            <p className="notice notice--warn" role="note">
+              {plural(d.unassigned, 'person is', 'people are')} not assigned: they already have a message from a mailbox
+              that is not chosen here, and nobody is moved to another one. Choose that mailbox again, or remove them.
+            </p>
+          ) : null}
           <p className="faint sender-split__note">
-            {plural(d.total, 'person', 'people')} in the audience, shared equally between the chosen mailboxes (the
-            counts differ by at most one). A person’s follow-ups always come from the same mailbox as their first email,
-            and nobody is moved to another mailbox once a message exists.
+            {plural(d.total, 'person', 'people')} in the audience, shared equally between the chosen mailboxes. People
+            who already have a message from a mailbox keep it, so counts can differ by more than one. A person’s
+            follow-ups always come from the same mailbox as their first email.
             {dailyLimit
               ? ' Assigned recipients are people for the whole campaign; the daily limit is how many emails (first emails and follow-ups) a mailbox may send in a day.'
               : ''}{' '}

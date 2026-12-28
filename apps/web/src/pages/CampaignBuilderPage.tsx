@@ -1154,10 +1154,10 @@ function SendersSection({
   return (
     <div className="stack">
       <p className="faint">
-        People are shared equally between the chosen mailboxes (the counts differ by at most one), and each person keeps
-        their mailbox for the first email and every follow-up. A mailbox on hold keeps its people on hold; work is never
-        moved to another mailbox to get around a restriction. Your sign-in account is never used unless you choose it
-        here as a connected mailbox.
+        People are shared equally between the chosen mailboxes, and each person keeps their mailbox for the first email
+        and every follow-up. Someone who already has a message from a mailbox keeps it. A mailbox on hold keeps its
+        people on hold; work is never moved to another mailbox to get around a restriction. Your sign-in account is
+        never used unless you choose it here as a connected mailbox.
       </p>
       {domains.map((domain) => (
         <fieldset key={domain} className="stack stack--tight">

@@ -1576,6 +1576,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
         const { links } = await mailboxWebsiteLinks(tx, access.workspaceId);
         return {
           total: leadIds.length,
+          unassigned: leadIds.length - counts.reduce((a, b) => a + b, 0),
           mailboxes: ids.data.map((id, i) => ({
             id,
             email: byId.get(id)?.email ?? null,

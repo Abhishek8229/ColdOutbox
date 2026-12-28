@@ -530,6 +530,8 @@ export type CampaignChecks = z.infer<typeof campaignChecks>;
 export const senderDistribution = z.object({
   /** Everyone in the audience, as counted in the pre-launch checks. */
   total: z.number().int(),
+  /** People kept by a mailbox that is not chosen here, so no chosen mailbox writes to them. */
+  unassigned: z.number().int(),
   mailboxes: z.array(
     z.object({
       id: z.string(),
