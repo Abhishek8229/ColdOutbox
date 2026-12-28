@@ -24,6 +24,7 @@ export interface ConnectAttemptRow {
   verifierSealed: Buffer;
   redirectUri: string;
   reconnectMailboxId: string | null;
+  sending: boolean;
   expiresAt: Date;
   consumedAt: Date | null;
 }
@@ -39,6 +40,7 @@ export async function createConnectAttempt(
     verifierSealed: Buffer;
     redirectUri: string;
     reconnectMailboxId: string | null;
+    sending: boolean;
     ttlSeconds: number;
     id: string;
   },
@@ -50,10 +52,10 @@ export async function createConnectAttempt(
   await tx.execute(sql`
     insert into coldoutbox.mailbox_connect_attempts
       (id, workspace_id, user_id, provider, state_hash, binding_hash, verifier_sealed, redirect_uri,
-       reconnect_mailbox_id, expires_at)
+       reconnect_mailbox_id, sending, expires_at)
     values (${input.id}, ${input.workspaceId}, ${input.userId}, ${input.provider}, ${input.stateHash},
             ${input.bindingHash}, ${input.verifierSealed}, ${input.redirectUri}, ${input.reconnectMailboxId},
-            now() + make_interval(secs => ${input.ttlSeconds}))`);
+            ${input.sending}, now() + make_interval(secs => ${input.ttlSeconds}))`);
 }
 
 type AttemptDbRow = {
@@ -65,6 +67,7 @@ type AttemptDbRow = {
   verifier_sealed: Buffer;
   redirect_uri: string;
   reconnect_mailbox_id: string | null;
+  sending: boolean;
   expires_at: Date;
   consumed_at: Date | null;
 };
@@ -78,6 +81,7 @@ const toAttempt = (r: AttemptDbRow): ConnectAttemptRow => ({
   verifierSealed: r.verifier_sealed,
   redirectUri: r.redirect_uri,
   reconnectMailboxId: r.reconnect_mailbox_id,
+  sending: r.sending,
   expiresAt: new Date(r.expires_at),
   consumedAt: r.consumed_at ? new Date(r.consumed_at) : null,
 });
@@ -95,7 +99,7 @@ export async function consumeConnectAttempt(
     update coldoutbox.mailbox_connect_attempts set consumed_at = now()
      where state_hash = ${stateHash} and consumed_at is null
     returning id, workspace_id, user_id, provider, binding_hash, verifier_sealed, redirect_uri,
-              reconnect_mailbox_id, expires_at, consumed_at`);
+              reconnect_mailbox_id, sending, expires_at, consumed_at`);
   const row = spent.rows[0];
   if (row) return { kind: 'consumed', attempt: toAttempt(row) };
   const seen = await tx.execute(sql`select 1 from coldoutbox.mailbox_connect_attempts where state_hash = ${stateHash}`);

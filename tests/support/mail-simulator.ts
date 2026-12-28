@@ -1172,7 +1172,8 @@ export class MailSimulator {
           revoked: false,
           clientId: redeemed.entry.clientId,
         };
-        send(res, 200, this.microsoftTokens(grant));
+        // As Entra does, a token carries only the scopes this request asked for; the consent covers the rest.
+        send(res, 200, this.microsoftTokens(grant, form.get('scope')));
         return;
       }
       if (form.get('grant_type') === 'refresh_token') {
@@ -1187,7 +1188,7 @@ export class MailSimulator {
         }
         const last = this.requests.at(-1);
         if (last) last.account = grant.mailbox.email;
-        send(res, 200, this.microsoftTokens(grant));
+        send(res, 200, this.microsoftTokens(grant, form.get('scope')));
         return;
       }
       send(res, 400, { error: 'unsupported_grant_type' });
@@ -1196,8 +1197,15 @@ export class MailSimulator {
     send(res, 404, { error: 'not_found' });
   }
 
-  private microsoftTokens(grant: Grant) {
+  private microsoftTokens(grant: Grant, requested: string | null = null) {
     const mb = grant.mailbox;
+    const asked = (requested ?? '')
+      .split(/\s+/)
+      .map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//, '').toLowerCase());
+    const scopes = requested ? grant.scopes.filter((s) => asked.includes(s.toLowerCase())) : grant.scopes;
+    // Inherits from the grant, so a later revocation reaches this access token too.
+    const narrowed =
+      scopes.length === grant.scopes.length ? grant : (Object.create(grant, { scopes: { value: scopes } }) as Grant);
     const refreshToken = token('rt');
     // Each use returns a new refresh token (rotation); the old one stays valid for a while, as Microsoft's does.
     this.refresh.set(refreshToken, grant);
@@ -1223,10 +1231,10 @@ export class MailSimulator {
     ].join('.');
     return {
       token_type: 'Bearer',
-      scope: [...grant.scopes, 'openid', 'profile', 'offline_access'].join(' '),
+      scope: [...scopes, 'openid', 'profile', 'offline_access'].join(' '),
       expires_in: this.accessTokenSeconds,
       ext_expires_in: this.accessTokenSeconds,
-      access_token: this.issue(grant),
+      access_token: this.issue(narrowed),
       refresh_token: refreshToken,
       id_token: idToken,
       client_info: b64url(JSON.stringify({ uid: mb.objectId, utid: mb.tenantId })),

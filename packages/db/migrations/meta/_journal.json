@@ -351,6 +351,13 @@
       "when": 1798449488348,
       "tag": "0049_maintenance_reads_workspaces",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798454320878,
+      "tag": "0050_connect_attempt_sending",
+      "breakpoints": true
     }
   ]
 }

@@ -1118,6 +1118,8 @@ export const mailboxConnectAttempts = appSchema.table(
     verifierSealed: bytea('verifier_sealed').notNull(),
     redirectUri: text('redirect_uri').notNull(),
     reconnectMailboxId: uuid('reconnect_mailbox_id'),
+    /** The consent asked to send too, so the code is redeemed for that permission. */
+    sending: boolean('sending').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     consumedAt: timestamp('consumed_at', { withTimezone: true }),

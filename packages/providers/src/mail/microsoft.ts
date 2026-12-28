@@ -208,7 +208,8 @@ export function createMicrosoftOAuth(client: MicrosoftClient, endpoints: Microso
       try {
         result = await app.acquireTokenByCode({
           code: request.code,
-          scopes: [...GRAPH_SCOPES],
+          // Entra returns only the scopes asked for here, whatever was consented.
+          scopes: request.sending ? [...GRAPH_SCOPES, GRAPH_SEND] : [...GRAPH_SCOPES],
           redirectUri: request.redirectUri,
           codeVerifier: request.codeVerifier,
         });

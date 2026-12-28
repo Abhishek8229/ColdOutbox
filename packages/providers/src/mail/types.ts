@@ -82,6 +82,8 @@ export interface ExchangeRequest {
   code: string;
   codeVerifier: string;
   redirectUri: string;
+  /** The consent asked to send too. */
+  sending?: boolean;
 }
 
 export interface ExchangedAuthorization {

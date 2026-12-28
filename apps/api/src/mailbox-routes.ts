@@ -322,6 +322,7 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
           verifierSealed: keyring.seal(verifier, sealingContext.verifier(attemptId)),
           redirectUri,
           reconnectMailboxId: input.reconnectMailboxId ?? null,
+          sending: input.sending ?? false,
           ttlSeconds: CONNECT_ATTEMPT_SECONDS,
         });
       });
@@ -416,7 +417,12 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
       let exchanged;
       try {
         const verifier = keyring.openText(attempt.verifierSealed, sealingContext.verifier(attempt.id));
-        exchanged = await oauth.exchangeCode({ code, codeVerifier: verifier, redirectUri: attempt.redirectUri });
+        exchanged = await oauth.exchangeCode({
+          code,
+          codeVerifier: verifier,
+          redirectUri: attempt.redirectUri,
+          sending: attempt.sending,
+        });
       } catch (error) {
         const kind = isMailProviderError(error) ? error.kind : 'unknown';
         request.log.warn({ kind, provider }, 'mailbox authorization not completed');
