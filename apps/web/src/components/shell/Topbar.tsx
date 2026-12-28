@@ -142,22 +142,22 @@ function CreditBalance({ workspace }: { workspace: WorkspaceDetail }) {
   });
   if (!workspace.permissions.includes('credits.view')) return null;
   const data = credits.data;
-  const trial = data?.trial.balance.available ?? 0;
-  const bought = data?.purchased.available ?? 0;
+  if (!data) return null;
+  const trial = data.trial.balance.available;
+  const bought = data.purchased.available;
   const total = trial + bought;
-  const detail = data
-    ? `${plural(trial, 'free trial draft')} and ${plural(bought, 'purchased unit')}${data.hosted.available ? '' : '. Hosted drafting is off on this server'}`
-    : 'Loading';
+  const reserved = data.trial.balance.reserved + data.purchased.reserved;
+  // Credits pay only for hosted drafting. Where it is off and nothing is held, there is nothing to show.
+  if (!data.hosted.available && total === 0 && reserved === 0) return null;
+  const detail = [
+    `${plural(trial, 'free trial draft')} and ${plural(bought, 'purchased unit')}`,
+    ...(reserved > 0 ? [`${n(reserved)} held by requests without a confirmed result`] : []),
+    ...(data.hosted.available ? [] : ['Hosted drafting is off on this server']),
+  ].join('. ');
   return (
-    <span
-      className="credit-chip"
-      data-tip={data ? `${n(total)} AI drafts left` : 'AI drafting credits'}
-      data-tip-sub={detail}
-      data-tip-side="bottom"
-    >
+    <span className="credit-chip" data-tip={`${n(total)} AI drafts left`} data-tip-sub={detail} data-tip-side="bottom">
       <CreditsIcon aria-hidden />
-      <span className="credit-chip__value num">{data ? n(total) : '–'}</span>{' '}
-      <span className="credit-chip__unit">credits</span>
+      <span className="credit-chip__value num">{n(total)}</span> <span className="credit-chip__unit">credits</span>
       <span className="visually-hidden"> left for AI drafting</span>
     </span>
   );

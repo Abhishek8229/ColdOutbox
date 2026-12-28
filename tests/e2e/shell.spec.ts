@@ -67,8 +67,8 @@ test.describe('application shell', () => {
     expect(names[2]).toBe('Activity');
     expect(names[3]).toMatch(/^Notifications/);
     expect(names.at(-1)).toMatch(/account and sign out$/);
-    // The credit balance sits beside the avatar, outside the menu, as a status (its page was removed).
-    await expect(bar.locator('.credit-chip')).toContainText('credits left for AI drafting');
+    // With hosted drafting off and no units, there is no credit balance to show (PRD 5.19).
+    await expect(bar.locator('.credit-chip')).toHaveCount(0);
 
     await page.getByRole('button', { name: /^Notifications/ }).click();
     const notes = page.getByRole('region', { name: 'Notifications' });
