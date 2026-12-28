@@ -132,28 +132,38 @@ function PerformanceTable({ rows, by }: { rows: PerformanceRowView[]; by: 'mailb
                     : `${n(r.mailboxes)} mailbox${r.mailboxes === 1 ? '' : 'es'}`}
                 </span>
               </th>
-              <td className="num">{n(r.sent)}</td>
-              <td className="num">{n(r.humanReplies)}</td>
-              <td className="num" data-tone={r.bounces > 0 ? 'down' : undefined}>
+              <td className="num" data-label="Sent">
+                {n(r.sent)}
+              </td>
+              <td className="num" data-label="Human replies">
+                {n(r.humanReplies)}
+              </td>
+              <td className="num" data-label="Bounces" data-tone={r.bounces > 0 ? 'down' : undefined}>
                 {n(r.bounces)}
               </td>
-              <td className="num">{n(r.optOuts)}</td>
-              <td className="num">{n(r.refused)}</td>
-              <td className="num">
-                <Visits row={r} />
-                {r.events && r.events.some((e) => e.total > 0) ? (
-                  <span className="cell-sub">
-                    {r.events
-                      .filter((e) => e.total > 0)
-                      .map((e) => `${n(e.total)} ${e.event}`)
-                      .join(' · ')}
-                  </span>
-                ) : null}
+              <td className="num" data-label="Opt-outs">
+                {n(r.optOuts)}
+              </td>
+              <td className="num" data-label="Refused">
+                {n(r.refused)}
+              </td>
+              <td className="num" data-label="Website visits">
+                <span>
+                  <Visits row={r} />
+                  {r.events && r.events.some((e) => e.total > 0) ? (
+                    <span className="cell-sub">
+                      {r.events
+                        .filter((e) => e.total > 0)
+                        .map((e) => `${n(e.total)} ${e.event}`)
+                        .join(' · ')}
+                    </span>
+                  ) : null}
+                </span>
               </td>
               {by === 'mailbox' ? (
-                <td>
+                <td data-label="Placement test">
                   {r.placement ? (
-                    <>
+                    <span>
                       {r.placement.folder ? (
                         <Badge
                           tone={r.placement.folder === 'spam' || r.placement.folder === 'not_found' ? 'down' : 'ok'}
@@ -168,13 +178,13 @@ function PerformanceTable({ rows, by }: { rows: PerformanceRowView[]; by: 'mailb
                           ? formatDay(r.placement.observedOn)
                           : formatDateTime(r.placement.createdAt)}
                       </span>
-                    </>
+                    </span>
                   ) : (
                     <span className="faint">No test</span>
                   )}
                 </td>
               ) : null}
-              <td className="cell-why">
+              <td className="cell-why" data-label="Notes">
                 {r.notes.length === 0 ? (
                   <span className="faint">{r.sent === 0 ? 'No activity' : 'Nothing to note'}</span>
                 ) : (
