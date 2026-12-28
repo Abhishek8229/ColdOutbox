@@ -591,3 +591,22 @@ describe('a temporary provider send limit', () => {
     expect(world.submissions('limited@rate-co.test')).toBe(1);
   });
 });
+
+describe('list freshness', () => {
+  it('warns about old addresses, keeping never-checked apart from checked long ago', async () => {
+    const ids = [
+      await world.addLead('old-unchecked@fresh-co.test', { firstName: 'Ola' }),
+      await world.addLead('old-checked@fresh-co.test', { firstName: 'Ole' }),
+      await world.addLead('new@fresh-co.test', { firstName: 'Nia' }),
+    ];
+    await world.arrange(
+      `update coldoutbox.lead_source_rows set added_at = now() - interval '200 days' where lead_id in ('${ids[0] ?? ''}', '${ids[1] ?? ''}');
+       update coldoutbox.lead_source_rows set supplier_checked_on = current_date - 180 where lead_id = '${ids[1] ?? ''}'`,
+    );
+    const c = await world.campaign({ name: 'Freshness', leadIds: ids });
+    const checks = await world.ok('GET', `${c.base}/checks`);
+    const count = (code: string) =>
+      (checks.warnings as { code: string; count: number }[]).find((w) => w.code === code)?.count ?? 0;
+    expect([count('address_age_unknown'), count('address_check_old')]).toEqual([1, 1]);
+  });
+});

@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { ApprovalMode, PermissionBasis, SequenceStep, ShareFacts } from '@coldoutbox/core';
-import { balancedAssignment } from '@coldoutbox/core';
+import { LIST_FRESHNESS_DAYS, balancedAssignment } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { COMPANY_GROUP } from './company-group.ts';
 import { textArray } from './leads.ts';
@@ -499,6 +499,7 @@ export interface RecipientRow {
   existingConversation: boolean;
   otherCampaign: boolean;
   previousFailure: boolean;
+  freshness: 'stale' | 'unknown' | null;
   permission: 'valid' | 'expired' | 'none';
   /** No current evidence, and an earlier entry was withdrawn: only a deliberate single decision records again. */
   permissionWithdrawn: boolean;
@@ -620,6 +621,7 @@ export async function campaignRecipients(
     existing_conversation: boolean;
     other_campaign: boolean;
     previous_failure: boolean;
+    freshness: 'stale' | 'unknown' | null;
     permission: 'valid' | 'expired' | null;
     had_withdrawn: boolean;
   }>(sql`
@@ -648,6 +650,13 @@ export async function campaignRecipients(
            exists (select 1 from coldoutbox.recipient_events re
              where re.workspace_id = l.workspace_id and re.recipient_hash = l.email_hash
                and re.kind = 'delivery_failure') as previous_failure,
+           (select case
+              when max(s.supplier_checked_on) < current_date - ${LIST_FRESHNESS_DAYS}::int then 'stale'
+              when max(s.supplier_checked_on) is null
+                and coalesce(max(s.added_at), l.created_at) < now() - make_interval(days => ${LIST_FRESHNESS_DAYS}::int)
+                then 'unknown' end
+              from coldoutbox.lead_source_rows s
+             where s.workspace_id = l.workspace_id and s.lead_id = l.id) as freshness,
            (select case when p.review_on < current_date then 'expired' else 'valid' end
               from coldoutbox.contact_permissions p
              where p.workspace_id = l.workspace_id and p.email_hash = l.email_hash and p.withdrawn_at is null) as permission,
@@ -696,6 +705,7 @@ export async function campaignRecipients(
     existingConversation: r.existing_conversation,
     otherCampaign: r.other_campaign,
     previousFailure: r.previous_failure,
+    freshness: r.freshness,
     permission: r.permission ?? 'none',
     permissionWithdrawn: r.permission === null && r.had_withdrawn,
   }));

@@ -348,6 +348,7 @@ export async function evaluate(
         possibleDuplicate: duplicates.has(r.leadId),
         previousFailure: r.previousFailure,
         permission: r.permission,
+        freshness: r.freshness,
       },
       senderIndex < 0
         ? null
