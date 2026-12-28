@@ -1,7 +1,13 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useId, useRef, useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
-import type { ConversationMessage, ConversationPage, ConversationSummary, MatchReview } from '@coldoutbox/contracts';
+import type {
+  ConversationDetail,
+  ConversationMessage,
+  ConversationPage,
+  ConversationSummary,
+  MatchReview,
+} from '@coldoutbox/contracts';
 import {
   getConversation,
   getConversations,
@@ -122,6 +128,10 @@ export function InboxPage() {
     // Keep the filters and the current list on screen while another filter loads.
     placeholderData: keepPreviousData,
     refetchInterval: 30_000,
+  });
+  const readableIds = list.data?.pages[0]?.readableMailboxes.map((m) => m.id);
+  useForgetRevokedMail(workspace.id, readableIds, selected, () => {
+    setParam('c', null);
   });
   const senders = useQuery({
     queryKey: [...inboxKey(workspace.id), 'senders'],
@@ -465,6 +475,49 @@ export function InboxPage() {
       </section>
     </div>
   );
+}
+
+/**
+ * When a mailbox can no longer be read (access removed or disconnected), everything already fetched from it is
+ * dropped at once: the open conversation, its reply details and labels, and the sender list. The server already
+ * refuses new reads; this stops the screen from keeping what it read before.
+ */
+function useForgetRevokedMail(
+  workspaceId: string,
+  readableIds: string[] | undefined,
+  selected: string | null,
+  close: () => void,
+) {
+  const client = useQueryClient();
+  const seen = useRef(new Set<string>());
+  const state = useRef({ selected, close });
+  useEffect(() => {
+    state.current = { selected, close };
+  });
+  const key = readableIds?.slice().sort().join(',');
+  useEffect(() => {
+    if (key === undefined) return;
+    const now = new Set(key.split(',').filter(Boolean));
+    const lost = [...seen.current].some((id) => !now.has(id));
+    seen.current = now;
+    if (!lost) return;
+    const open = state.current.selected;
+    const mailbox = open
+      ? client.getQueryData<ConversationDetail>([...inboxKey(workspaceId), 'conversation', open])?.conversation.mailbox
+      : undefined;
+    // The open conversation is closed unless it is known to belong to a mailbox that is still readable.
+    if (open && !(mailbox && now.has(mailbox.id))) state.current.close();
+    for (const prefix of [
+      [...inboxKey(workspaceId), 'conversation'],
+      [...inboxKey(workspaceId), 'reviews'],
+      [...workspaceKey(workspaceId), 'outbound'],
+      [...inboxKey(workspaceId), 'labels'],
+    ])
+      client.removeQueries({ queryKey: prefix, type: 'inactive' });
+    void client.resetQueries({ queryKey: [...inboxKey(workspaceId), 'conversation'] });
+    void client.resetQueries({ queryKey: [...workspaceKey(workspaceId), 'outbound'] });
+    void client.invalidateQueries({ queryKey: [...inboxKey(workspaceId), 'senders'] });
+  }, [key, client, workspaceId]);
 }
 
 const IDLE_ART = String.raw`  .-----------------------.

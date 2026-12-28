@@ -463,6 +463,14 @@ test('a Compose reply notification opens its conversation, and revoked access hi
   await expect(page).toHaveURL(new RegExp(`/w/${ws}/inbox\\?c=${conv?.id ?? ''}`));
   await expect(page.getByText('Re: Hello Nora').first()).toBeVisible();
   await settle(page);
+  // Access removed while the conversation is open: the next list refresh drops it from the screen.
+  await sql(`delete from coldoutbox.mailbox_access where workspace_id = $1 and user_id = $2`, [ws, userId]);
+  await expect(page.getByText('Re: Hello Nora')).toHaveCount(0, { timeout: 45_000 });
+  await expect(page).not.toHaveURL(/[?&]c=/);
+  await sql(
+    `insert into coldoutbox.mailbox_access (workspace_id, mailbox_id, user_id, granted_by) values ($1, $2, $3, $3)`,
+    [ws, box.id, userId],
+  );
   // Manually saved leads shows her while the mailbox is readable...
   await page.goto(`/w/${ws}/leads/manual`);
   await expect(page.getByRole('region', { name: 'Manually saved leads' })).toContainText('nora@person.test');
