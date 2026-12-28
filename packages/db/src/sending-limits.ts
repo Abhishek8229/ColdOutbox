@@ -90,6 +90,21 @@ export async function globalLimitsFor(
   };
 }
 
+/** Whether a person chose a daily limit for this mailbox or its domain (required before real sending). */
+export async function hasChosenLimit(
+  tx: Transaction,
+  workspaceId: string,
+  senderEmail: string,
+  senderDomain: string,
+): Promise<boolean> {
+  const rows = await tx.execute<{ found: boolean }>(sql`
+    select exists (select 1 from coldoutbox.sending_limits
+      where workspace_id = ${workspaceId}
+        and ((scope = 'mailbox' and key = ${mailboxLimitKey(senderEmail)})
+          or (scope = 'domain' and key = ${domainLimitKey(senderDomain)}))) as found`);
+  return rows.rows[0]?.found ?? false;
+}
+
 /** Global limits for a campaign's mailboxes, keyed as the forecast expects (mailbox ID, domain name). */
 export async function globalLimitsForMailboxes(
   tx: Transaction,

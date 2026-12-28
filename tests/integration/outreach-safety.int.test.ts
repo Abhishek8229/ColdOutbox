@@ -507,3 +507,40 @@ describe('a do-not-contact entry and work already queued', () => {
     ).toEqual([{ n: 0 }]);
   });
 });
+
+describe('real sending without a chosen daily limit', () => {
+  it('holds a live message until a limit is chosen for the mailbox or its domain', async () => {
+    const lead = await world.addLead('live@limits-co.test', { firstName: 'Lee' });
+    const c = await world.campaign({
+      name: 'Live limits',
+      leadIds: [lead],
+      mailboxes: ['one@beta.test'],
+      followUps: 0,
+    });
+    await world.run(c.base);
+    const initial = await world.intent(c.id, lead, 'initial');
+    // Live rules on the worker, with the same local provider double: nothing real is ever reachable.
+    const deps = { ...world.deps, settings: { ...world.deps.settings, outbound: 'live' as const } };
+    await world.arrange(
+      `update coldoutbox.mailboxes set simulated = false where id = '${world.mailbox('one@beta.test')}';
+       update coldoutbox.send_intents set simulated = false, due_at = now() where id = '${initial.id}';
+       update coldoutbox.send_schedule set due_at = now() where intent_id = '${initial.id}'`,
+    );
+    expect(await dispatchIntent(deps, world.owner.ws, initial.id)).toBe('held');
+    expect(await world.intent(c.id, lead, 'initial')).toMatchObject({ reason: 'limits_not_set' });
+    expect(world.submissions('live@limits-co.test')).toBe(0);
+
+    const limits = await world.ok('GET', '/sending/limits');
+    await world.ok('PUT', '/sending/limits', {
+      expectedVersion: limits.version,
+      mailboxes: [{ email: 'one@beta.test', limit: 20 }],
+    });
+    await world.arrange(
+      `update coldoutbox.send_intents set status = 'scheduled', reason = null, due_at = now() where id = '${initial.id}'`,
+    );
+    expect(await dispatchIntent(deps, world.owner.ws, initial.id)).toBe('accepted');
+    await world.arrange(
+      `update coldoutbox.mailboxes set simulated = true where id = '${world.mailbox('one@beta.test')}'`,
+    );
+  });
+});

@@ -40,6 +40,8 @@ import {
   activityReason,
   addressKey,
   can,
+  limitNotChosenText,
+  mailboxesWithoutChosenLimit,
   cleanNote,
   domainOf,
   gradualDailyLimit,
@@ -88,6 +90,7 @@ import {
   leadAddressExists,
   leadIntents,
   listIntents,
+  hasChosenLimit,
   listMailboxOverview,
   listNotifications,
   listPlacementTests,
@@ -304,6 +307,14 @@ async function launchPlan(
     if (m.simulated !== (outbound === 'simulated')) return false;
     return !elsewhere.has(r.row.emailHash);
   });
+  if (outbound === 'live') {
+    const boxes = ready.flatMap((r) => (r.sender ? [r.sender] : []));
+    const missing = mailboxesWithoutChosenLimit(
+      [...new Map(boxes.map((m) => [m.id, m])).values()],
+      (await loadGlobalLimits(tx, c.workspaceId)).entries,
+    );
+    if (missing.length > 0) blockers.push(limitNotChosenText(missing));
+  }
   const noSend = fresh.filter((r) => r.sender && !r.sender.canSend).length;
   if (noSend > 0)
     notes.push(
@@ -1279,6 +1290,8 @@ export function registerSendingRoutes(
       if (mailbox.held) blockers.push('The mailbox is on hold.');
       if (mailbox.simulated !== (outbound === 'simulated') && outbound !== 'off')
         blockers.push('The mailbox does not match this server’s sending mode.');
+      if (outbound === 'live' && full && !(await hasChosenLimit(tx, access.workspaceId, full.email, full.domain)))
+        blockers.push(limitNotChosenText([full.email]));
     }
     if (!recipient) blockers.push('There is no one to reply to in this conversation.');
     else {

@@ -51,6 +51,7 @@ import {
   getIntent,
   getSendingState,
   globalLimitsFor,
+  hasChosenLimit,
   gradualWarning,
   hasReplySince,
   holdLaterSteps,
@@ -334,6 +335,9 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sender_hold' }) };
     if (mailbox.domainHeld)
       return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sender_domain_hold' }) };
+    // Real sending only under a daily limit someone chose for this mailbox or its domain.
+    if (outbound === 'live' && !(await hasChosenLimit(tx, workspaceId, intent.senderEmail, intent.senderDomain)))
+      return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'limits_not_set' }) };
     if (await isSuppressed(tx, workspaceId, intent.emailHash))
       return {
         kind: 'done',

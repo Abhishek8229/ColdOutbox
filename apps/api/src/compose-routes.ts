@@ -45,6 +45,7 @@ import {
   parseEmail,
   externalEffectsPaused,
   isValidTimeZone,
+  limitNotChosenText,
   scheduleInstant,
   type IntentStatus,
   type PermissionBasis,
@@ -61,6 +62,7 @@ import {
   getIntent,
   getOperationState,
   getSendingState,
+  hasChosenLimit,
   insertIntents,
   intentByOperation,
   listComposeDrafts,
@@ -227,6 +229,8 @@ async function mailboxFacts(
           : 'You do not have access to this mailbox. The person who connected it can give you access under Mailboxes.';
     else if (outbound !== 'off' && m.simulated !== (outbound === 'simulated'))
       problem = 'It does not match this server’s sending mode (simulated or live).';
+    else if (outbound === 'live' && !(await hasChosenLimit(tx, access.workspaceId, m.email, identity.domain)))
+      problem = limitNotChosenText([m.email]);
     out.push({
       id: m.id,
       email: m.email,

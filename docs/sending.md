@@ -60,6 +60,8 @@ Every limit is counted over the last 24 hours of reservations, so no limit can b
 
 A message that would exceed a limit waits for the next allowed time. Gradual sending is off by default; when switched on in the schedule step, the campaign's daily allowance starts small and grows each day, never above any limit, and stops growing at the first warning (a delivery failure or a sending hold) until a person resumes. No artificial messages are ever sent.
 
+Real sending (`OUTBOUND_SENDING=live`) also needs a daily limit that someone chose for each sending mailbox or its domain. The platform ceiling alone is not enough: campaign limits count only their own campaign, so several campaigns would add up. Launch, Compose and inbox replies name the mailbox that has none, and the worker holds a message that reaches it without one.
+
 ## Automatic safety pause (1.10)
 
 After two distinct permanent address failures among the latest 20 people whose first message was accepted (including a smaller first sample), the campaign pauses with the evidence (counts and rule version, no addresses) and an urgent notification. The first failure warns and freezes gradual sending. Resuming after a safety pause requires a note saying what was checked. These thresholds are product safeguards, not provider allowances.
