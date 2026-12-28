@@ -1250,8 +1250,10 @@ a.note__title:hover {
   .utility__button {
     width: 34px;
   }
-  /* Phones keep the stop, theme, notifications, credits and profile, so the send count is never covered;
-   * the bin and activity history are one tap away in the drawer's More group. */
+}
+@media (max-width: 25rem) {
+  /* Narrow phones keep the stop, theme, notifications, credits and profile, so the send count is never
+   * covered; the bin and activity history are one tap away in the drawer's More group. */
   .topbar__utilities a.utility__button {
     display: none;
   }
