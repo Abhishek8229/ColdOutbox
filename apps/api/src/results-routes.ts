@@ -152,6 +152,7 @@ export function registerResultsRoutes(app: ApiApp, deps: { tools: SessionTools }
             people: {
               audience: s.audience,
               inScope: s.peopleInScope,
+              uniqueContacted: s.uniqueContacted,
               contacted: s.contacted,
               acceptedInitial: s.acceptedInitial,
               replied: s.replied,

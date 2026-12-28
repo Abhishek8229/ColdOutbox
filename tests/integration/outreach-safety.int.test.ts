@@ -626,3 +626,36 @@ describe('large selections', () => {
     expect(update.status, JSON.stringify(update.body).slice(0, 200)).toBe(200);
   });
 });
+
+describe('results for someone written to twice', () => {
+  it('counts one person, ties the reply to the later send and never counts a bounce as a request', async () => {
+    const lead = await world.addLead('twice@results-co.test', { firstName: 'Tess' });
+    const first = await world.campaign({ name: 'First round', leadIds: [lead], followUps: 0 });
+    await world.run(first.base);
+    await world.sendInitial(first.id, lead);
+    // Writing again is a deliberate choice after review; here the earlier conversation is unlinked to allow it.
+    await world.sql(`delete from coldoutbox.conversation_leads where lead_id = $1`, [lead]);
+    await world.sql(`update coldoutbox.campaign_enrollments set removed_at = now() where campaign_id = $1`, [first.id]);
+    const second = await world.campaign({
+      name: 'Second round',
+      leadIds: [lead],
+      followUps: 0,
+      mailboxes: ['one@beta.test'],
+    });
+    await world.run(second.base);
+    await world.sendInitial(second.id, lead, 'one@beta.test');
+    world.reply('twice@results-co.test', 'Sounds good, tell me more.');
+    await world.sync('one@beta.test');
+    const all = await world.ok('GET', '/results');
+    const a = await world.ok('GET', `/results?campaignId=${first.id}`);
+    const b = await world.ok('GET', `/results?campaignId=${second.id}`);
+    expect([a.people.replied, b.people.replied]).toEqual([0, 1]);
+    expect(all.people.contacted - all.people.uniqueContacted).toBeGreaterThanOrEqual(1);
+    await world.sql(
+      `insert into coldoutbox.suppressions (workspace_id, email_hash, reason)
+       select $1, email_hash, 'delivery_failure' from coldoutbox.leads where id = $2`,
+      [world.owner.ws, lead],
+    );
+    expect((await world.ok('GET', `/results?campaignId=${second.id}`)).people.optedOut).toBe(0);
+  });
+});

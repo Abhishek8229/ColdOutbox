@@ -64,6 +64,8 @@ export const resultsView = z.object({
     audience: z.number().int().nullable(),
     inScope: z.number().int(),
     contacted: z.number().int(),
+    /** Distinct addresses among those contacted: one person in two campaigns counts once. */
+    uniqueContacted: z.number().int(),
     acceptedInitial: z.number().int(),
     replied: z.number().int(),
     positive: z.number().int(),
@@ -102,6 +104,7 @@ export const mailboxActivityView = z.object({
       refused: z.number().int(),
       uncertain: z.number().int(),
       campaignMessages: z.number().int(),
+      composeEmails: z.number().int(),
       manualReplies: z.number().int(),
       placementTests: z.number().int(),
       humanReplies: z.number().int(),

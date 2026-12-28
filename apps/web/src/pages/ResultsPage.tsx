@@ -570,7 +570,7 @@ function ResultsBody({
             ? 'Nothing planned yet'
             : p.contacted === 0
               ? `None handed over yet, ${n(p.inScope)} planned`
-              : `of ${n(p.contacted)} handed over, ${n(p.inScope)} planned`
+              : `of ${n(p.contacted)} handed over${p.uniqueContacted < p.contacted ? ` (${n(p.uniqueContacted)} different people)` : ''}, ${n(p.inScope)} planned`
         }
         tone="accepted"
         title="People whose first email a provider accepted. Acceptance is not proof of delivery."
