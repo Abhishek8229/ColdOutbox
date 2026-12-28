@@ -281,9 +281,17 @@ export class OutreachWorld {
   reply(from: string, text: string, options: { as?: string } = {}): void {
     const last = this.sentTo(from).at(-1);
     if (!last) throw new Error(`nothing was sent to ${from}`);
-    this.sim.reply(last.from, last.message, {
+    const to = last.message;
+    // Dated now, so it is after the message it answers, as with a real provider.
+    this.sim.deliver(last.from, {
       from: { address: options.as ?? from },
+      to: [to.from],
+      subject: `Re: ${to.subject}`,
       text: `${text}\n\nOn Mon, Sam wrote:\n> Hello`,
+      threadId: to.threadId,
+      inReplyTo: to.messageIdHeader,
+      references: [...(to.references ?? []), to.messageIdHeader],
+      date: new Date(),
     });
   }
 

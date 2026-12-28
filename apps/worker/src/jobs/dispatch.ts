@@ -677,6 +677,104 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
   });
 }
 
+type LateProblem =
+  | { kind: 'wait'; reason: string }
+  | { kind: 'hold'; reason: string }
+  | { kind: 'cancel'; reason: string; allSteps?: boolean };
+
+/** What changed about this message since it was reserved, or null when it may still be submitted. */
+async function changedSinceDecision(
+  tx: Transaction,
+  intent: IntentRow,
+  decision: Extract<Decision, { kind: 'submit' }>,
+): Promise<LateProblem | null> {
+  const { workspaceId } = intent;
+  const state = await getSendingState(tx, workspaceId);
+  if (state.stoppedAt || state.stopVersion !== decision.stopVersion)
+    return { kind: 'wait', reason: 'stopped_before_submit' };
+  const runState =
+    intent.kind === 'campaign' && intent.campaignId
+      ? await lockCampaignForDispatch(tx, workspaceId, intent.campaignId)
+      : 'running';
+  if (runState === 'cancelled') return { kind: 'cancel', reason: 'campaign_cancelled' };
+  if (runState !== 'running') return { kind: 'wait', reason: 'stopped_before_submit' };
+  if (await isSuppressed(tx, workspaceId, intent.emailHash))
+    return intent.kind === 'campaign'
+      ? { kind: 'cancel', reason: 'do_not_contact', allSteps: true }
+      : { kind: 'hold', reason: 'do_not_contact' };
+  const mailbox = await mailboxForSending(tx, workspaceId, intent.mailboxId);
+  if (!mailbox || mailbox.status !== 'connected' || !mailbox.canSend)
+    return { kind: 'hold', reason: 'sender_unavailable' };
+  if (mailbox.held) return { kind: 'hold', reason: 'sender_hold' };
+  if (mailbox.domainHeld) return { kind: 'hold', reason: 'sender_domain_hold' };
+
+  if (intent.kind === 'manual') {
+    const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash);
+    return restriction ? { kind: 'hold', reason: restriction } : null;
+  }
+  if (intent.kind !== 'campaign' || !intent.campaignId || !intent.leadId || !intent.step) return null;
+
+  const first = (await leadIntents(tx, workspaceId, intent.campaignId, intent.leadId)).find(
+    (i) => i.step === 'initial',
+  );
+  if (
+    first?.submittedAt &&
+    intent.step !== 'initial' &&
+    (await hasReplySince(tx, {
+      workspaceId,
+      leadId: intent.leadId,
+      since: first.submittedAt,
+      conversationId: first.conversationId,
+    }))
+  )
+    return { kind: 'cancel', reason: 'replied' };
+  const campaign = await getCampaign(tx, workspaceId, intent.campaignId);
+  if (!campaign) return { kind: 'cancel', reason: 'removed_from_campaign' };
+  const [r] = await evaluate(tx, await loadContext(tx, campaign), { leadIds: [intent.leadId], only: true });
+  if (!r) return { kind: 'cancel', reason: 'removed_from_campaign' };
+  if (r.eligibility.status === 'blocked') return { kind: 'cancel', reason: 'blocked', allSteps: true };
+  const [reason] = blockingReasons(r.eligibility.reasons, intent.step);
+  if (reason) return { kind: 'hold', reason: HOLD_FOR[reason] ?? 'not_eligible' };
+  const step = r.steps.find((s) => s.step === intent.step);
+  if (r.sender?.id !== intent.mailboxId) return { kind: 'hold', reason: 'sender_changed' };
+  if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
+    return { kind: 'hold', reason: 'approval_changed' };
+  return null;
+}
+
+/** Stop a reserved message that may no longer go: nothing was submitted, and its reservation is returned. */
+async function lastLook(
+  deps: DispatchDeps,
+  intent: IntentRow,
+  decision: Extract<Decision, { kind: 'submit' }>,
+): Promise<DispatchOutcome | null> {
+  const { workspaceId, id: intentId } = intent;
+  const { attemptId } = decision;
+  return withDbContext(deps.db, { workspaceId }, async (tx) => {
+    const problem = await changedSinceDecision(tx, intent, decision);
+    if (!problem) return null;
+    deps.logger.info({ intentId, reason: problem.reason }, 'changed before submission; nothing was sent');
+    if (problem.kind === 'wait') {
+      await revertSubmitting(tx, {
+        workspaceId,
+        intentId,
+        attemptId,
+        errorKind: problem.reason,
+        next: { status: 'scheduled', dueAt: null },
+      });
+      return 'parked';
+    }
+    const reverted = await revertSubmitting(tx, {
+      workspaceId,
+      intentId,
+      attemptId,
+      errorKind: problem.reason,
+      next: { status: 'held', reason: reasonOf(problem.reason) },
+    });
+    return reverted ? settle(tx, intent, problem) : 'skipped';
+  });
+}
+
 /** An uncertain outcome holds the person's remaining steps and tells the team. */
 async function uncertainEffects(tx: Transaction, intent: IntentRow, kind: string) {
   if (intent.kind === 'campaign' && intent.campaignId && intent.leadId)
@@ -917,15 +1015,10 @@ export async function dispatchIntent(
     return beforeSubmit(kind, isMailSendError(error) ? error.retryAfterSeconds : null);
   }
 
-  // A last look at the stop: the token refresh took time.
-  const stillOk = await withDbContext(db, { workspaceId }, async (tx) => {
-    const s = await getSendingState(tx, workspaceId);
-    return !s.stoppedAt && s.stopVersion === decision.stopVersion;
-  });
-  if (!stillOk) {
-    await back('stopped_before_submit', { status: 'scheduled', dueAt: null });
-    return 'parked';
-  }
+  // A last look, immediately before the irreversible call: preparing took time, and a stop, reply, opt-out,
+  // hold, pause or change committed meanwhile must win. Only what arrives during the submission itself is late.
+  const late = await lastLook(deps, intent, decision);
+  if (late) return late;
 
   const listUnsubscribe = token ? optOutUrl(deps.publicOrigin, token) : null;
   const plain = intent.kind === 'campaign' ? withOptOutFooter(intent.body) : intent.body;
