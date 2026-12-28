@@ -2,24 +2,28 @@
 
 **Cold email made simple. Built for inboxes. No cost to start. Low cost to run.**
 
-ColdOutbox is a planned open-source, self-hostable cold email management platform. A person brings their own contacts, connects their own mailboxes, prepares a campaign, approves exactly what will be sent and handles replies in one place. The whole job works without AI. The most important result is knowing who will receive what, why it is allowed and when sending will stop.
+ColdOutbox is an open-source ([MIT](LICENSE)), self-hostable cold email management platform. A person brings their own contacts, connects their own mailboxes, prepares a campaign, approves exactly what will be sent and handles replies in one place. The whole job works without AI. The most important result is knowing who will receive what, why it is allowed and when sending will stop.
 
 ## Status
 
-**Development through S10 (merged), the last planned stage, followed by the final revamp on `feat/final-revamp` (not merged).** You can sign in with Google, manage a private workspace and team, import and track leads, read mailboxes, check domains and protection, build manual campaigns with exact drafts, approvals and a simulation, send through the worker with every check repeated, see results, use optional AI with your own key or a hosted trial, and buy one-time drafting units (the purchasing screen was later removed in the final revamp). S09 adds a portable self-hosting setup (one image, Docker Compose, operator commands), encrypted backups with restore, upgrade and rollback, per-workspace abuse controls and quarantine, and the release rehearsal. S10 adds optional, read-only Google Postmaster Tools statistics for verified sending domains on the Deliverability page. Everything was checked with synthetic data and simulated providers: live mailboxes, live Postmaster Tools, live AI and real payments remain unverified and off by default, and nothing has been deployed. Finishing the planned stages does not make ColdOutbox production-ready; the open items are in [PROGRESS.md](PROGRESS.md#s10-implementation-and-local-checks).
+**Built and merged: stages S00 to S10 and the final revamp.** You can sign in with Google, manage a private workspace and team, import and track leads, read mailboxes, check domains and protection, write one-off emails, build campaigns with exact drafts, approvals and a simulation, send through a worker that repeats every check, see results, use optional AI and self-host the whole thing with encrypted backups. Every behaviour has been checked with synthetic data and simulated providers only. **Live mailboxes, live sending, live AI, live payments and Google Postmaster Tools remain unverified and off by default, nothing is deployed, and there is no release yet.** Treat it as pre-release software; open items are in [PROGRESS.md](PROGRESS.md).
+
+![Workspace home with setup steps, recent activity and sending status, using synthetic data](docs/images/workspace-home.png)
+
+![Leads table using synthetic data](docs/images/leads.png)
 
 - [PRD.md](PRD.md) is the product contract.
 - [ARCHITECTURE.md](ARCHITECTURE.md) is the engineering design and build sequence (S00 to S10).
 - [PROGRESS.md](PROGRESS.md) records what has been built and verified.
 - [AGENTS.md](AGENTS.md) holds the rules for coding agents.
 
-## Planned core features
+## Core behaviour
 
-The [product requirements](PRD.md) list all 72 confirmed features. Here are the main capabilities still planned.
+The [product requirements](PRD.md) list all confirmed features. The central ones:
 
-- A worker that rechecks approval, stop state, opt-outs and limits before every send, and holds anything uncertain.
-- Manual replies from the connected mailbox and campaign results based on recorded events.
-- Optional AI drafting. Every manual path works without AI or payment.
+- A worker rechecks approval, stop state, opt-outs, holds and limits before every send, and holds anything uncertain.
+- Replies are written and sent by a person from the connected mailbox; results come from recorded events only.
+- AI drafting is optional. Every manual path works without AI or payment.
 
 ## Privacy and deliverability principles
 
@@ -137,11 +141,11 @@ Since the final revamp: **Compose** writes one email to one person without a cam
 
 Hosted AI drafts are paid with drafting units: a free trial of ten drafts (once per Google account and per network) or one-time packs bought from an owner. Both are off unless the operator sets `HOSTED_AI`, `TRIAL_GRANTS` and `PAYMENTS` with explicit spending limits (`simulated` and the local payment simulator for development; no money moves). **Writing and AI → Credits and purchases** showed (until the final revamp) the trial, balances, usage history, requests in progress, packs and receipts. Every draft shows who pays and what leaves ColdOutbox before it is written. See [docs/credits-and-payments.md](docs/credits-and-payments.md).
 
-**Superseded in part (final revamp).** The hosted AI monetization model is being discontinued: the **Credits and purchases** screen and buying packs were removed from the browser on purpose. The balance still shows in the top bar, and the trial, budget and payment backend is unchanged and off by default until a later decision removes or replaces it.
+**Superseded in part (final revamp).** The hosted AI monetization model is being discontinued: the **Credits and purchases** screen and buying packs were removed from the browser on purpose. A balance shows in the top bar only where hosted drafting is on or units remain, and the trial, budget and payment backend is unchanged and off by default until a later decision removes or replaces it.
 
 ### Self-hosting, backups and operations
 
-To run your own installation with Docker Compose, without Node.js on the host, follow [docs/self-hosting.md](docs/self-hosting.md). Backups, restore, upgrade and rollback are in [docs/backup-and-recovery.md](docs/backup-and-recovery.md); monitoring, abuse controls, quarantine, secret rotation and the failure playbook in [docs/operations.md](docs/operations.md). From a checkout, `pnpm ops:doctor` checks the local setup, `pnpm ops:status` shows installation-wide counts and `pnpm ops <command>` runs any operator command (`pnpm ops help`). `node scripts/selfhost-rehearsal.ts --image <tag>` runs the whole install, backup and restore drill with disposable containers.
+To run your own installation with Docker Compose, without Node.js on the host, follow [docs/self-hosting.md](docs/self-hosting.md). Backups, restore, upgrade and rollback are in [docs/backup-and-recovery.md](docs/backup-and-recovery.md); monitoring, abuse controls, quarantine, secret rotation and the failure playbook in [docs/operations.md](docs/operations.md). From a checkout, `pnpm ops:doctor` checks the local setup, `pnpm ops:status` shows installation-wide counts and `pnpm ops <command>` runs any operator command (`pnpm ops help`). `node scripts/selfhost-rehearsal.ts --image <tag>` runs the whole install, backup and restore drill with disposable containers; add `--previous-image <tag>` to rehearse the upgrade and rollback.
 
 ### Development status page
 
@@ -216,8 +220,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems privately as de
 - The self-hosting image, Compose setup, backups, restore, upgrade and rollback (S09) were rehearsed locally and in CI with synthetic data only. No image is published and nothing is deployed; the shared AWS host has not been measured. Retention and deletion rules beyond those already built await the owner's decision ([docs/operations.md](docs/operations.md#data-lifetime)).
 - Google Postmaster Tools (S10) has been checked against the local Google double only. `POSTMASTER_TOOLS` stays `off` by default; see [docs/deliverability.md](docs/deliverability.md#gmail-postmaster-tools-206-s10).
 - The final revamp (Compose, global limits and Sending Activity, sending patterns, writing methods, Extra Information, lead and campaign deletion, outreach resumption, equal distribution and website attribution, migrations 0035–0046) was checked locally with synthetic data and simulated providers only; open review items are in [PROGRESS.md](PROGRESS.md#final-revamp-after-s10).
-- No license has been published.
 
 ## License
 
-No license has been published yet. Apache-2.0 is proposed and awaits the owner's decision. Until a license is added, normal copyright applies and the code is not licensed for reuse.
+ColdOutbox is released under the [MIT License](LICENSE), Copyright (c) 2026 Abhishek Kumar Tiwari. Third-party dependencies, fonts and images keep their own licences; see [dependency licences](docs/dependency-licenses.md).
