@@ -320,3 +320,17 @@ describe('send permission in readiness', () => {
     expect(item('reconnect_required', true)).toBe('unknown');
   });
 });
+
+describe('incomplete domain evidence', () => {
+  const spf = (record: string) => evaluateSpf({ kind: 'found', records: [record] }, ['google']).status;
+  it('never calls a negative include, an unfollowed redirect or a keyless DKIM record healthy', () => {
+    expect(spf('v=spf1 -include:_spf.google.com -all')).toBe('incorrect');
+    expect(spf('v=spf1 ~include:_spf.google.com ~all')).toBe('incorrect');
+    expect(spf('v=spf1 +include:_spf.google.com -all')).toBe('ok');
+    expect(spf('v=spf1 redirect=_spf.example.net')).toBe('unknown');
+    const dkim = (record: string) =>
+      evaluateDkim([{ selector: 'google', lookup: { kind: 'found', records: [record] } }]).status;
+    expect(dkim('v=DKIM1; k=rsa')).toBe('incorrect');
+    expect(dkim('v=DKIM1; k=rsa; p=MIIBIjANBg')).toBe('ok');
+  });
+});
