@@ -1,5 +1,11 @@
 import { createHmac, randomInt } from 'node:crypto';
-import { REPLY_LABEL_TEXT, suggestLabelLocally, type DraftRequest, type LabelRequest, WEBSITE_LINK_PLACEHOLDER } from '@coldoutbox/core';
+import {
+  REPLY_LABEL_TEXT,
+  suggestLabelLocally,
+  type DraftRequest,
+  type LabelRequest,
+  WEBSITE_LINK_PLACEHOLDER,
+} from '@coldoutbox/core';
 
 /**
  * AI text providers (S07, KEY). Two adapters behind one small interface:
