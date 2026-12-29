@@ -1,0 +1,41 @@
+# Only the sources the image build needs. Secrets, data, private documents
+# and local tool folders never enter the build context.
+.git
+.github
+**/node_modules
+**/dist
+**/coverage
+**/*.tsbuildinfo
+.env
+.env.*
+**/.env
+**/app.env
+ops/selfhost/backups
+ops/selfhost/keys
+Image ref
+*.docx
+*.xlsx
+*.xls
+*.csv
+*.dump
+*.backup
+*.age
+reports
+test-results
+playwright-report
+blob-report
+tests
+docs
+scripts
+.tools
+.hallmark
+.kiro
+.claude
+.cursor
+.codex
+.vscode
+.idea
+logs
+tmp
+temp
+*.log

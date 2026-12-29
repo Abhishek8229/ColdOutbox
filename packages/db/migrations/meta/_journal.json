@@ -1,0 +1,412 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797670792792,
+      "tag": "0000_s00_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797683513537,
+      "tag": "0001_s01_accounts_workspaces",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797683531856,
+      "tag": "0002_s01_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797687931713,
+      "tag": "0003_s01_invitations_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797687932565,
+      "tag": "0004_s01_team_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797695067716,
+      "tag": "0005_s01_owner_guard_fail_closed",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797703916270,
+      "tag": "0006_s02_leads_imports",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797703929056,
+      "tag": "0007_s02_leads_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797708475153,
+      "tag": "0008_s02_domain_checks",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797708476321,
+      "tag": "0009_s02_domain_checks_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797710497030,
+      "tag": "0010_s02_stages_lists_views",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797710498084,
+      "tag": "0011_s02_stages_lists_views_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797714830329,
+      "tag": "0012_s02_review_activity_subject_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797714831603,
+      "tag": "0013_s02_review_statistics_function",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797785385187,
+      "tag": "0014_s02_cleanup_lead_activity",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797785386604,
+      "tag": "0015_s02_cleanup_lead_activity_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797843872568,
+      "tag": "0016_s03_mailboxes_inbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1797843900835,
+      "tag": "0017_s03_mailboxes_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797846795409,
+      "tag": "0018_s03_schedule_keeps_disconnected",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797854544689,
+      "tag": "0019_s03_review_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797863701829,
+      "tag": "0020_s04_protection",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797863714670,
+      "tag": "0021_s04_protection_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797873123334,
+      "tag": "0022_s05_campaigns",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797873132901,
+      "tag": "0023_s05_campaigns_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797877735782,
+      "tag": "0024_s06_dispatch",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797877751048,
+      "tag": "0025_s06_dispatch_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797885086743,
+      "tag": "0026_s07_ai_results",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797885098608,
+      "tag": "0027_s07_ai_results_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797926501542,
+      "tag": "0028_s08_trial_credits_payments",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1797926521455,
+      "tag": "0029_s08_trial_credits_payments_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1797929772060,
+      "tag": "0030_s08_force_cross_workspace_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1798025574884,
+      "tag": "0031_s09_operations",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1798025580818,
+      "tag": "0032_s09_operations_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1798034993575,
+      "tag": "0033_s10_postmaster",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798035003524,
+      "tag": "0034_s10_postmaster_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798116225903,
+      "tag": "0035_website_attribution",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798116243357,
+      "tag": "0036_website_attribution_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1798134553644,
+      "tag": "0037_writing_methods",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1798134563232,
+      "tag": "0038_writing_methods_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1798139109506,
+      "tag": "0039_campaign_deletion",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1798275510379,
+      "tag": "0040_global_sending_limits",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1798275522253,
+      "tag": "0041_global_sending_limits_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1798286331763,
+      "tag": "0042_compose_emails",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1798286346664,
+      "tag": "0043_compose_emails_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1798300366516,
+      "tag": "0044_lead_deletion_and_batch_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1798308821307,
+      "tag": "0045_outreach_resume",
+      "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1798320779544,
+      "tag": "0046_mailbox_website_links",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1798446103358,
+      "tag": "0047_refusal_replaces_weaker_entry",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1798448197174,
+      "tag": "0048_campaign_plan_drafts",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "7",
+      "when": 1798449488348,
+      "tag": "0049_maintenance_reads_workspaces",
+      "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798454320878,
+      "tag": "0050_connect_attempt_sending",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1798459569678,
+      "tag": "0051_inbound_sender_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1798460046564,
+      "tag": "0052_send_statistics",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798461138637,
+      "tag": "0053_attribution_code_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798534143932,
+      "tag": "0054_recipient_basis",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798545616662,
+      "tag": "0055_warmup",
+      "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1798545635600,
+      "tag": "0056_warmup_row_security",
+      "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1798551011999,
+      "tag": "0057_remove_warmup",
+      "breakpoints": true
+    }
+  ]
+}

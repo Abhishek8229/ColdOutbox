@@ -1,0 +1,2 @@
+-- Additive: older releases omit the column and get false. Recovery: the column can stay unused.
+ALTER TABLE "coldoutbox"."mailbox_connect_attempts" ADD COLUMN "sending" boolean DEFAULT false NOT NULL;

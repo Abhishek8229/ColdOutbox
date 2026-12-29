@@ -1,0 +1,238 @@
+/* The shared motion system (Phase 2).
+ *
+ * Principles: motion explains where something came from or went (spatial continuity), confirms a press,
+ * or bridges a change that would otherwise jump. Frequent actions stay fast (120 to 200 ms); surfaces
+ * that arrive (dialogs, drawers, the sidebar) use a soft spring; nothing moves on its own for long.
+ * Transitions, not keyframes, wherever a person can reverse the action half way. Reduced motion keeps
+ * opacity changes and drops movement.
+ */
+
+/* ---------------------------------------------------------------- Tab rows: one sliding underline */
+.view-tabs[data-indicator],
+.subtabs[data-indicator] {
+  position: relative;
+}
+.view-tabs[data-indicator] :is(.tab, .subtab)::after,
+.subtabs[data-indicator] :is(.tab, .subtab)::after {
+  display: none;
+}
+.tab-indicator {
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: 100px;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--color-accent);
+  transform-origin: 0 50%;
+  pointer-events: none;
+}
+.tab-indicator[data-ready] {
+  transition:
+    transform 360ms var(--ease-spring),
+    opacity var(--dur-micro) ease;
+}
+.tab-indicator[data-hidden] {
+  opacity: 0;
+}
+
+/* ---------------------------------------------------------------- Dialogs: enter and leave */
+.dialog,
+.dialog::backdrop,
+.drawer,
+.drawer::backdrop {
+  transition-behavior: allow-discrete;
+}
+.dialog {
+  opacity: 0;
+  transform: translateY(6px) scale(0.975);
+  transition:
+    opacity 160ms var(--ease-out),
+    transform 160ms var(--ease-out),
+    overlay 160ms allow-discrete,
+    display 160ms allow-discrete;
+}
+.dialog[open] {
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 380ms var(--ease-spring),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+@starting-style {
+  .dialog[open] {
+    opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+}
+.dialog::backdrop,
+.drawer::backdrop {
+  opacity: 0;
+  transition:
+    opacity 180ms ease,
+    overlay 180ms allow-discrete,
+    display 180ms allow-discrete;
+}
+.dialog[open]::backdrop,
+.drawer[open]::backdrop {
+  opacity: 1;
+}
+@starting-style {
+  .dialog[open]::backdrop,
+  .drawer[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* Drawers slide from the edge they live on and leave the same way, a little faster. */
+.drawer {
+  transform: translateX(100%);
+  transition:
+    transform 220ms var(--ease-drawer),
+    overlay 220ms allow-discrete,
+    display 220ms allow-discrete;
+}
+.drawer[open] {
+  transform: none;
+  transition:
+    transform 420ms var(--ease-drawer),
+    overlay 420ms allow-discrete,
+    display 420ms allow-discrete;
+}
+@starting-style {
+  .drawer[open] {
+    transform: translateX(100%);
+  }
+}
+/* The drawer's content arrives a beat after its surface. */
+.drawer[open] .drawer__body {
+  animation: drawer-content-in 360ms var(--ease-out) 60ms both;
+}
+@keyframes drawer-content-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+@media (max-width: 40rem) {
+  /* On phones a dialog is a sheet from the bottom. */
+  .dialog {
+    transform: translateY(100%);
+    transition:
+      transform 220ms var(--ease-drawer),
+      opacity 220ms ease,
+      overlay 220ms allow-discrete,
+      display 220ms allow-discrete;
+  }
+  .dialog[open] {
+    transform: none;
+    transition:
+      transform 420ms var(--ease-drawer),
+      opacity 160ms ease,
+      overlay 420ms allow-discrete,
+      display 420ms allow-discrete;
+  }
+  @starting-style {
+    .dialog[open] {
+      transform: translateY(100%);
+    }
+  }
+}
+
+/* ---------------------------------------------------------------- Popovers and menus */
+.popover {
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 300ms var(--ease-spring);
+}
+.menu[open] > .menu__panel {
+  animation: menu-in 300ms var(--ease-spring);
+}
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+/* Items in a freshly opened menu settle in with a short, uneven stagger. */
+.popover[data-state='open'] .popover__item {
+  animation: item-in 260ms var(--ease-out) both;
+}
+.popover[data-state='open'] li:nth-child(2) .popover__item,
+.popover[data-state='open'] .popover__item:nth-child(3) {
+  animation-delay: 20ms;
+}
+.popover[data-state='open'] li:nth-child(3) .popover__item,
+.popover[data-state='open'] .popover__item:nth-child(4) {
+  animation-delay: 36ms;
+}
+.popover[data-state='open'] li:nth-child(n + 4) .popover__item,
+.popover[data-state='open'] .popover__item:nth-child(n + 5) {
+  animation-delay: 48ms;
+}
+@keyframes item-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+/* ---------------------------------------------------------------- Presses and toggles */
+.check input,
+.choice input {
+  transition: transform var(--dur-micro) var(--ease-out);
+}
+.check input:active,
+.choice input:active {
+  transform: scale(0.88);
+}
+input[type='checkbox']:checked,
+input[type='radio']:checked {
+  animation: tick-in 240ms var(--ease-spring);
+}
+@keyframes tick-in {
+  from {
+    transform: scale(0.8);
+  }
+}
+
+/* ---------------------------------------------------------------- Loading and arrival */
+/* A toast arrives from below with a spring and leaves faster. */
+.toast {
+  transition:
+    transform 420ms var(--ease-spring),
+    opacity 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-indicator[data-ready] {
+    transition: opacity var(--dur-micro) ease;
+  }
+  .dialog,
+  .dialog[open],
+  .drawer,
+  .drawer[open] {
+    transform: none;
+    transition:
+      opacity 160ms ease,
+      overlay 160ms allow-discrete,
+      display 160ms allow-discrete;
+  }
+  @starting-style {
+    .dialog[open],
+    .drawer[open] {
+      transform: none;
+      opacity: 0;
+    }
+  }
+  .drawer[open] .drawer__body,
+  .menu[open] > .menu__panel,
+  .popover[data-state='open'] .popover__item,
+  input[type='checkbox']:checked,
+  input[type='radio']:checked {
+    animation: none;
+  }
+}

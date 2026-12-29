@@ -1,0 +1,1 @@
+CREATE INDEX "activity_events_subject_seq_idx" ON "coldoutbox"."activity_events" USING btree ("workspace_id","subject_id","seq" DESC NULLS LAST);

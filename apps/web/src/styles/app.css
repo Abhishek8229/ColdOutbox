@@ -1,0 +1,192 @@
+/* Hallmark · theme: Cobalt (by request) · shape: app screen · genre: modern-minimal · modes: light+dark · v2.0.0
+ * signature: the queue of exact drafts and the stop key that is always in reach
+ * critique: dense, ruled and quiet; cobalt marks only the primary action, the current place and state
+ * waive 9: none
+ * answered 56: the sticky top bar, sidebar, table heads and inbox search sit side by side or in separate scroll containers;
+ *   none stacks under another (on phones the inbox search sticks below the top bar)
+ * answered 62: the app, sidebar included, is rendered by script; with scripting off the page shows the noscript notice */
+@import url('./tokens.css');
+@import url('./base.css');
+@import url('./ui.css');
+@import url('./shell.css');
+@import url('./auth.css');
+@import url('./landing.css');
+@import url('./product.css');
+@import url('./leads.css');
+@import url('./mail.css');
+@import url('./protection.css');
+@import url('./campaigns.css');
+@import url('./sending.css');
+@import url('./results.css');
+@import url('./home.css');
+@import url('./approvals.css');
+@import url('./lists.css');
+@import url('./imports.css');
+@import url('./ai.css');
+@import url('./health.css');
+@import url('./team.css');
+@import url('./secondary.css');
+@import url('./revamp.css');
+@import url('./writing-workspace.css');
+@import url('./send-activity.css');
+@import url('./compose.css');
+@import url('./extra-info.css');
+@import url('./motion.css');
+
+.noscript {
+  padding: var(--space-lg);
+  color: var(--color-ink-2);
+}
+
+/* ---------------------------------------------------------------- Development status (S00) */
+.status-page {
+  max-width: 1240px;
+  margin-inline: auto;
+  padding: var(--space-xl) var(--gutter) var(--space-3xl);
+}
+.status-page .topbar__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+}
+.intro {
+  padding-block: var(--space-2xl) var(--space-xl);
+  display: grid;
+  gap: var(--space-sm);
+}
+.intro h1 {
+  font-size: var(--text-4xl);
+  line-height: 1;
+  max-width: 18ch;
+}
+.intro .lead {
+  color: var(--color-ink-2);
+  font-size: var(--text-lg);
+}
+.intro__note {
+  color: var(--color-muted);
+  max-width: 62ch;
+}
+.map {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-lg);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-lg);
+  background-color: var(--color-paper-2);
+  background-image: radial-gradient(circle, var(--color-glyph-1) 1px, transparent 1.2px);
+  background-size: var(--cell-w) var(--cell-h);
+  border: var(--rule-hair) solid var(--color-rule);
+  border-radius: var(--radius-card);
+}
+.node {
+  position: relative;
+  display: grid;
+  align-content: start;
+  gap: var(--space-xs);
+  min-width: 0;
+  padding: var(--space-md);
+  background: var(--color-raised);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-card);
+}
+.node:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 34px;
+  left: 100%;
+  width: var(--space-lg);
+  height: var(--rule-hair);
+  background: var(--color-rule-2);
+}
+.node[data-tone='ok']:not(:last-child)::after {
+  background: var(--color-accent);
+}
+.node__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2xs) var(--space-sm);
+}
+.node h3 {
+  font-size: var(--text-xl);
+}
+.node__state,
+.run-state {
+  font: 500 var(--text-xs) / 1.5 var(--font-outlier);
+}
+.node[data-tone='ok'] .node__state,
+.run-state[data-tone='ok'] {
+  color: var(--color-success);
+}
+.node[data-tone='warn'] .node__state,
+.run-state[data-tone='warn'] {
+  color: var(--color-warn);
+}
+.node[data-tone='down'] .node__state,
+.run-state[data-tone='down'] {
+  color: var(--color-error);
+}
+.node[data-tone='unknown'] .node__state {
+  color: var(--color-muted);
+}
+.node[data-tone='down'] {
+  border-color: color-mix(in oklab, var(--color-error) 45%, var(--color-rule-2));
+}
+.node__role {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.node__readouts {
+  list-style: none;
+  margin: var(--space-2xs) 0 0;
+  padding: var(--space-xs) 0 0;
+  border-top: var(--rule-hair) solid var(--color-rule);
+  display: grid;
+  gap: var(--space-3xs);
+}
+.node__hint {
+  font-size: var(--text-sm);
+  color: var(--color-ink-2);
+}
+.node--skeleton {
+  min-height: 168px;
+}
+.checked {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.footer {
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+}
+.footer__inner {
+  padding-block: var(--space-xl);
+  border-top: var(--rule-hair) solid var(--color-rule);
+}
+@media (max-width: 60rem) {
+  .map {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .node:nth-child(2n)::after {
+    display: none;
+  }
+}
+@media (max-width: 40rem) {
+  .map {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-md);
+    gap: var(--space-md);
+  }
+  .node:not(:last-child)::after,
+  .node:nth-child(2n):not(:last-child)::after {
+    display: block;
+    top: 100%;
+    left: 34px;
+    width: var(--rule-hair);
+    height: var(--space-md);
+  }
+}
