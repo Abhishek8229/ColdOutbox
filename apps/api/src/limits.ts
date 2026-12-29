@@ -45,6 +45,8 @@ export const GUARDED_ROUTES: Readonly<Record<string, GuardedRoute>> = {
   [`POST ${ws}/inbox/conversations/:conversationId/reply`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/placement-tests`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/compose/send`]: { category: 'outbound', limit: 'manual_sends' },
+  // Activating scheduled delivery tests lets the worker send them.
+  [`POST ${ws}/warmup/schedule/activate`]: { category: 'outbound', limit: 'manual_sends' },
   [`PUT ${ws}/compose/emails/:composeId`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/compose/emails/:composeId/reschedule`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/campaigns/:campaignId/drafts/:leadId/:step/generate`]: { category: 'spending', limit: 'ai' },

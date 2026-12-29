@@ -72,6 +72,7 @@ import { registerWritingRoutes } from './writing-routes.ts';
 import { registerSendingActivityRoutes } from './sending-activity-routes.ts';
 import { registerOutreachResumeRoutes } from './outreach-resume-routes.ts';
 import { registerSendingRoutes } from './sending-routes.ts';
+import { registerWarmupRoutes } from './warmup-routes.ts';
 import { registerComposeRoutes } from './compose-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
 import { postmasterFromConfig, registerPostmasterRoutes, type PostmasterRuntime } from './postmaster-routes.ts';
@@ -520,6 +521,7 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerCampaignRoutes(app, { tools, outbound: mail.settings.outbound });
   registerWritingRoutes(app, { tools });
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
+  registerWarmupRoutes(app, { tools, outbound: mail.settings.outbound });
   registerOutreachResumeRoutes(app, { tools, outbound: mail.settings.outbound });
   registerSendingActivityRoutes(app, { tools });
   registerComposeRoutes(app, { tools, outbound: mail.settings.outbound, maxLeads: config.WORKSPACE_MAX_LEADS });

@@ -89,7 +89,7 @@ import {
   intentByOperation,
   intentCounts,
   isSuppressed,
-  isTestAddress,
+  mayTestAddress,
   latestHandoff,
   leadAddressExists,
   leadIntents,
@@ -1647,7 +1647,8 @@ export function registerSendingRoutes(
           if (existing) return { intentId: existing.id, status: existing.status, repeated: true };
           const state = await getSendingState(tx, access.workspaceId);
           if (state.stoppedAt) throw stopped();
-          if (!(await isTestAddress(tx, access.workspaceId, address)) || isPersonalGoogleAddress(address))
+          // A personal Gmail address is accepted only as a warm-up recipient with recorded consent.
+          if (!(await mayTestAddress(tx, access.workspaceId, address)))
             throw new AppError(
               'test_address_not_allowed',
               'Tests go only to addresses an owner authorized for placement tests.',
