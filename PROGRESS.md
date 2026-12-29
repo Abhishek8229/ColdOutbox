@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current work:** reliability and safety fixes on `fix/platform-reliability-and-safety`, awaiting merge. See [Reliability and safety fixes](#reliability-and-safety-fixes). The final revamp after S10 is merged into `main` through [PR #16](https://github.com/Abhishek8229/ColdOutbox/pull/16) as `5602336`, followed by PR #17 (workflow naming) as `7cf9589`. Nothing is deployed.
+- **Current work:** SPF lookup evaluation and External AI change detection on `fix/spf-lookups-and-export-change-detection`, awaiting merge. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
 - **Previous work:** S10 merged through [PR #15](https://github.com/Abhishek8229/ColdOutbox/pull/15) as `45b9766`; post-merge CI run #58 on `main` passed. S09 merged through [PR #14](https://github.com/Abhishek8229/ColdOutbox/pull/14) as `15f8663`; pre-merge CI run #55 and post-merge run #56 passed. The frontend and UX revamp merged through [PR #13](https://github.com/Abhishek8229/ColdOutbox/pull/13) as `611fbc6`.
 - **Next stage:** none planned. S10 is the last stage in the build sequence; production release work needs the owner's decisions listed under S10.
 
@@ -34,6 +34,16 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | S10   | Google Postmaster Tools, last                                        | Complete (simulated)           |
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Awaiting merge                 |
+
+## SPF lookups and recipient changes
+
+Two follow-ups to the reliability fixes, checked with synthetic data, fixed DNS answers and simulated providers only. No real DNS query, mail, provider or AI call was made.
+
+- **SPF.** Domain health follows includes and redirects and applies the RFC 7208 lookup, void lookup and MX limits. It separates confirmed errors from potential and inconclusive results, shows where the lookups go and never calls an incomplete check healthy ([deliverability](docs/deliverability.md#spf)).
+- **External AI.** A draft from an exported batch is flagged when any meaningful recipient detail changed, shared or not, and cannot be approved or sent until a person reviews it ([AI and results](docs/ai-and-results.md)). Migration 0054 adds one nullable column; the compatibility floor stays 54.
+- **Limits.** SPF was checked against fixed answers only. Address lookups for the servers an `mx` term names are not made. Drafts imported before this change carry no recorded details and are not flagged.
+
+Local checks before the pull request: format, lint, typecheck, migration check, docs and build; unit 673, integration 530 and smoke 13 tests with none failed or skipped. The browser run had 129 passes and 4 failures, all wrong locators or tab names in the new tests; the affected files passed once corrected. The External AI and recipient safety scenario matrices passed 42 of 42.
 
 ## Reliability and safety fixes
 
