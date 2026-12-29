@@ -67,14 +67,6 @@ const fromThisSend = (s: ResultsScope) => sql`(
        and ((o.submitted_at > a.submitted_at and o.submitted_at <= m.received_at)
          or o.conversation_id = m.conversation_id))))`;
 
-/** Warm-up (delivery test) threads never count towards outreach figures. Applies to mail_messages as m. */
-const outreachMessage = sql`not exists (select 1 from coldoutbox.mail_conversations w
-  where w.id = m.conversation_id and w.warmup)`;
-
-/** A manual reply inside a warm-up thread is not an outreach reply. Applies to send_intents as i. */
-const notTestReply = sql`not (i.kind = 'reply' and exists (select 1 from coldoutbox.mail_conversations w
-  where w.workspace_id = i.workspace_id and w.id = i.conversation_id and w.warmup))`;
-
 /** Evidence per person in scope: whether and when they replied, failed, opted out or showed interest. */
 function evidence(s: ResultsScope): SQL {
   return sql`ini as (${initialScope(s)}), ${evidenceFor(s, sql`ini`)}`;
@@ -90,7 +82,6 @@ function evidenceFor(s: ResultsScope, people: SQL): SQL {
              (select min(m.received_at) from coldoutbox.mail_messages m
                 join coldoutbox.leads l on l.workspace_id = m.workspace_id and l.id = a.lead_id
                where m.workspace_id = ${s.workspaceId} and m.direction = 'inbound' and m.auto_kind is null
-                 and ${outreachMessage}
                  and m.removed_at is null and m.received_at >= a.submitted_at - interval '1 minute'
                  and ${fromThisSend(s)}
              ) as replied_at,
@@ -101,7 +92,7 @@ function evidenceFor(s: ResultsScope, people: SQL): SQL {
              exists (select 1 from coldoutbox.mail_messages m
                 join coldoutbox.leads l on l.workspace_id = m.workspace_id and l.id = a.lead_id
                where m.workspace_id = ${s.workspaceId} and m.direction = 'inbound'
-                 and m.auto_kind in ('out_of_office', 'auto_reply') and m.removed_at is null and ${outreachMessage}
+                 and m.auto_kind in ('out_of_office', 'auto_reply') and m.removed_at is null
                  and m.received_at >= a.submitted_at - interval '1 minute'
                  and ${fromThisSend(s)}
              ) as automatic,
@@ -499,7 +490,7 @@ export async function mailboxActivity(
         from coldoutbox.send_attempts a
         join coldoutbox.send_intents i on i.workspace_id = a.workspace_id and i.id = a.intent_id
        where a.workspace_id = ${input.workspaceId} and a.finished_at >= ${input.from}::timestamptz
-         and a.finished_at < ${input.to}::timestamptz and ${notTestReply}
+         and a.finished_at < ${input.to}::timestamptz
     ),
     inb as (
       select m.mailbox_id, m.auto_kind,
@@ -507,7 +498,6 @@ export async function mailboxActivity(
                where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id) as from_lead
         from coldoutbox.mail_messages m
        where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.removed_at is null
-         and ${outreachMessage}
          and m.received_at >= ${input.from}::timestamptz and m.received_at < ${input.to}::timestamptz
     ),
     ids as (
@@ -571,7 +561,7 @@ export async function activityByDay(
         from coldoutbox.send_attempts a
         join coldoutbox.send_intents i on i.workspace_id = a.workspace_id and i.id = a.intent_id
        where a.workspace_id = ${input.workspaceId} and a.finished_at >= ${input.from}::timestamptz
-         and a.finished_at < ${input.to}::timestamptz ${sentFrom} and i.kind <> 'placement_test' and ${notTestReply}
+         and a.finished_at < ${input.to}::timestamptz ${sentFrom}
        group by 1
     ),
     inb as (
@@ -581,7 +571,6 @@ export async function activityByDay(
              count(*) filter (where m.auto_kind in ('out_of_office', 'auto_reply'))::int as automatic
         from coldoutbox.mail_messages m
        where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.removed_at is null
-         and ${outreachMessage}
          and m.received_at >= ${input.from}::timestamptz and m.received_at < ${input.to}::timestamptz ${receivedBy}
        group by 1
     )

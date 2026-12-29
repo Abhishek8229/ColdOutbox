@@ -113,9 +113,6 @@ export const DISPATCH_CANCEL_REASONS = [
   'cancelled_by_user',
   'replaced_by_edit',
   'lead_deleted',
-  'test_schedule_changed',
-  'test_window_passed',
-  'test_recipient_not_due',
 ] as const;
 export type DispatchCancelReason = (typeof DISPATCH_CANCEL_REASONS)[number];
 
@@ -170,9 +167,6 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   removed_from_campaign: 'The person was removed from the campaign.',
   cancelled_by_user: 'Cancelled by a team member before it was handed to the provider.',
   replaced_by_edit: 'Replaced by an edited version with a different sender or recipient.',
-  test_schedule_changed: 'The warm-up test schedule was paused, stopped or changed. Nothing was sent.',
-  test_window_passed: 'The sending window for this test passed. Missed tests are not sent later.',
-  test_recipient_not_due: 'The test recipient was disabled, removed or already had a recent test.',
 };
 
 /**
@@ -234,8 +228,7 @@ export type LimitScope = (typeof LIMIT_SCOPES)[number];
 
 export const LIMIT_SCOPE_TEXT: Record<LimitScope, string> = {
   workspace: 'The workspace reached its global limit for the last 24 hours.',
-  mailbox:
-    'The mailbox reached its daily limit or warm-up allowance for the last 24 hours, shared by every campaign, reply and test.',
+  mailbox: 'The mailbox reached its global limit for the last 24 hours, shared by every campaign, reply and test.',
   domain: 'The sending domain reached its global limit for the last 24 hours, shared by every mailbox on it.',
   campaign_mailbox: 'The mailbox reached this campaign’s daily limit.',
   campaign_domain: 'The sending domain reached this campaign’s daily limit.',
@@ -446,17 +439,14 @@ export function headerSafe(value: string, max = 998): string {
 export const MAX_REPLY_BODY = 10_000;
 export const MAX_TEST_BODY = 5_000;
 
-export const PLACEMENT_FOLDERS = ['inbox', 'promotions', 'primary', 'other_tab', 'spam', 'not_found'] as const;
-/** The choices offered when recording a result; the others remain for earlier records. */
-export const PLACEMENT_CHOICES = ['inbox', 'promotions', 'spam', 'not_found'] as const;
+export const PLACEMENT_FOLDERS = ['inbox', 'primary', 'other_tab', 'spam', 'not_found'] as const;
 export type PlacementFolder = (typeof PLACEMENT_FOLDERS)[number];
 export const PLACEMENT_FOLDER_TEXT: Record<PlacementFolder, string> = {
   inbox: 'Inbox',
-  promotions: 'Promotions',
   primary: 'Primary tab',
   other_tab: 'Another tab (Promotions, Updates, Other)',
   spam: 'Spam or junk',
-  not_found: 'Not received',
+  not_found: 'Not found',
 };
 export const AUTH_RESULTS = ['pass', 'fail', 'none', 'not_checked'] as const;
 export type AuthResult = (typeof AUTH_RESULTS)[number];

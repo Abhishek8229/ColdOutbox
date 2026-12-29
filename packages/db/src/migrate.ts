@@ -109,8 +109,9 @@ export function compareHistory(files: readonly MigrationFile[], applied: readonl
  * and domain limits, Compose and resumed messages, plan approval fingerprints,
  * refusal handling), so they must not run on this schema: rolling back to them
  * means restoring the pre-upgrade backup (docs/backup-and-recovery.md).
+ * 58 = migrations 0000 to 0057: 0057 drops the warm-up structures, which the release that added them needs.
  */
-export const SCHEMA_COMPAT_FLOOR = 54;
+export const SCHEMA_COMPAT_FLOOR = 58;
 
 export interface MigrationStatus {
   expected: number;

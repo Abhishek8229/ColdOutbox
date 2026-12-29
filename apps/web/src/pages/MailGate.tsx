@@ -6,17 +6,14 @@ import { EmptyArt } from '../components/protection.tsx';
 /** Mailbox and inbox screens: an explanation for roles without the permission, never a raw refusal. */
 export function MailGate({
   permission,
-  title,
   children,
 }: {
   permission: 'mailboxes.view' | 'inbox.read' | 'deliverability.view';
-  /** The tab title, when the page is not named after the permission's area. */
-  title?: string;
   children: ReactNode;
 }) {
   const { workspace } = useWorkspaceOutlet();
   useDocumentTitle(
-    `${title ?? (permission === 'inbox.read' ? 'Inbox' : permission === 'deliverability.view' ? 'Deliverability' : 'Mailboxes')} · ${workspace.name}`,
+    `${permission === 'inbox.read' ? 'Inbox' : permission === 'deliverability.view' ? 'Deliverability' : 'Mailboxes'} · ${workspace.name}`,
   );
   if (workspace.permissions.includes(permission)) return children;
   return (

@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import type { PlacementOverview } from '@coldoutbox/contracts';
 import {
   AUTH_RESULTS,
-  PLACEMENT_CHOICES,
+  PLACEMENT_FOLDERS,
   PLACEMENT_FOLDER_TEXT,
   TEST_PROVIDERS,
   TEST_PROVIDER_TEXT,
@@ -89,7 +89,7 @@ export function PlacementTestsPage() {
             <Addresses workspaceId={workspace.id} data={data.data} onChange={set} />
             <SendTest workspaceId={workspace.id} data={data.data} onSent={() => void data.refetch()} />
           </div>
-          <PlacementResults workspaceId={workspace.id} data={data.data} onChange={set} />
+          <Results workspaceId={workspace.id} data={data.data} onChange={set} />
         </>
       )}
     </div>
@@ -345,8 +345,7 @@ function SendTest({ workspaceId, data, onSent }: { workspaceId: string; data: Pl
   );
 }
 
-/** The recorded tests with the dialog to record what a person saw. Also shown on the Warm-up page. */
-export function PlacementResults({
+function Results({
   workspaceId,
   data,
   onChange,
@@ -450,7 +449,7 @@ function Observe({
 }) {
   const id = useId();
   const [open, setOpen] = useState(false);
-  const [folder, setFolder] = useState<(typeof PLACEMENT_CHOICES)[number]>('inbox');
+  const [folder, setFolder] = useState<(typeof PLACEMENT_FOLDERS)[number]>('inbox');
   const [provider, setProvider] = useState<(typeof TEST_PROVIDERS)[number]>('google_workspace');
   const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10));
   const [auth, setAuth] = useState({ spf: 'not_checked', dkim: 'not_checked', dmarc: 'not_checked' });
@@ -505,7 +504,7 @@ function Observe({
                 setFolder(e.target.value as typeof folder);
               }}
             >
-              {PLACEMENT_CHOICES.map((f) => (
+              {PLACEMENT_FOLDERS.map((f) => (
                 <option key={f} value={f}>
                   {PLACEMENT_FOLDER_TEXT[f]}
                 </option>

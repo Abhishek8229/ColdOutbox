@@ -38,7 +38,6 @@ export {
   Download as DownloadIcon,
   Ellipsis as MoreIcon,
   Eye as EyeIcon,
-  Flame as WarmupIcon,
   FileSpreadsheet as SpreadsheetIcon,
   FileUp as ImportIcon,
   Funnel as FilterIcon,

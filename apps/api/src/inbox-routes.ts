@@ -116,7 +116,6 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
       q?: string;
       unread?: string;
       lead?: string;
-      warmup?: string;
       cursor?: string;
       limit?: string;
     };
@@ -135,7 +134,6 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
             q: { type: 'string', maxLength: 200 },
             unread: { type: 'string', enum: ['1', '0'] },
             lead: { type: 'string', format: 'uuid' },
-            warmup: { type: 'string', enum: ['1', '0'] },
             cursor: { type: 'string', maxLength: 200 },
             limit: { type: 'string', pattern: '^([1-9]|[1-9][0-9]|100)$' },
           },
@@ -161,7 +159,6 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
           search,
           unreadOnly: q.unread === '1',
           leadId: q.lead ?? null,
-          warmup: q.warmup === '1',
           cursor: decodeCursor(q.cursor),
           limit: limit + 1,
         });
@@ -172,7 +169,7 @@ export function registerInboxRoutes(app: ApiApp, deps: InboxRouteDeps): void {
         return {
           conversations: page.map((r) => toSummary(access.workspaceId, r)),
           nextCursor: rows.length > limit && last ? encodeCursor(last) : null,
-          counts: await inboxCounts(tx, access.workspaceId, readable, q.warmup === '1'),
+          counts: await inboxCounts(tx, access.workspaceId, readable),
           readableMailboxes: mailboxes
             .filter((m) => readableSet.has(m.id))
             .map((m) => ({

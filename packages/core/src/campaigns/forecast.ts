@@ -9,7 +9,6 @@ import {
   todayIn,
   wallTime,
 } from './calendar.ts';
-import { rampAllowanceOn, type Ramp } from '../warmup.ts';
 import { type CampaignLimits, type CampaignSettings, WORKSPACE_DAILY_CEILING, minutesOf } from './settings.ts';
 import { effectiveGlobalLimit } from './global-limits.ts';
 import { windowCapacity } from './pacing.ts';
@@ -71,8 +70,6 @@ export interface ForecastInput {
 }
 
 export interface GlobalForecastLimits {
-  /** Mailbox ID to its warm-up ramp: the day's allowance also caps the mailbox. */
-  ramp?: Record<string, Ramp & { heldAt: number | null }>;
   mailbox?: Record<string, number>;
   domain?: Record<string, number>;
 }
@@ -277,11 +274,7 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
   const shared = input.shared ?? {};
   const own = input.own ?? {};
   const workspaceLimit = Math.min(input.workspaceDaily ?? WORKSPACE_DAILY_CEILING, WORKSPACE_DAILY_CEILING);
-  const globalMailbox = (id: string, date: string) => {
-    const limit = effectiveGlobalLimit('mailbox', input.globalLimits?.mailbox?.[id] ?? null);
-    const ramp = input.globalLimits?.ramp?.[id];
-    return ramp ? Math.min(limit, rampAllowanceOn(ramp, date, ramp.heldAt)) : limit;
-  };
+  const globalMailbox = (id: string) => effectiveGlobalLimit('mailbox', input.globalLimits?.mailbox?.[id] ?? null);
   const globalDomain = (name: string) => effectiveGlobalLimit('domain', input.globalLimits?.domain?.[name] ?? null);
   const launchDate =
     input.launchedAt !== undefined && input.launchedAt !== null ? todayIn(s.timeZone, input.launchedAt) : first;
@@ -409,7 +402,7 @@ export function forecastCampaign(input: ForecastInput): ForecastResult {
     const fits = windowCapacity(settings, close - from);
     for (const b of boxes) {
       const mine = own.mailbox?.[b.id]?.[date] ?? 0;
-      const cap = globalMailbox(b.id, date);
+      const cap = globalMailbox(b.id);
       const room = Math.max(0, cap - (shared.mailbox?.[b.id]?.[date] ?? 0) - mine);
       const limit = Math.max(0, limits.mailboxDaily - mine);
       const hours = Math.max(0, fits - mine);
