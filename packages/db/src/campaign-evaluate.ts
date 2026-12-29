@@ -6,7 +6,10 @@ import {
   approvalBlocker,
   assignVariant,
   blockingFindings,
+  changedDetails,
   checkMessage,
+  readRecipientBasis,
+  recipientDetails,
   decideEligibility,
   decisionApplies,
   draftApprovalState,
@@ -27,8 +30,10 @@ import {
   type DraftApprovalState,
   type EligibilityDecision,
   type QualityFinding,
+  type RecipientBasis,
   type RecipientFacts,
   type SenderFacts,
+  type ShareFacts,
   type SequenceStep,
   type TemplateIssue,
   type Variant,
@@ -42,6 +47,7 @@ import {
   latestMessageDecisions,
   latestPlanDecision,
   planDraftFingerprints,
+  recipientFactsOf,
   senderAssignment,
   senderMailboxes,
   variantAssignments,
@@ -65,6 +71,34 @@ import { mailboxWebsiteLinks } from './website.ts';
  */
 
 export const sha256 = (value: string): string => createHash('sha256').update(value).digest('hex');
+
+/** One digest per meaningful recipient detail. Stored to notice changes; never sent or returned. */
+export const recipientDigests = (leadId: string, facts: ShareFacts): Record<string, string> =>
+  Object.fromEntries(
+    recipientDetails(facts).map((d) => [d.key, sha256(`${leadId}\n${d.key}\n${d.value}`).slice(0, 32)]),
+  );
+
+/**
+ * How an externally written draft's recipient differs from what it was written from, or null. One per
+ * person: their current details are digested once, and only when such a draft exists.
+ */
+function recipientReviewer(r: RecipientRow) {
+  let current: { facts: ShareFacts; digests: Record<string, string>; version: string } | null = null;
+  return (basis: RecipientBasis | null) => {
+    if (!basis) return null;
+    if (!current) {
+      const facts = recipientFactsOf(r);
+      const digests = recipientDigests(r.leadId, facts);
+      current = { facts, digests, version: sha256(JSON.stringify(digests)) };
+    }
+    const { version } = current;
+    if (!basis.fields) return { code: 'recipient_unverified' as const, sample: null, version };
+    const changed = changedDetails(basis.fields, current.digests, recipientDetails(current.facts));
+    return changed.length === 0
+      ? null
+      : { code: 'recipient_changed' as const, sample: changed.join(', ').slice(0, 200), version };
+  };
+}
 
 export interface TemplateState {
   step: SequenceStep;
@@ -418,6 +452,7 @@ export async function evaluate(
     // With a writing method, each person's own draft only; a follow-up without a subject replies under theirs.
     const personal = ctx.settings.writing !== undefined;
     let threadSubject = '';
+    const reviewOf = recipientReviewer(r);
     const steps = ctx.steps.map((step): EvaluatedStep => {
       const rawEdit = editMap.get(`${r.leadId}|${step}`) ?? null;
       const edit = rawEdit && !rawEdit.reverted ? rawEdit : null;
@@ -440,6 +475,7 @@ export async function evaluate(
         used: url !== null && draft.body.includes(url),
         problems: linkProblems,
       };
+      const review = edit ? reviewOf(readRecipientBasis(edit.recipientBasis)) : null;
       const fp = sha256(
         draftFingerprintSource({
           step,
@@ -448,6 +484,7 @@ export async function evaluate(
           recipientEmail: r.email,
           subject: draft.subject,
           body: draft.body,
+          recipientChange: review?.version,
         }),
       );
       let findings: EvaluatedStep['findings'];
@@ -459,7 +496,9 @@ export async function evaluate(
           body: edit.body,
           signature: personal ? ctx.settings.sequence.signature : '',
         });
-        findings = checkMessage(draft.subject, draft.body, { first: step === 'initial' }).map((f) => ({
+        const found = checkMessage(draft.subject, draft.body, { first: step === 'initial' });
+        if (review) found.unshift({ code: review.code, blocking: false, field: 'body', sample: review.sample });
+        findings = found.map((f) => ({
           ...f,
           acknowledged: !f.blocking && ctx.ackKeys.has(ackKey(step, r.leadId, fp, f.code)),
         }));

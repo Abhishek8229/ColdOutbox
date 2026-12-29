@@ -45,7 +45,13 @@ AI help is off unless the operator sets `AI_DRAFTS`, and off for each campaign u
 
 **Checks on the answer.** The prompt marks every value as untrusted data. The answer must be JSON with a subject and a body; it is refused if it contains HTML or images, unfilled placeholders, a link nobody wrote into the campaign, or a claim the inputs do not support (a job opening, a meeting, a referral, funding, congratulations). A refused answer saves nothing.
 
-**Imported External AI answers.** An answer is matched to each person by reference. It is held back as _Check first_ when the person's shared details changed after the batch was prepared, when the greeting names someone else, or when it adds a link the campaign never mentions. It is imported only if you ask for those too, and each draft still needs approval.
+**Imported External AI answers.** An answer is matched to each person by reference. It is held back as _Check first_ when the person's details changed after the batch was prepared, when the greeting names someone else, or when it adds a link the campaign never mentions. It is imported only if you ask for those too, and each draft still needs approval.
+
+**Changed recipient details.** A batch records a one-way digest of every meaningful detail of each person, whether or not it was shared: email address, names, job title, company and its domain, website, industry, category, size, profile link, location and Extra Information. Fields that are never shared by name (contact details, notes, statuses, identifiers and the like) are left out, so ordinary record keeping raises no warning. The digests stay in ColdOutbox and are never in a prompt, an export or a response.
+
+A draft imported from a batch keeps them. When a detail differs, at import or any time later, the draft shows **Recipient details changed** with the names of the changed fields. It cannot be approved or sent until someone ticks _I reviewed this warning_ for that exact version; an earlier approval stops counting and a queued email is held. Another change asks again. Editing the text does not drop the warning. To have it written again, discard the draft and prepare its batch again. Applying a structure or the built-in AI writes from current details.
+
+A batch prepared before digests were recorded cannot be checked, so each of its answers is held as _Check first_ and its draft needs the same review (**Recipient details not verified**). Drafts imported before this check existed are left as they were.
 
 **Versions and approvals.** A generated draft is saved as one more version of that person's draft, with the campaign's signature added, exactly like a hand edit: every earlier approval of it stops counting, it needs approval in every mode, and earlier versions stay in **Earlier versions** with what each AI version was written from. _Write again with AI_ asks again and creates another version. A person can still edit, reject or return to the template.
 

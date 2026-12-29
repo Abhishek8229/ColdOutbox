@@ -762,6 +762,69 @@ p.meta-line {
   color: var(--color-ink-2);
 }
 
+/* On a phone the findings sit under the record's name, not in a narrow third column. */
+@media (max-width: 40rem) {
+  .record {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  .record__body {
+    grid-column: 2;
+  }
+}
+
+.spf {
+  display: grid;
+  gap: var(--space-3xs);
+  min-width: 0;
+}
+
+.spf__usage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3xs) var(--space-xs);
+}
+
+/* One segment per lookup SPF allows; the words beside it carry the count. */
+.spf__meter {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 8px;
+  gap: 2px;
+  color: var(--color-success);
+}
+
+.spf__meter[data-over] {
+  color: var(--color-error);
+}
+
+.spf__meter span {
+  height: 10px;
+  border: var(--rule-hair) solid var(--color-rule-2);
+}
+
+.spf__meter span[data-used] {
+  border-color: currentcolor;
+  background: currentcolor;
+}
+
+.spf__providers {
+  font-size: var(--text-sm);
+}
+
+.spf__tree li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 var(--space-sm);
+  min-width: 0;
+  padding-inline-start: calc(var(--depth, 0) * var(--space-sm));
+}
+
+.spf__tree .cell-mono {
+  overflow-wrap: anywhere;
+}
+
 .domain-health .evidence-split {
   padding-block: var(--space-sm) 0;
 }

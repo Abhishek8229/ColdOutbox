@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   BLOCKLIST_STATES,
   CHECK_STATUSES,
+  SPF_CONFIDENCE,
   FAILURE_CATEGORIES,
   FAILURE_REASONS,
   HEALTH_CHECKS,
@@ -72,12 +73,42 @@ export const confirmOptOutRequest = z.object({ note: z.string().max(300).optiona
 // Deliverability: domain health, blocklists, readiness
 // ---------------------------------------------------------------------------
 
+export const spfDetailView = z.object({
+  confidence: z.enum(SPF_CONFIDENCE),
+  lookups: z.number().int(),
+  lookupLimit: z.number().int(),
+  complete: z.boolean(),
+  circular: z.boolean(),
+  voidLookups: z.number().int(),
+  voidLimit: z.number().int(),
+  providers: z.array(
+    z.object({
+      provider: z.enum(['google', 'microsoft']),
+      authorized: z.boolean(),
+      min: z.number().int(),
+      max: z.number().int(),
+    }),
+  ),
+  includes: z.array(
+    z.object({
+      domain: z.string(),
+      via: z.enum(['include', 'redirect']),
+      depth: z.number().int(),
+      lookups: z.number().int(),
+    }),
+  ),
+  problems: z.array(z.string()),
+});
+export type SpfDetailView = z.infer<typeof spfDetailView>;
+
 export const checkResultView = z.object({
   check: z.enum(HEALTH_CHECKS),
   status: z.enum(CHECK_STATUSES),
   summary: z.string(),
   recommendation: z.string().nullable(),
   records: z.array(z.string()),
+  /** SPF only: what following includes and redirects found. Absent on other checks and on older results. */
+  spf: spfDetailView.optional(),
 });
 export type CheckResultView = z.infer<typeof checkResultView>;
 

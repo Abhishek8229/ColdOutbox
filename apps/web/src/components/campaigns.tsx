@@ -723,7 +723,7 @@ function StepReview({
               edit.mutate(true);
             }}
           >
-            Use the template again
+            {draft.writingMethod ? 'Discard this draft' : 'Use the template again'}
           </button>
         ) : null}
       </div>

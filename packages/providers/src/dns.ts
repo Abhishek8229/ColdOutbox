@@ -11,7 +11,8 @@ import { Resolver } from 'node:dns/promises';
  */
 
 export type MxResult =
-  | { kind: 'mx'; hosts: string[] }
+  /** `count` is the number of records found, when `hosts` lists only the first five. */
+  | { kind: 'mx'; hosts: string[]; count?: number }
   | { kind: 'null_mx' }
   | { kind: 'no_records' }
   | { kind: 'not_found' }
@@ -52,6 +53,7 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
         if (records.length === 1 && (records[0]?.exchange ?? '') === '') return { kind: 'null_mx' };
         return {
           kind: 'mx',
+          count: records.length,
           hosts: records
             .sort((a, b) => a.priority - b.priority)
             .map((r) => r.exchange.toLowerCase())
@@ -83,7 +85,7 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
       try {
         const records = await resolver.resolveTxt(name);
         // A TXT record arrives in 255-byte chunks; joined, as receivers read it.
-        const joined = records.map((chunks) => chunks.join('')).slice(0, 30);
+        const joined = records.map((chunks) => chunks.join('')).slice(0, 100);
         return joined.length === 0 ? { kind: 'none' } : { kind: 'found', records: joined };
       } catch (error) {
         const c = code(error);
@@ -108,6 +110,7 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
  * - anything else: one MX host
  *
  * TXT (S04), for sender domains:
+ * - "spfdeep": SPF with Google's include followed by ten more, one lookup over the limit
  * - "nospf", "nodmarc", "nodkim": that record is absent
  * - "badspf": two SPF records; "p-none": DMARC in monitoring mode
  * - anything else: SPF for Google and Microsoft with ~all, DMARC p=quarantine, a DKIM key
@@ -140,6 +143,13 @@ export function fixtureResolver(): DomainResolver {
       if (name.includes('._domainkey.')) {
         if (name.includes('nodkim')) return Promise.resolve({ kind: 'not_found' });
         return found(['v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAfixture']);
+      }
+      if (name === '_spf.google.com') return found(['v=spf1 ip4:192.0.2.0/24 ip6:2001:db8::/32 ~all']);
+      if (name === 'spf.protection.outlook.com') return found(['v=spf1 ip4:198.51.100.0/24 -all']);
+      if (name.includes('spfdeep')) {
+        if (/^s\d+\./.test(name)) return found(['v=spf1 ip4:203.0.113.0/24 -all']);
+        const more = Array.from({ length: 10 }, (_, i) => `include:s${String(i + 1)}.${name}`).join(' ');
+        return found([`v=spf1 include:_spf.google.com ${more} ~all`]);
       }
       if (name.includes('nospf')) return found(['google-site-verification=fixture']);
       if (name.includes('badspf')) return found(['v=spf1 include:_spf.google.com ~all', 'v=spf1 -all']);

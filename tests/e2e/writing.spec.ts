@@ -7,7 +7,7 @@
  * that it is unavailable. Nothing is sent and no AI request is made.
  */
 import type { Page } from '@playwright/test';
-import { expectAccessible } from './a11y.ts';
+import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
 import { expect, openSection, settle, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
@@ -166,6 +166,51 @@ test.describe('campaign writing methods', () => {
     await expect(page.getByText('Built-in AI is not available right now.')).toBeVisible();
     await expect(page.getByRole('button', { name: /Writing help and research/ })).toBeVisible();
     await page.screenshot({ path: shots('6-builtin-off') });
+  });
+
+  test('an imported draft whose recipient changed since the export waits for review', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('writer-changed'));
+    await expect(page.getByRole('button', { name: /account and sign out$/ })).toBeVisible();
+    const ws = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
+    const lead = await api<{ id: string }>(page, 'POST', `/workspaces/${ws}/leads`, {
+      email: 'rahul@four.example',
+      fields: { firstName: 'Rahul', company: 'Four Labs' },
+    });
+    const made = await api<{ id: string; revision: number }>(page, 'POST', `/workspaces/${ws}/campaigns`, {
+      name: 'Changed details',
+      writingMethod: 'external_ai',
+    });
+    const base = `/workspaces/${ws}/campaigns/${made.id}`;
+    await api(page, 'POST', `${base}/audience`, { expectedRevision: made.revision, addLeadIds: [lead.id] });
+    const current = await api<{ revision: number }>(page, 'GET', base);
+    const batch = await api<{ batch: { id: string; label: string }; recipients: { ref: string }[] }>(
+      page,
+      'POST',
+      `${base}/external/batches`,
+      { batchSize: 1, include: 'initial', expectedRevision: current.revision },
+    );
+    const raw = JSON.stringify({
+      version: 1,
+      batch_id: batch.batch.label,
+      drafts: batch.recipients.map((r) => ({ ref: r.ref, subject: 'Hello', body: 'Hi Rahul,\n\nA short note.' })),
+    });
+    await api(page, 'POST', `${base}/external/batches/${batch.batch.id}/import`, { raw });
+    const stored = await api<{ version: number }>(page, 'GET', `/workspaces/${ws}/leads/${lead.id}`);
+    await api(page, 'PATCH', `/workspaces/${ws}/leads/${lead.id}`, {
+      version: stored.version,
+      fields: { company: 'Elsewhere Works' },
+    });
+
+    await page.goto(`/w/${ws}/campaigns/${made.id}?step=messages&lead=${lead.id}`);
+    await page.getByRole('tab', { name: 'Review and edit' }).click();
+    const notice = page.getByRole('status').filter({ hasText: 'Recipient details changed' });
+    await expect(notice).toContainText('Changed: Company.');
+    await expect(notice).not.toContainText('Elsewhere Works');
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page);
+    await page.screenshot({ path: shots('8-recipient-changed'), fullPage: true });
+    await notice.getByRole('button', { name: 'I reviewed this draft' }).click();
+    await expect(notice).toBeHidden();
   });
 
   test('the dialog and the writer fit a phone @phone-only', async ({ page, google }) => {

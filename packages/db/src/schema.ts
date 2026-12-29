@@ -1756,6 +1756,11 @@ export const campaignDraftEdits = appSchema.table(
     origin: text('origin').$type<(typeof DRAFT_ORIGIN_VALUES)[number]>().notNull().default('manual'),
     /** S07: the AI task that wrote this version, for "information used". */
     aiTaskId: uuid('ai_task_id'),
+    /**
+     * For text from an External AI batch and later edits of it: digests of the recipient's details when
+     * the batch was prepared (recipient-basis.ts), so later changes are noticed. Null otherwise.
+     */
+    recipientBasis: jsonb('recipient_basis').$type<Record<string, unknown>>(),
   },
   (table) => [
     foreignKey({
@@ -1770,6 +1775,11 @@ export const campaignDraftEdits = appSchema.table(
     check(
       'campaign_draft_edits_text_check',
       sql`char_length(${table.subject}) <= 200 and char_length(${table.body}) <= 12000`,
+    ),
+    check(
+      'campaign_draft_edits_basis_check',
+      sql`${table.recipientBasis} is null or (jsonb_typeof(${table.recipientBasis}) = 'object'
+        and octet_length(${table.recipientBasis}::text) <= 65536)`,
     ),
   ],
 );

@@ -1,7 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useRef, useState } from 'react';
+import { useId, useRef, useState, type CSSProperties } from 'react';
 import { Link } from 'react-router';
-import type { DeliverabilityOverview, MailboxReadinessView, SenderDomainView } from '@coldoutbox/contracts';
+import type {
+  CheckResultView,
+  DeliverabilityOverview,
+  MailboxReadinessView,
+  SenderDomainView,
+} from '@coldoutbox/contracts';
 import {
   AUTHENTICATION_EVIDENCE_TEXT,
   BLOCKLIST_ERROR_TEXT,
@@ -431,6 +436,91 @@ function RecordMeter({
   );
 }
 
+/** What following the SPF record found: lookups used, where they go and each provider's share. */
+function SpfLookups({ spf }: { spf: NonNullable<CheckResultView['spf']> }) {
+  const { lookups, lookupLimit: limit } = spf;
+  const over = spf.circular || lookups > limit;
+  const usage = spf.circular
+    ? `over the limit of ${n(limit)}: a circular include never ends`
+    : !spf.complete
+      ? `at least ${n(lookups)} of ${n(limit)}`
+      : over
+        ? `${n(lookups)} of ${n(limit)}, ${n(lookups - limit)} over the limit`
+        : `${n(lookups)} of ${n(limit)}, ${n(limit - lookups)} spare`;
+  // A problem already named in the summary is not repeated on its own.
+  const problems = spf.problems.length > 1 ? spf.problems : [];
+  return (
+    <div className="spf">
+      <p className="spf__usage">
+        <span className="spf__meter" aria-hidden="true" data-over={over || undefined}>
+          {Array.from({ length: limit }, (_, i) => (
+            <span key={i} data-used={spf.circular || i < lookups || undefined} />
+          ))}
+        </span>
+        <span>
+          <strong>DNS lookups:</strong> {usage}.
+        </span>
+      </p>
+      <ul className="spf__providers plain-list">
+        {spf.providers.map((p) => (
+          <li key={p.provider}>
+            {providerLabel(p.provider)}:{' '}
+            {!p.authorized
+              ? spf.complete
+                ? 'not authorized by this record.'
+                : 'not found in the parts that could be read.'
+              : p.min === p.max
+                ? `matched after ${plural(p.max, 'lookup', 'lookups')}.`
+                : `matched after ${n(p.min)} to ${n(p.max)} lookups.`}
+          </li>
+        ))}
+      </ul>
+      {spf.voidLookups > 0 ? (
+        <p className="faint">
+          Lookups that found nothing: {n(spf.voidLookups)}. SPF allows {n(spf.voidLimit)}.
+        </p>
+      ) : null}
+      {spf.includes.length > 0 || problems.length > 0 ? (
+        <details className="disclosure">
+          <summary>Where the lookups go</summary>
+          <div className="disclosure__body">
+            {spf.includes.length > 0 ? (
+              <ul className="spf__tree plain-list">
+                {spf.includes.map((i, index) => (
+                  // The same include can appear twice; its position in the record tells them apart.
+                  <li key={`${String(index)}:${i.domain}`} style={{ '--depth': i.depth - 1 } as CSSProperties}>
+                    <span className="cell-mono">
+                      {i.via === 'include' ? 'include:' : 'redirect='}
+                      {i.domain}
+                    </span>
+                    <span className="faint">{plural(i.lookups, 'lookup', 'lookups')}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {problems.length > 0 ? (
+              <>
+                <p>
+                  <strong>Everything found</strong>
+                </p>
+                <ul>
+                  {problems.map((text) => (
+                    <li key={text}>{text}</li>
+                  ))}
+                </ul>
+              </>
+            ) : null}
+            <p className="faint">
+              Counted for a server the record does not list, which is the most any message needs. Which server sends a
+              message is not known in advance.
+            </p>
+          </div>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 function DomainHealthCard({
   domain: d,
   workspaceId,
@@ -493,11 +583,20 @@ function DomainHealthCard({
             <CheckIcon status={c?.status ?? 'not_checked'} />
             <div className="record__name">
               <abbr title={CHECK_LABELS[key].meaning}>{CHECK_LABELS[key].name}</abbr>
-              {c ? <CheckBadge status={c.status} /> : <Badge tone="muted">Not checked</Badge>}
+              {c?.spf?.confidence === 'potential' ? (
+                <Badge tone="warn">Potential problem</Badge>
+              ) : c?.spf?.confidence === 'inconclusive' ? (
+                <Badge tone="muted">Inconclusive</Badge>
+              ) : c ? (
+                <CheckBadge status={c.status} />
+              ) : (
+                <Badge tone="muted">Not checked</Badge>
+              )}
             </div>
             <div className="record__body">
               <p>{c ? c.summary : CHECK_LABELS[key].meaning}</p>
               {c?.recommendation ? <p className="record__next">Next step: {c.recommendation}</p> : null}
+              {c?.spf ? <SpfLookups spf={c.spf} /> : null}
               {c && c.records.length > 0 ? (
                 <details className="records disclosure">
                   <summary>Published value{c.records.length === 1 ? '' : 's'}</summary>

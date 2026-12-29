@@ -1,3 +1,4 @@
+import { readRecipientDigests } from './recipient-basis.ts';
 import type { SequenceStep } from '../leads/followups.ts';
 import { AI_FACT_FIELDS, type AiFactField } from './fact-fields.ts';
 import { nameKey } from '../leads/text.ts';
@@ -641,11 +642,17 @@ export interface BatchSnapshotPerson {
   values: SharedValue[];
   /** Follow-up-only batches that include it: the initial email the prompt showed, unshared details removed. */
   initial: StructureStep | null;
+  /**
+   * A digest of every meaningful detail when prepared, shared or not (recipient-basis.ts). Kept here
+   * only; never part of the prompt. Absent in older batches.
+   */
+  basis?: Record<string, string>;
 }
 
 /**
  * What one External AI batch shared, exactly as prepared: the selection and, per person in batch
- * order, only the checked values that went into the prompt. Nothing excluded is ever stored.
+ * order, only the checked values that went into the prompt. No excluded value is stored: for change
+ * detection each person also carries one-way digests of their details.
  */
 export interface BatchSnapshot {
   v: 1;
@@ -687,9 +694,11 @@ export function readBatchSnapshot(value: unknown): BatchSnapshot | null {
       ];
     });
     const i = x.initial as Record<string, unknown> | null | undefined;
+    const basis = readRecipientDigests(x.basis);
     people.push({
       leadId: x.leadId,
       values,
+      ...(basis ? { basis } : {}),
       // A batch prepared before sharing the first email was a choice never carries it again.
       initial:
         o.earlier === true && i && typeof i === 'object'

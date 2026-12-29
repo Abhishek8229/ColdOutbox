@@ -4,6 +4,7 @@ import { useBlocker, useSearchParams } from 'react-router';
 import type {
   CampaignDetail,
   DraftStepView,
+  DraftView,
   ExternalBatchDetail,
   DraftProblemView,
   ExternalBatchView,
@@ -17,6 +18,7 @@ import {
   WEBSITE_LINK_PLACEHOLDER,
   WRITING_METHOD_TEXT,
   adaptStructure,
+  isRecipientWarning,
   fieldProblems,
   planBatches,
   withWebsiteLink,
@@ -27,6 +29,7 @@ import {
   type WritingSettings,
 } from '@coldoutbox/core';
 import {
+  acknowledgeWarning,
   applyStructure,
   createExternalBatch,
   editDraft,
@@ -972,6 +975,19 @@ function RecipientWriter({ detail, writing, canEdit, ensureSaved, settings }: Pe
               })}
             </div>
             <StepMeta s={s} />
+            <RecipientReview
+              workspaceId={workspaceId}
+              campaignId={detail.id}
+              draft={draft.data}
+              s={s}
+              canEdit={canEdit}
+              unsaved={dirty}
+              onChanged={() => {
+                setLocal(null);
+                void draft.refetch();
+                refreshAll();
+              }}
+            />
             {s.problems && s.problems.length > 0 ? (
               <ProblemList problems={s.problems} fixFor={goFix} title="Saved version: fix these before approval" />
             ) : null}
@@ -1146,6 +1162,83 @@ function RecipientWriter({ detail, writing, canEdit, ensureSaved, settings }: Pe
       >
         <p>This draft has changes that are not saved. Save it first to keep them.</p>
       </ConfirmDialog>
+    </div>
+  );
+}
+
+/** An externally written draft whose recipient changed: review it against the current details, or discard it. */
+function RecipientReview({
+  workspaceId,
+  campaignId,
+  draft,
+  s,
+  canEdit,
+  unsaved,
+  onChanged,
+}: {
+  workspaceId: string;
+  campaignId: string;
+  draft: DraftView;
+  s: DraftStepView;
+  canEdit: boolean;
+  unsaved: boolean;
+  onChanged: () => void;
+}) {
+  const finding = s.findings.find((f) => isRecipientWarning(f.code) && !f.acknowledged);
+  const review = useMutation({
+    mutationFn: (code: string) =>
+      acknowledgeWarning(workspaceId, campaignId, {
+        step: s.step,
+        leadId: s.ackTarget.leadId,
+        fingerprint: s.ackTarget.fingerprint,
+        code,
+      }),
+    onSuccess: onChanged,
+  });
+  const discard = useMutation({
+    mutationFn: () =>
+      editDraft(workspaceId, campaignId, draft.lead.id, s.step, { fingerprint: s.fingerprint, revert: true }),
+    onSuccess: onChanged,
+  });
+  if (!finding) return null;
+  const error = review.error ?? discard.error;
+  return (
+    <div className="notice notice--warn stack stack--tight" role="status">
+      <p>
+        <strong>{finding.label}.</strong> {finding.sample ? `Changed: ${finding.sample}. ` : ''}
+        {finding.explanation}
+      </p>
+      <p className="faint">
+        It cannot be approved or sent until someone reviews it. To have it written again, discard it and prepare its
+        batch again.
+      </p>
+      <div className="actions">
+        {draft.can.approve ? (
+          <button
+            type="button"
+            className="btn btn--secondary btn--small"
+            disabled={unsaved || review.isPending}
+            onClick={() => {
+              review.mutate(finding.code);
+            }}
+          >
+            I reviewed this draft
+          </button>
+        ) : null}
+        {canEdit ? (
+          <button
+            type="button"
+            className="btn btn--ghost btn--small"
+            disabled={unsaved || discard.isPending}
+            onClick={() => {
+              discard.mutate();
+            }}
+          >
+            Discard this draft
+          </button>
+        ) : null}
+      </div>
+      {error ? <ErrorNotice error={error} /> : null}
     </div>
   );
 }
