@@ -5,7 +5,7 @@
  */
 import type { Page } from '@playwright/test';
 import { expectAccessible } from './a11y.ts';
-import { expect, openSection, settle, signInAs, test } from './fixtures.ts';
+import { createDraft, expect, openSection, settle, signInAs, test } from './fixtures.ts';
 import { connectThroughUi, openMailboxes, unique } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
@@ -19,12 +19,10 @@ test('schedule shows none, one or several senders and follows the choice @deskto
   await page.getByRole('button', { name: 'Create campaign' }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel(/Campaign name/).fill('Schedule senders');
-  await dialog.getByRole('button', { name: 'Create draft' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Schedule senders' })).toBeVisible();
+  await createDraft(page, 'Schedule senders');
   const base = page.url().split('?')[0] ?? '';
   const panel = page.locator('.schedule-senders');
 
-  await settle(page);
   await page.goto(`${base}?step=schedule`);
   await expect(panel.getByRole('heading', { name: 'No senders selected' })).toBeVisible();
   await panel.getByRole('button', { name: 'Select senders' }).click();
@@ -133,8 +131,7 @@ test('sending patterns, live figures, capacity notes and the preview in both mod
   await page.getByRole('button', { name: 'Create campaign' }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel(/Campaign name/).fill('Patterns');
-  await dialog.getByRole('button', { name: 'Create draft' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Patterns' })).toBeVisible();
+  await createDraft(page, 'Patterns');
   const id = /campaigns\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
   // Audience, one sender and a schedule starting tomorrow (UTC), set through the API with synthetic data.
   const c0 = await api<{ revision: number }>(page, 'GET', `/workspaces/${ws}/campaigns/${id}`);

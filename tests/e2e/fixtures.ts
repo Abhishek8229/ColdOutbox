@@ -91,6 +91,17 @@ export async function settle(page: Page, quietMs = 300, timeoutMs = 15_000): Pro
     else if (Date.now() - quietSince >= quietMs) return;
   }
 }
+/**
+ * Creates the draft from the open "Create campaign" dialog and waits for the step it opens, Audience, to load.
+ * The heading shows as soon as the campaign is read, while the audience is still being requested, and a test
+ * that then goes to another address cancels that request, which the problem collector reports.
+ */
+export async function createDraft(page: Page, name: string): Promise<void> {
+  await page.getByRole('dialog').getByRole('button', { name: 'Create draft' }).click();
+  await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
+  await expect(page.getByLabel('Audience summary')).toBeVisible();
+  await settle(page);
+}
 export async function preparePage(page: Page, baseURL: string, problems: string[], expected: RegExp[] = []) {
   const origin = new URL(baseURL).origin;
   trackInFlight(page);

@@ -6,7 +6,7 @@
  */
 import type { CampaignRun } from '@coldoutbox/contracts';
 import type { Page } from '@playwright/test';
-import { expect, openSection, signInAs, test } from './fixtures.ts';
+import { createDraft, expect, openSection, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 const SENDING = /\/api\/v1\/workspaces\/[^/]+\/campaigns\/[^/]+\/sending(\?readiness=none)?$/;
@@ -18,8 +18,7 @@ async function createCampaign(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Create campaign' }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel(/Campaign name/).fill('Held messages');
-  await dialog.getByRole('button', { name: 'Create draft' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Held messages' })).toBeVisible();
+  await createDraft(page, 'Held messages');
 }
 
 test('apply approvals confirms the exact messages and survives a failed refresh @desktop-only', async ({
