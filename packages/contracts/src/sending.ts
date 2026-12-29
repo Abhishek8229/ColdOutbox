@@ -100,7 +100,12 @@ export const campaignRun = z.object({
   workspaceStopped: z.boolean(),
   readiness: z.object({
     ready: z.number().int(),
+    /** Exactly what a launch would queue: new people's steps plus the held messages it puts back. */
     messages: z.number().int(),
+    refreshMessages: z.number().int(),
+    refreshPeople: z.number().int(),
+    /** Identifies that exact set; sent back as `confirmPlan`. */
+    planDigest: z.string(),
     alreadyLaunched: z.number().int(),
     claimedElsewhere: z.number().int(),
     blockers: z.array(z.string()),
@@ -119,11 +124,16 @@ export const campaignRun = z.object({
   }),
 });
 export type CampaignRun = z.infer<typeof campaignRun>;
+/** The same view as polled with `readiness=none`: the recipients are not checked, so launching is not offered. */
+export const campaignStatus = campaignRun.extend({ readiness: campaignRun.shape.readiness.nullable() });
+export type CampaignStatus = z.infer<typeof campaignStatus>;
 
 export const launchRequest = z.object({
   expectedRevision: z.number().int().min(1),
   /** The number of people the person saw and confirmed. A different number refuses the launch. */
   confirmPeople: z.number().int().min(0),
+  /** The `planDigest` that was confirmed. Required when held messages would be put back. */
+  confirmPlan: z.string().max(64).optional(),
 });
 export const launchResult = z.object({ added: z.number().int(), refreshed: z.number().int(), run: campaignRun });
 export const runActionRequest = z.object({ note: z.string().max(300).optional() });

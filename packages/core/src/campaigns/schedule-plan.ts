@@ -247,7 +247,13 @@ export interface BacklogItem {
   dueAt: number;
   /** Follow-ups never move earlier than their current time (it is at or after their eligible time). */
   followUp: boolean;
+  /** Waiting for a retry after nothing was submitted: a provider's retry time is never shortened. */
+  retrying?: boolean;
 }
+
+/** The earliest a re-plan may put an item whose time is still ahead. */
+const notEarlierThan = (it: BacklogItem, now: number) =>
+  (it.followUp || it.retrying) && it.dueAt > now ? it.dueAt : -Infinity;
 
 export interface BacklogInput {
   settings: CampaignSettings;
@@ -301,7 +307,8 @@ export function recoveryPeriods(settings: CampaignSettings, now: number, chunk =
  * waits in order at the next period's opening ('replan_pending'), where the worker continues: there is
  * no horizon after which messages are left behind. Past the campaign's last sending day they are
  * reported as ended. Only instants change: no message is created, resent or moved to another mailbox,
- * follow-ups never move earlier, and running it again with the same inputs changes nothing further.
+ * follow-ups and pending retries never move earlier, and running it again with the same inputs changes
+ * nothing further.
  */
 export function replanBacklog(input: BacklogInput): BacklogResult {
   const { settings, now } = input;
@@ -359,8 +366,7 @@ export function replanBacklog(input: BacklogInput): BacklogResult {
         return;
       }
       const planned = laid[i];
-      const notBefore = it.followUp && it.dueAt > now ? it.dueAt : -Infinity;
-      const at = planned === undefined ? Infinity : Math.max(planned, notBefore, prev + gap);
+      const at = planned === undefined ? Infinity : Math.max(planned, notEarlierThan(it, now), prev + gap);
       if (at >= period.close) {
         leftover.push(it);
         return;
@@ -374,7 +380,7 @@ export function replanBacklog(input: BacklogInput): BacklogResult {
   if (carry.length > 0 && after) {
     // Continue in the next run, in order, at the next opening (a millisecond apart only to keep the order).
     carry.forEach((it, i) => {
-      const at = Math.max(after.from + i, it.followUp ? it.dueAt : -Infinity);
+      const at = Math.max(after.from + i, notEarlierThan(it, now));
       if (at !== it.dueAt) changes.push({ id: it.id, dueAt: at, reason: 'replan_pending' });
     });
   } else if (carry.length > 0) for (const it of carry) ended.push(it.id);

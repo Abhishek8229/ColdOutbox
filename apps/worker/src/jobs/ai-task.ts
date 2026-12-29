@@ -28,7 +28,10 @@ import {
   getCampaign,
   insertEdit,
   insertReplyLabel,
+  allWorkspaceIds,
+  labelInputDigest,
   labelTarget,
+  openAiTaskIds,
   recordActivity,
   setAiCredentialStatus,
   updateAiTask,
@@ -75,6 +78,11 @@ import { JobFailure } from './diagnostic-run.ts';
  * an unknown outcome keeps it reserved (and the cost held) until the result
  * is read or an owner closes the request. The provider's actual cost is
  * recorded on the operator's budget, apart from the user's units.
+ *
+ * Nothing is submitted unless the input built now has the digest of the input
+ * the person reviewed. A task already at the provider is read and settled
+ * whatever happened to its person or campaign since; a result that may no
+ * longer be used is withheld.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -102,6 +110,7 @@ type Prepared =
       action: 'submit' | 'poll';
       task: AiTaskRow;
       provider: AiTextProvider;
+      /** Empty when only reading a result: nothing is sent then. */
       prompt: string;
       draft: DraftRequest | null;
       label: LabelRequest | null;
@@ -121,6 +130,40 @@ const pause = (ms: number, signal: AbortSignal) =>
       { once: true },
     );
   });
+
+/** The record column holds 32 KB: long values are shortened in the record only, never in what is sent. */
+function storedSummary(summary: Record<string, unknown>): Record<string, unknown> {
+  let out = summary;
+  for (let max = 2_048; max >= 8 && Buffer.byteLength(JSON.stringify(out, null, 1)) > 30_000; max /= 2)
+    out = JSON.parse(
+      JSON.stringify(summary, (key, value: unknown) =>
+        typeof value === 'string' && key !== 'inputDigest' && value.length > max
+          ? `${Array.from(value).slice(0, max).join('')}…`
+          : value,
+      ),
+    ) as Record<string, unknown>;
+  return out;
+}
+
+/**
+ * Queue again the tasks whose job is gone (stuck by an earlier release, or a job that ran out of retries), so
+ * each is read and settled, or held as unknown. Nothing is resubmitted: the handler only ever reads a
+ * submitted task and marks an interrupted one unknown.
+ */
+export async function requeueOpenAiTasks(
+  deps: { db: Database; boss: PgBoss },
+  olderThanSeconds: number,
+): Promise<number> {
+  const workspaces = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => allWorkspaceIds(tx));
+  let queued = 0;
+  for (const workspaceId of workspaces)
+    queued += await withDbContext(deps.db, { workspaceId }, async (tx) => {
+      const ids = await openAiTaskIds(tx, workspaceId, olderThanSeconds);
+      for (const taskId of ids) await enqueueAiTask(tx, deps.boss, { workspaceId, taskId });
+      return ids.length;
+    });
+  return queued;
+}
 
 export function createAiTaskHandler(deps: AiTaskDeps) {
   const { db, ai, logger } = deps;
@@ -184,6 +227,13 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
       });
   };
 
+  /** A provider task that can no longer be read here: held as unknown, so an owner can close it. */
+  const strand = async (tx: Transaction, task: AiTaskRow, code: AiFailure) => {
+    if (task.status !== 'submitted') return;
+    await updateAiTask(tx, task.workspaceId, task.id, { status: 'unknown', errorCode: code, finished: true });
+    await holdUnit(tx, task);
+  };
+
   /** Everything needed to call or poll the provider, read inside the workspace. */
   const prepare = (workspaceId: string, taskId: string): Promise<Prepared> =>
     withDbContext(db, { workspaceId }, async (tx): Promise<Prepared> => {
@@ -213,6 +263,7 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
       }
       if (hosted ? ai.hosted.mode === 'off' : ai.mode === 'off') {
         if (!poll) await fail(tx, task, 'ai_off');
+        else await strand(tx, task, 'ai_off');
         return { action: 'none' };
       }
       // Reply labels never spend drafting units.
@@ -226,13 +277,8 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
         const row = await getAiCredential(tx, workspaceId, 'wiro');
         if (!row || !ai.keyring) {
           if (!poll) await fail(tx, task, 'credential_missing');
-          else if (task.status === 'submitted')
-            // The key was removed while the provider was writing: its result cannot be read. Never another key.
-            await updateAiTask(tx, workspaceId, task.id, {
-              status: 'unknown',
-              errorCode: 'credential_revoked',
-              finished: true,
-            });
+          // The key was removed while the provider was writing: its result cannot be read. Never another key.
+          else await strand(tx, task, 'credential_revoked');
           return { action: 'none' };
         }
         try {
@@ -245,12 +291,19 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
         if (!credential) {
           await setAiCredentialStatus(tx, workspaceId, 'wiro', 'key_unreadable');
           if (!poll) await fail(tx, task, 'credential_unreadable');
+          else await strand(tx, task, 'credential_unreadable');
           return { action: 'none' };
         }
       }
       const provider = providerFor(task.payer, credential);
       if (!provider || provider.name !== task.provider) {
         if (!poll) await fail(tx, task, 'payer_unavailable');
+        else await strand(tx, task, 'interrupted');
+        return { action: 'none' };
+      }
+      // The model is part of what was confirmed: a server model changed since then is never sent to.
+      if (!poll && provider.external && task.model !== (hosted ? ai.hosted.model : ai.model)) {
+        await fail(tx, task, 'input_changed');
         return { action: 'none' };
       }
       let draft: DraftRequest | null = null;
@@ -258,6 +311,10 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
       let prompt: string;
       let initialSubject = '';
       let signature = '';
+      // A submitted task is only read: whether its person can still get a draft is decided with the result.
+      if (poll) return { action: 'poll', task, provider, prompt: '', draft, label, initialSubject, signature };
+      // What the person reviewed. A task queued before digests were kept has none and is never sent.
+      const confirmed = task.inputSummary?.inputDigest;
       if (task.kind === 'draft') {
         if (!task.campaignId || !task.leadId || !task.step) {
           await fail(tx, task, 'not_eligible');
@@ -270,47 +327,70 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
           step: task.step,
         });
         if (!built.ok) {
-          if (!poll) await fail(tx, task, 'not_eligible');
+          await fail(tx, task, 'not_eligible');
+          return { action: 'none' };
+        }
+        if (confirmed !== built.value.inputDigest || task.baseFingerprint !== built.value.fingerprint) {
+          await fail(tx, task, 'input_changed');
           return { action: 'none' };
         }
         draft = built.value.request;
         prompt = buildDraftPrompt(draft);
         initialSubject = built.value.initialSubject;
         signature = built.value.ctx.settings.sequence.signature;
-        if (!poll)
-          await updateAiTask(tx, workspaceId, task.id, {
-            inputSummary: { ...built.value.summary, provider: provider.name, model: task.model },
-          });
+        await updateAiTask(tx, workspaceId, task.id, {
+          inputSummary: storedSummary({
+            ...built.value.summary,
+            provider: provider.name,
+            model: task.model,
+            inputDigest: confirmed,
+          }),
+        });
       } else {
         const target = task.messageId ? await labelTarget(tx, workspaceId, task.messageId) : null;
         const settings = await getAiSettings(tx, workspaceId);
         if (!target || target.direction !== 'inbound' || target.autoKind !== null || !settings.replySuggestions) {
-          if (!poll) await fail(tx, task, 'not_eligible');
+          await fail(tx, task, 'not_eligible');
           return { action: 'none' };
         }
         if (provider.external && !ai.externalMailboxContent) {
-          if (!poll) await fail(tx, task, 'content_not_cleared');
+          await fail(tx, task, 'content_not_cleared');
+          return { action: 'none' };
+        }
+        if (confirmed !== labelInputDigest(target)) {
+          await fail(tx, task, 'input_changed');
           return { action: 'none' };
         }
         let text = '';
+        let unreadable = Boolean(target.bodySealed);
         if (target.bodySealed && target.bodyKeyId && deps.mailKeyring) {
           try {
             text = deps.mailKeyring.openText(
               target.bodySealed,
               sealingContext.body(workspaceId, target.mailboxId, target.providerMessageId),
             );
+            unreadable = false;
           } catch {
             text = '';
           }
         }
+        // A body that cannot be opened is not the reply the person reviewed.
+        if (unreadable) {
+          await fail(tx, task, 'input_changed');
+          return { action: 'none' };
+        }
         label = { subject: target.subject, text };
         prompt = buildLabelPrompt(label);
-        if (!poll)
-          await updateAiTask(tx, workspaceId, task.id, {
-            inputSummary: { reply: 'subject and text of one reply', provider: provider.name, model: task.model },
-          });
+        await updateAiTask(tx, workspaceId, task.id, {
+          inputSummary: {
+            reply: 'subject and text of one reply',
+            provider: provider.name,
+            model: task.model,
+            inputDigest: confirmed,
+          },
+        });
       }
-      if (!poll && hosted) {
+      if (hosted) {
         const slot = await budgetStart(tx, { taskId: task.id, workspaceId, concurrency: ai.hosted.concurrency });
         if (slot === 'busy') return { action: 'busy' };
         if (slot !== 'ok') {
@@ -318,9 +398,9 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
           return { action: 'none' };
         }
       }
-      if (!poll) await updateAiTask(tx, workspaceId, task.id, { status: 'running', started: true, attempt: true });
+      await updateAiTask(tx, workspaceId, task.id, { status: 'running', started: true, attempt: true });
       return {
-        action: poll ? 'poll' : 'submit',
+        action: 'submit',
         task,
         provider,
         prompt,
@@ -341,8 +421,13 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
       if (task.kind === 'reply_label') {
         const label = parseLabelOutput(text);
         const target = task.messageId ? await labelTarget(tx, ws, task.messageId) : null;
-        if (!label || !target) {
-          await fail(tx, task, 'invalid_output');
+        if (!label) {
+          await fail(tx, task, 'invalid_output', costMicros);
+          return;
+        }
+        // Read after the reply was removed or suggestions were turned off: the suggestion is withheld.
+        if (!target || !(await getAiSettings(tx, ws)).replySuggestions) {
+          await fail(tx, task, 'not_eligible', costMicros);
           return;
         }
         await insertReplyLabel(tx, {
@@ -357,18 +442,11 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
         await updateAiTask(tx, ws, task.id, { status: 'succeeded', resultLabel: label, costUsd, finished: true });
         return;
       }
-      if (!p.draft || !task.campaignId || !task.leadId || !task.step) {
+      if (!task.campaignId || !task.leadId || !task.step) {
         await fail(tx, task, 'not_eligible', costMicros);
         return;
       }
-      // An empty or invalid answer is not a usable draft: the person's unit is returned.
-      const parsed = parseDraftOutput(text, p.draft);
-      if (!parsed.ok) {
-        await updateAiTask(tx, ws, task.id, { costUsd });
-        await fail(tx, task, 'invalid_output', costMicros);
-        return;
-      }
-      // Lock the campaign, then check nothing the person reviewed changed while the draft was written.
+      // Lock the campaign, then check the draft may still be used and nothing the person reviewed changed.
       const campaign = await getCampaign(tx, ws, task.campaignId, { lock: true });
       const built = campaign
         ? await buildDraftInput(tx, {
@@ -378,7 +456,20 @@ export function createAiTaskHandler(deps: AiTaskDeps) {
             step: task.step,
           })
         : null;
-      if (!campaign || !built?.ok || (task.baseFingerprint && built.value.fingerprint !== task.baseFingerprint)) {
+      // The provider did the work: a result that cannot be used records its cost and returns the unit.
+      if (!campaign || !built?.ok) {
+        await updateAiTask(tx, ws, task.id, { costUsd });
+        await fail(tx, task, 'not_eligible', costMicros);
+        return;
+      }
+      // An empty or invalid answer is not a usable draft: the person's unit is returned.
+      const parsed = parseDraftOutput(text, p.draft ?? built.value.request);
+      if (!parsed.ok) {
+        await updateAiTask(tx, ws, task.id, { costUsd });
+        await fail(tx, task, 'invalid_output', costMicros);
+        return;
+      }
+      if (task.baseFingerprint && built.value.fingerprint !== task.baseFingerprint) {
         await updateAiTask(tx, ws, task.id, { costUsd });
         await fail(tx, task, 'campaign_changed', costMicros);
         return;

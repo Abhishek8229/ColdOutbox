@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { activityReason, retryDelaySeconds, sealingContext, type SyncError } from '@coldoutbox/core';
+import { activityReason, retryDelaySeconds, sealingContext, type AutoHeaders, type SyncError } from '@coldoutbox/core';
 import {
   acquireSyncLease,
   claimScheduledSync,
@@ -32,7 +32,16 @@ import {
 import { SealError, type Logger, type MailboxSettings } from '@coldoutbox/runtime';
 import { syncGmail } from '../mail/gmail-sync.ts';
 import { syncGraph } from '../mail/graph-sync.ts';
-import { LEASE_SECONDS, SyncStopped, commit, mapLimit, seal, timeLeft, type SyncContext } from '../mail/pipeline.ts';
+import {
+  LEASE_SECONDS,
+  SyncStopped,
+  commit,
+  mapLimit,
+  recordFilledSignal,
+  seal,
+  timeLeft,
+  type SyncContext,
+} from '../mail/pipeline.ts';
 import { JobFailure } from './diagnostic-run.ts';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -68,26 +77,33 @@ function syncErrorOf(error: unknown): SyncError {
   return 'unexpected';
 }
 
-/** Fetch bodies of kept messages still waiting for one (linked reviews, earlier failures). */
+/**
+ * Fetch bodies of kept messages still waiting for one (linked reviews, earlier failures) and apply the signal
+ * rules to them. Always handles one batch; returns true when time ran out with some possibly still waiting.
+ */
 async function fillBodies(
   ctx: SyncContext,
-  fetch: (
-    id: string,
-  ) => Promise<{ body: { text: string; truncated: boolean } | null; headers: RefreshedHeaders | null }>,
-) {
-  while (timeLeft(ctx)) {
+  fetch: (id: string) => Promise<{
+    body: { text: string; truncated: boolean } | null;
+    headers: RefreshedHeaders | null;
+    autoHeaders: AutoHeaders | null;
+  }>,
+): Promise<boolean> {
+  for (;;) {
     const waiting = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, (tx) =>
       pendingBodies(tx, ctx.workspaceId, ctx.mailboxId, BODY_BATCH),
     );
-    if (waiting.length === 0) return;
+    if (waiting.length === 0) return false;
     const bodies = await mapLimit(waiting, 4, async (w) => ({ w, got: await fetch(w.providerMessageId) }));
     await commit(ctx, async (tx) => {
       for (const { w, got } of bodies) {
         const sealed = seal(ctx, w.providerMessageId, got.body);
         await saveBody(tx, ctx.workspaceId, w.id, sealed === 'none' || sealed === null ? null : sealed, got.headers);
+        await recordFilledSignal(ctx, tx, w.id, { text: got.body?.text ?? null, autoHeaders: got.autoHeaders });
       }
     });
-    if (waiting.length < BODY_BATCH) return;
+    if (waiting.length < BODY_BATCH) return false;
+    if (!timeLeft(ctx)) return true;
   }
 }
 
@@ -188,16 +204,17 @@ export async function runMailboxSync(
   };
 
   try {
-    const more =
+    const unread =
       mailbox.provider === 'google'
         ? await syncGmail(ctx, session as GmailSession, state)
         : await syncGraph(ctx, session as GraphSession, state);
-    await fillBodies(ctx, async (id) => {
+    const unfilled = await fillBodies(ctx, async (id) => {
       if (mailbox.provider === 'google') {
         const gmail = session as GmailSession;
         const meta = await gmail.getMetadata(id);
         return {
           body: meta ? await gmail.getBody(id) : null,
+          autoHeaders: meta?.autoHeaders ?? null,
           headers: meta
             ? {
                 to: meta.to.map((a) => a.address),
@@ -213,10 +230,19 @@ export async function runMailboxSync(
       return {
         body: d?.body ?? null,
         headers: d?.headers ? { ...d.headers, inReplyTo: d.inReplyTo, references: d.references } : null,
+        autoHeaders: d?.autoHeaders ?? null,
       };
     });
+    const more = unread || unfilled;
     await withDbContext(db, { workspaceId }, async (tx) => {
-      await finishSyncRun(tx, workspaceId, mailboxId, leaseId, { ok: true }, more ? 0 : settings.syncMinutes * 60);
+      await finishSyncRun(
+        tx,
+        workspaceId,
+        mailboxId,
+        leaseId,
+        { ok: true, more },
+        more ? 0 : settings.syncMinutes * 60,
+      );
       if (more) await enqueueMailboxSync(tx, deps.boss, workspaceId, mailboxId, { startAfterSeconds: 1 });
     });
     if (deps.afterSync) {

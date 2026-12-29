@@ -19,7 +19,8 @@ import { nameKey, sameFact, truncate } from './text.ts';
  * - When both have a value and they differ, that is a conflict. The default
  *   keeps the existing value; a person can choose, per field, to use the
  *   file's value instead. Either way the conflict is reported.
- * - Notes are never replaced: a different note is appended.
+ * - Notes are never replaced or cut: a different note is appended whole, or, when it does not fit,
+ *   not at all, and the plan says so.
  * - Tags, sources and custom fields only grow. History keeps the strongest
  *   state, so a refusal or an earlier send is never lost.
  */
@@ -55,6 +56,8 @@ export interface MergePlan {
   /** Extra Information fields not added because the lead's limit (100 fields, 100,000 characters) is reached. */
   skipped: string[];
   notesAppended: boolean;
+  /** The incoming note that did not fit after the existing notes, or null. */
+  notesNotAppended: string | null;
   changed: boolean;
 }
 
@@ -71,6 +74,7 @@ export function planMerge(existing: LeadRecord, incoming: LeadCandidate, policy:
     conflicts: [],
     skipped: [],
     notesAppended: false,
+    notesNotAppended: null,
     changed: false,
   };
 
@@ -86,8 +90,12 @@ export function planMerge(existing: LeadRecord, incoming: LeadCandidate, policy:
     if (sameFact(current, next)) continue;
     if (field === 'notes') {
       if (current.includes(next)) continue;
-      plan.values.notes = truncate(`${current}\n\n${next}`, NOTES_MAX).value;
-      plan.notesAppended = true;
+      const joined = `${current}\n\n${next}`;
+      if (truncate(joined, NOTES_MAX).truncated) plan.notesNotAppended = next;
+      else {
+        plan.values.notes = joined;
+        plan.notesAppended = true;
+      }
       continue;
     }
     const resolution = policy[field] ?? 'keep';

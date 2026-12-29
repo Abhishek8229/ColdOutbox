@@ -356,41 +356,106 @@ export function shareValues(r: ShareFacts, selection: ShareSelection): SharedVal
   return out;
 }
 
-/** Values too common to remove from running text without mangling ordinary sentences. */
+/** Values too common to remove from running text without mangling ordinary sentences. Never applied to names. */
 const COMMON_VALUE = /^(?:yes|no|true|false|none|n\/a|na|unknown|other|all)$/i;
+/** What a name column holds when there is no name. Anything else there is a name, however short. */
+const NO_NAME = /^(?:none|n\/a|unknown)$/i;
+/** Short names that are also everyday words: matched only as recorded, Capitalised or in capitals. */
+const NAME_AND_WORD = /^(?:am|an|as|at|be|by|do|go|he|hi|if|in|is|it|me|my|no|of|oh|ok|on|or|so|to|up|us|we)$/i;
+/** Particles inside a name, not removed on their own when recorded in small letters ("van", but not "Le" or a last word). */
+const NAME_PARTICLE = /^(?:al|and|bin|da|de|del|den|der|di|du|el|ibn|la|le|of|van|von|y)$/;
+/** An Extra Information column (after headerKey) that holds part of a person's name. */
+const NAME_LABEL = /\b(?:(?:first|last|middle|full|maiden|family|given|preferred) ?name|surname|nickname)\b/;
 const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A letter or digit that continues a word. Scripts written without spaces (or with particles attached to
+// names) have no such boundary, so their characters never count: privacy wins there.
+const WORD_CHAR =
+  '(?![\\p{sc=Han}\\p{sc=Hiragana}\\p{sc=Katakana}\\p{sc=Hangul}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmer}\\p{sc=Myanmar}])[\\p{L}\\p{M}\\p{N}]';
+/** A whole value wherever it stands as its own word, including before a possessive; never inside a word. */
+const wholeValue = (value: string, flags: string) =>
+  new RegExp(
+    `(?<!${WORD_CHAR})${escapePattern(value).replace(/ /g, '\\s+').replace(/['’]/g, "['’]")}(?!${WORD_CHAR})`,
+    flags,
+  );
+
+/** A title or "Dear": the word after it is a name, in whatever case it was typed. */
+const AFTER_HONORIFIC = '(?<=(?<![\\p{L}\\p{N}])(?:mr|mrs|ms|mx|miss|dr|prof|dear)\\.?\\s+)';
+
+/** The patterns that find one value the person did not choose to share. */
+function privatePatterns(value: string, name: boolean): RegExp[] {
+  if (!/[\p{L}\p{N}]/u.test(value) || (name ? NO_NAME : COMMON_VALUE).test(value)) return [];
+  const length = Array.from(value).length;
+  if (name) {
+    if (!NAME_AND_WORD.test(value) && !/^\p{sc=Latn}$/u.test(value)) return [wholeValue(value, 'giu')];
+    const title = value.charAt(0).toUpperCase() + value.slice(1).toLowerCase();
+    const asName = new RegExp(AFTER_HONORIFIC + wholeValue(value, '').source, 'giu');
+    return [...[...new Set([value, title, value.toUpperCase()])].map((v) => wholeValue(v, 'gu')), asName];
+  }
+  // A short code ("IN", "CA") is matched as written, so the words "in" and "ca" stay.
+  return length < 2 ? [] : [wholeValue(value, length === 2 ? 'gu' : 'giu')];
+}
+
+/** The words of a name, so a surname kept only inside a full name is found on its own. */
+const nameWords = (value: string) =>
+  value.split(/[,;()/]+/).flatMap((part) =>
+    part
+      .split(/[\s-]+/)
+      .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, ''))
+      .filter((w) => w !== '')
+      // A name never ends in a particle: "jordan le" has the surname "le".
+      .filter((w, i, all) => !/^\p{sc=Latn}$/u.test(w) && (i === all.length - 1 || !NAME_PARTICLE.test(w))),
+  );
 
 /**
  * Earlier message text prepared for a writer (a first email quoted for a follow-up). The text was written for
  * this person and may contain any of their details, so every value the person did not select to share is
- * removed wherever it appears, then contact details and secrets as for any shared value. Line breaks are kept.
+ * removed wherever it stands as a whole word, then contact details and secrets as for any shared value.
+ * A shared value stays intact even when a private one is part of it. Line breaks are kept.
  */
 export function scrubEarlierText(
   text: string,
   r: ShareFacts,
   shared: readonly SharedValue[],
 ): { value: string; removed: boolean } {
-  const allowed = shared.map((v) => v.value.toLowerCase());
-  const raw = [...STANDARD_SHARE_FIELDS.map((f) => standardShareRaw(r, f.key)), ...Object.values(r.custom)].flatMap(
-    (v) => {
-      const value = v?.replace(/\s+/g, ' ').trim() ?? '';
-      return value.length >= 3 && !COMMON_VALUE.test(value) ? [value] : [];
-    },
-  );
-  // Longest first, so a full address goes before the city inside it.
-  const private_ = [...new Set(raw)]
-    .filter((v) => !allowed.some((a) => a.includes(v.toLowerCase())))
-    .sort((a, b) => b.length - a.length);
-  let out = text;
-  for (const value of private_) {
-    const pattern = new RegExp(
-      `(?<![\\p{L}\\p{N}])${escapePattern(value).replace(/ /g, '\\s+')}(?![\\p{L}\\p{N}])`,
-      'giu',
-    );
-    out = out.replace(pattern, '[not shared]');
+  const base = text.normalize('NFC');
+  const clean = (v: string | null | undefined) => v?.normalize('NFC').replace(/\s+/g, ' ').trim() ?? '';
+  const fields = [
+    ...STANDARD_SHARE_FIELDS.map((f) => ({
+      value: clean(standardShareRaw(r, f.key)),
+      name: f.key === 'first_name' || f.key === 'last_name' || f.key === 'full_name',
+      selected: shared.some((s) => !s.extra && s.key === f.key),
+    })),
+    ...Object.entries(r.custom).map(([label, v]) => ({
+      value: clean(v),
+      name: NAME_LABEL.test(headerKey(label)),
+      selected: shared.some((s) => s.extra && nameKey(s.key) === nameKey(label)),
+    })),
+  ];
+  const spans = (pattern: RegExp): [number, number][] =>
+    [...base.matchAll(pattern)].map((m) => [m.index, m.index + m[0].length]);
+  // Shared values stay. Addresses are left whole for the contact check below, which removes all of them.
+  const kept = [
+    ...shared.flatMap((v) => spans(wholeValue(clean(v.value), 'giu'))),
+    // Only when the character they need is there, as in redactShareValue (long runs backtrack otherwise).
+    ...(base.includes('@') ? spans(EMAIL) : []),
+    ...(SPELLED_AT.test(base) ? spans(EMAIL_SPELLED) : []),
+  ];
+  const found = fields
+    .filter((f) => f.value !== '')
+    .flatMap((f) => [f.value, ...(f.name && !f.selected ? nameWords(f.value) : [])].map((v) => [v, f.name] as const))
+    .flatMap(([v, name]) => privatePatterns(v, name))
+    .flatMap(spans)
+    .filter(([start, end]) => !kept.some(([a, b]) => a <= start && end <= b))
+    .sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let out = '';
+  let at = 0;
+  for (const [start, end] of found) {
+    if (start >= at) out += `${base.slice(at, start)}[not shared]`;
+    at = Math.max(at, end);
   }
+  out += base.slice(at);
   const contacts = redactShareValue(out);
-  return { value: contacts.value, removed: out !== text || contacts.redacted };
+  return { value: contacts.value, removed: out !== base || contacts.redacted };
 }
 
 /** The recipient object a prompt carries: standard keys, then an "extra_information" object. */

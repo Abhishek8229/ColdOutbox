@@ -1100,8 +1100,9 @@ function ReviewImport({
         {counts && nothingChanges ? (
           <p className="notice" role="note">
             Importing this file changes no lead: every row {notImported > 0 ? 'that can be imported ' : ''}matches a
-            lead you already have, with nothing new to add. You can still import it to record this file as a source of
-            those leads.
+            lead you already have, with nothing new to add
+            {counts.flags.notes_not_appended > 0 ? ' apart from notes that did not fit' : ''}. You can still import it
+            to record this file as a source of those leads.
           </p>
         ) : counts ? (
           <p className="tile__text">
@@ -1258,7 +1259,7 @@ function PreviewBody({
         <div className="notice notice--warn" role="note">
           <p>
             <strong>Some information will be shortened or left out.</strong> Values over ColdOutbox’s limits are cut to
-            fit; nothing else changes.
+            fit, except that notes are appended whole or not at all.
           </p>
           <ul className="plain-list">
             {preview.shortened.map((s) => (
@@ -1268,8 +1269,17 @@ function PreviewBody({
             ))}
             {preview.skipped.map((s) => (
               <li key={`k-${s.field}`}>
-                {s.label}: not added for {plural(s.count, 'lead')} (the lead already holds 100 Extra Information fields
-                or 100,000 characters)
+                {s.field === 'notes' ? (
+                  <>
+                    {s.label}: not appended for {plural(s.count, 'row')} (the lead’s notes would pass 10,000
+                    characters). The lead’s notes stay unchanged and the new note is kept with its source record.
+                  </>
+                ) : (
+                  <>
+                    {s.label}: not added for {plural(s.count, 'lead')} (the lead already holds 100 Extra Information
+                    fields or 100,000 characters)
+                  </>
+                )}
               </li>
             ))}
           </ul>
@@ -1500,6 +1510,7 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
   const notImported = s.invalid_email + s.missing_email + s.unreadable;
   const flags = (Object.entries(s.flags) as [RowFlag, number][]).filter(([, v]) => v > 0);
   const nothingChanged = s.leads > 0 && s.created === 0 && s.updated === 0;
+  const notesLeftOut = s.flags.notes_not_appended;
   return (
     <section className="card import-done" aria-labelledby="summary-title">
       <div className="import-done__head">
@@ -1520,8 +1531,9 @@ function ImportSummary({ detail }: { detail: ImportDetail }) {
       </div>
       {nothingChanged ? (
         <p className="notice notice--ok">
-          Every {notImported > 0 ? 'readable ' : ''}row matched a lead you already have, with nothing new to add, so no
-          lead changed. The file is recorded as a source of {plural(s.leads, 'lead')}
+          Every {notImported > 0 ? 'readable ' : ''}row matched a lead you already have, with nothing new to add
+          {notesLeftOut > 0 ? ' apart from notes that did not fit' : ''}, so no lead changed. The file is recorded as a
+          source of {plural(s.leads, 'lead')}
           {detail.options?.sourceName ? ` under “${detail.options.sourceName}”` : ''}.
           {notImported > 0 ? ` ${plural(notImported, 'row')} could not be imported.` : ''}
         </p>

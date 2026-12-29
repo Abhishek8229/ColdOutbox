@@ -47,6 +47,10 @@ import {
   evaluate,
   latestCampaignDraftTasks,
   loadContext,
+  draftInputFor,
+  inputDigestOf,
+  type DraftInput,
+  type EvaluatedRecipient,
   disputesForOrder,
   enqueueAiTask,
   getAiTask,
@@ -1037,7 +1041,7 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
     step: SequenceStep,
     options: { leadIds?: string[]; replace?: boolean } = {},
   ) => {
-    const out: { leadId: string; fingerprint: string }[] = [];
+    const out: { leadId: string; fingerprint: string; recipient: EvaluatedRecipient }[] = [];
     const counts = { remaining: 0, approvedKept: 0, existing: 0 };
     if (campaign.status !== 'draft') return { eligible: out, problem: 'campaign_archived' as const, ...counts };
     const ctx = await loadContext(tx, campaign);
@@ -1065,9 +1069,26 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
         if (index > 0 && !r.steps[index - 1]?.edited) continue;
       } else if (legacyDone.has(r.row.leadId)) continue;
       counts.remaining += 1;
-      if (out.length < BATCH_LIMIT) out.push({ leadId: r.row.leadId, fingerprint: s.fingerprint });
+      if (out.length < BATCH_LIMIT) out.push({ leadId: r.row.leadId, fingerprint: s.fingerprint, recipient: r });
     }
     return { eligible: out, problem: null, ...counts };
+  };
+  /** The provider input of each person in a batch, and one digest over all of them for the person to confirm. */
+  const batchInputs = async (
+    tx: Transaction,
+    workspaceId: string,
+    campaign: CampaignRow,
+    step: SequenceStep,
+    eligible: { leadId: string; recipient: EvaluatedRecipient }[],
+  ) => {
+    const inputs = new Map<string, DraftInput>();
+    const ctx = eligible.length > 0 ? await loadContext(tx, campaign) : null;
+    for (const e of ctx ? eligible : []) {
+      const built = ctx ? await draftInputFor(tx, ctx, e.recipient, { workspaceId, step }) : null;
+      if (built?.ok) inputs.set(e.leadId, built.value);
+    }
+    const fingerprint = inputDigestOf(step, [...inputs].map(([leadId, i]) => [leadId, i.previewFingerprint]).sort());
+    return { inputs, fingerprint };
   };
   const batchQuery = (q: Record<string, string | undefined>) => ({
     leadIds: q.leadIds
@@ -1120,6 +1141,7 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
           eligible: eligible.length,
           limit: BATCH_LIMIT,
           payers,
+          fingerprint: (await batchInputs(tx, access.workspaceId, campaign, request.query.step, eligible)).fingerprint,
           remaining,
           approvedKept,
           existing,
@@ -1157,6 +1179,13 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
             `The batch changed: ${String(eligible.length)} people can get a draft now, not ${String(input.expectedCount)}. Nothing was requested; check the count again.`,
             409,
           );
+        const reviewed = await batchInputs(tx, access.workspaceId, campaign, input.step, eligible);
+        if (reviewed.fingerprint !== input.fingerprint)
+          throw new AppError(
+            'stale_batch',
+            'The information to be sent changed after you reviewed the batch. Nothing was requested; review it again.',
+            409,
+          );
         if (payer.balance !== null && payer.balance < eligible.length)
           throw new AppError(
             'no_units',
@@ -1166,6 +1195,8 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
         const taskIds: string[] = [];
         let units = 0;
         for (const [i, e] of eligible.entries()) {
+          const confirmed = reviewed.inputs.get(e.leadId);
+          if (!confirmed) throw new Error('batch input missing');
           const made = await insertAiTask(tx, {
             workspaceId: access.workspaceId,
             kind: 'draft',
@@ -1177,6 +1208,7 @@ export function registerBillingRoutes(app: ApiApp, deps: BillingRouteDeps): void
             leadId: e.leadId,
             step: input.step,
             baseFingerprint: e.fingerprint,
+            inputDigest: confirmed.inputDigest,
             units: requiresUnits(input.payer) ? 1 : 0,
             regenerate: input.replace === true,
             requestedBy: access.userId,

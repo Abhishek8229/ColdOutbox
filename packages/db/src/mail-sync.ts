@@ -120,19 +120,22 @@ export async function saveSyncPosition(
      where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId}`);
 }
 
-/** End of a run: release the lease, record the outcome and when to run next. */
+/**
+ * End of a run: release the lease, record the outcome and when to run next. The success time advances only when
+ * the run caught up (`more` false), so it never stands for a refresh that left pages unread.
+ */
 export async function finishSyncRun(
   tx: Transaction,
   workspaceId: string,
   mailboxId: string,
   leaseId: string,
-  outcome: { ok: true } | { ok: false; error: string },
+  outcome: { ok: true; more?: boolean } | { ok: false; error: string },
   nextInSeconds: number | null,
 ): Promise<void> {
   await tx.execute(sql`
     update coldoutbox.mailbox_sync_state set
       lease_id = null, lease_expires_at = null,
-      last_success_at = case when ${outcome.ok} then now() else last_success_at end,
+      last_success_at = case when ${outcome.ok && !outcome.more} then now() else last_success_at end,
       consecutive_failures = case when ${outcome.ok} then 0 else consecutive_failures + 1 end,
       last_error = case when ${outcome.ok} then null else ${outcome.ok ? null : outcome.error} end,
       last_error_at = case when ${outcome.ok} then last_error_at else now() end,
@@ -570,6 +573,79 @@ export async function saveBody(
       update coldoutbox.mail_messages set body_state = 'not_kept', updated_at = now()
        where workspace_id = ${workspaceId} and id = ${messageId} and body_state = 'pending'`);
   }
+}
+
+/**
+ * A kept message as the signal rules read it, once its text arrived after it was saved. `linkedAddresses` are the
+ * lead addresses of its conversation when a person linked it from review; otherwise empty.
+ */
+export async function filledMessage(
+  tx: Transaction,
+  workspaceId: string,
+  messageId: string,
+): Promise<{
+  providerMessageId: string;
+  providerThreadId: string;
+  conversationId: string;
+  fromAddress: string | null;
+  subject: string;
+  receivedAt: Date;
+  inReplyTo: string | null;
+  references: string[];
+  leadIds: string[];
+  linkedAddresses: string[];
+} | null> {
+  const rows = await tx.execute<{
+    provider_message_id: string;
+    provider_thread_id: string;
+    conversation_id: string;
+    from_address: string | null;
+    subject: string;
+    received_at: string;
+    in_reply_to: string | null;
+    reference_ids: string[];
+    lead_ids: string[];
+    linked_addresses: string[];
+  }>(sql`
+    select m.provider_message_id, m.provider_thread_id, m.conversation_id, m.from_address, m.subject,
+           m.received_at::text as received_at, m.in_reply_to, m.reference_ids,
+           array(select cl.lead_id::text from coldoutbox.conversation_leads cl
+                  where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id) as lead_ids,
+           array(select l.email_key from coldoutbox.mail_match_reviews r
+                   join coldoutbox.conversation_leads cl
+                     on cl.workspace_id = r.workspace_id and cl.conversation_id = m.conversation_id
+                   join coldoutbox.leads l on l.workspace_id = cl.workspace_id and l.id = cl.lead_id
+                  where r.workspace_id = m.workspace_id and r.message_id = m.id
+                    and r.status = 'linked' and r.resolved_by is not null) as linked_addresses
+      from coldoutbox.mail_messages m
+     where m.workspace_id = ${workspaceId} and m.id = ${messageId} and m.conversation_id is not null`);
+  const r = rows.rows[0];
+  return r
+    ? {
+        providerMessageId: r.provider_message_id,
+        providerThreadId: r.provider_thread_id,
+        conversationId: r.conversation_id,
+        fromAddress: r.from_address,
+        subject: r.subject,
+        receivedAt: new Date(r.received_at),
+        inReplyTo: r.in_reply_to,
+        references: r.reference_ids,
+        leadIds: r.lead_ids,
+        linkedAddresses: r.linked_addresses,
+      }
+    : null;
+}
+
+/** Label a kept message as automated, so it is never read as a person's reply. */
+export async function setAutoKind(
+  tx: Transaction,
+  workspaceId: string,
+  messageId: string,
+  autoKind: NonNullable<StoredMessageInput['autoKind']>,
+): Promise<void> {
+  await tx.execute(sql`
+    update coldoutbox.mail_messages set auto_kind = coalesce(auto_kind, ${autoKind}), updated_at = now()
+     where workspace_id = ${workspaceId} and id = ${messageId}`);
 }
 
 // ---------------------------------------------------------------------------

@@ -22,6 +22,7 @@ import {
   sharedGapMs,
   nextSendTime,
   safetyVerdict,
+  stepBlockingReasons,
   scopeLimit,
   sealingContext,
   spacingMinutes,
@@ -36,6 +37,7 @@ import {
 import {
   addSentIdentifiers,
   armIntent,
+  attemptStillOpen,
   cancelOpenSteps,
   leadRemovedBeforeSubmit,
   RECOVERY_LATE_MS,
@@ -76,6 +78,7 @@ import {
   manualContactBasis,
   replyHold,
   renderManual,
+  followUpSyncProblem,
   mailboxSyncFreshness,
   markIntentSent,
   markSubmitting,
@@ -102,6 +105,7 @@ import {
   setIntentMessageId,
   setIntentState,
   setRunState,
+  staleSubmissions,
   stopMailbox,
   suppressedOpenSteps,
   withDbContext,
@@ -163,14 +167,6 @@ export type DispatchOutcome =
 
 const minutes = (n: number) => n * 60_000;
 const reasonOf = (code: string) => code.slice(0, 60);
-
-/** Eligibility reasons the dispatcher does not repeat: the outreach claim already covers other campaigns, and a follow-up's own conversation is expected. */
-function blockingReasons(reasons: EligibilityReason[], step: SequenceStep): EligibilityReason[] {
-  return reasons.filter(
-    (r) =>
-      r !== 'other_campaign' && r !== 'possible_duplicate' && !(step !== 'initial' && r === 'existing_conversation'),
-  );
-}
 
 const HOLD_FOR: Partial<Record<EligibilityReason, string>> = {
   recipient_hold: 'recipient_hold',
@@ -296,6 +292,11 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       return { kind: 'done', outcome: 'uncertain' };
     }
     if (intent.status === 'accepted') {
+      // A placement test goes to an address that is not a lead: sync never confirms it, so nothing watches it.
+      if (intent.kind === 'placement_test') {
+        await parkIntent(tx, workspaceId, intent.id);
+        return { kind: 'done', outcome: 'skipped' };
+      }
       await enqueueMailboxSync(tx, deps.boss, workspaceId, intent.mailboxId, { startAfterSeconds: 1 });
       const age = now - Date.parse(intent.acceptedAt ?? intent.updatedAt);
       if (age < 86_400_000) await armIntent(tx, workspaceId, intent.id, new Date(now + minutes(15)));
@@ -318,10 +319,16 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       await parkIntent(tx, workspaceId, intent.id);
       return { kind: 'done', outcome: 'skipped' };
     }
-    // The workspace stop parks everything; resuming re-arms it. S09: so do an installation hold
-    // (maintenance or recovery) and a quarantine, which also refuse a resume until they end.
-    if (state.stoppedAt || outbound === 'off' || externalEffectsPaused(await getOperationState(tx, workspaceId))) {
+    // The workspace stop parks everything; resuming re-arms it. A quarantine always comes with the stop.
+    if (state.stoppedAt) {
       await parkIntent(tx, workspaceId, intent.id);
+      return { kind: 'done', outcome: 'parked' };
+    }
+    // S09: nothing goes during an installation hold or while sending is off. Ending either re-arms nothing, so the
+    // message stays on the schedule and is looked at again shortly.
+    if (outbound === 'off' || externalEffectsPaused(await getOperationState(tx, workspaceId))) {
+      const at = Math.max(now + minutes(1), intent.dueAt ? Date.parse(intent.dueAt) : 0);
+      await armIntent(tx, workspaceId, intent.id, new Date(at));
       return { kind: 'done', outcome: 'parked' };
     }
     if (intent.simulated !== (outbound === 'simulated'))
@@ -429,7 +436,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
           kind: 'done',
           outcome: await settle(tx, intent, { kind: 'cancel', reason: 'blocked', allSteps: true }),
         };
-      const left = blockingReasons(r.eligibility.reasons, intent.step);
+      const left = stepBlockingReasons(r.eligibility.reasons, intent.step);
       if (left.length > 0) {
         const first = left[0];
         const reason = (first ? HOLD_FOR[first] : undefined) ?? 'not_eligible';
@@ -481,18 +488,19 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
           };
         if (!previous.providerThreadId || !previous.internetMessageId || !previous.conversationId)
           return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'no_thread' }) };
-        const sync = await mailboxSyncFreshness(tx, workspaceId, intent.mailboxId);
-        if (!sync || sync.coverage !== 'complete')
-          return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sync_incomplete' }) };
-        if (!sync.lastSuccessAt || sync.lastSuccessAt.getTime() < now - minutes(10))
+        // A failed or unfinished refresh may still hold a reply or refusal.
+        const unread = followUpSyncProblem(await mailboxSyncFreshness(tx, workspaceId, intent.mailboxId), now);
+        if (unread?.kind === 'wait')
           return {
             kind: 'done',
             outcome: await settle(tx, intent, {
               kind: 'later',
-              at: new Date(now + minutes(2)),
+              at: new Date(unread.until),
               reason: 'waiting_for_sync',
             }),
           };
+        if (unread)
+          return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'sync_incomplete' }) };
         // Same thread: Gmail thread ID and reply headers; Graph createReply on the previous message.
         threadId = previous.providerThreadId;
         inReplyTo = previous.internetMessageId;
@@ -510,9 +518,9 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       }
       // The safety rule, checked here too, not only after sync.
       const sample = await safetySample(tx, workspaceId, intent.campaignId, SAFETY_RULE.window);
-      const verdict = safetyVerdict(sample.hashes, sample.failures);
+      const verdict = safetyVerdict(sample.hashes, sample.failures, sample.reviewed);
       if (verdict.verdict === 'pause') {
-        await safetyPause(tx, workspaceId, intent.campaignId, campaign.name, verdict);
+        await safetyPause(tx, workspaceId, intent.campaignId, campaign.name, verdict, sample.reviewed);
         return { kind: 'done', outcome: 'parked' };
       }
       if (!insideWindow(ctx.settings, now)) {
@@ -695,7 +703,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
 }
 
 type LateProblem =
-  | { kind: 'wait'; reason: string }
+  | { kind: 'wait'; reason: string; until?: number }
   | { kind: 'hold'; reason: string }
   | { kind: 'cancel'; reason: string; allSteps?: boolean };
 
@@ -711,10 +719,15 @@ async function changedSinceDecision(
   tx: Transaction,
   intent: IntentRow,
   decision: Extract<Decision, { kind: 'submit' }>,
+  outbound: MailboxSettings['outbound'],
+  now: number,
 ): Promise<LateProblem | null> {
   const { workspaceId } = intent;
   const state = await getSendingState(tx, workspaceId);
   if (state.stoppedAt || state.stopVersion !== decision.stopVersion)
+    return { kind: 'wait', reason: 'stopped_before_submit' };
+  // An installation hold (maintenance or recovery) or a quarantine does not move the stop version.
+  if (externalEffectsPaused(await getOperationState(tx, workspaceId)))
     return { kind: 'wait', reason: 'stopped_before_submit' };
   const runState =
     intent.kind === 'campaign' && intent.campaignId
@@ -726,12 +739,36 @@ async function changedSinceDecision(
     return intent.kind === 'campaign'
       ? { kind: 'cancel', reason: 'do_not_contact', allSteps: true }
       : { kind: 'hold', reason: 'do_not_contact' };
+  // A lead deleted or archived during preparation, with the same outcome as the check before it.
+  if (await leadRemovedBeforeSubmit(tx, intent))
+    return intent.kind === 'campaign'
+      ? { kind: 'cancel', reason: 'lead_deleted' }
+      : { kind: 'hold', reason: 'lead_deleted' };
   const mailbox = await mailboxForSending(tx, workspaceId, intent.mailboxId);
   if (!mailbox || mailbox.status !== 'connected' || !mailbox.canSend)
     return { kind: 'hold', reason: 'sender_unavailable' };
   if (mailbox.held) return { kind: 'hold', reason: 'sender_hold' };
   if (mailbox.domainHeld) return { kind: 'hold', reason: 'sender_domain_hold' };
+  if (outbound === 'live' && !(await hasChosenLimit(tx, workspaceId, intent.senderEmail, intent.senderDomain)))
+    return { kind: 'hold', reason: 'limits_not_set' };
 
+  // The person who confirmed a message must still be allowed to send it.
+  if (intent.kind !== 'campaign') {
+    const member = intent.requestedBy
+      ? await memberMaySend(tx, workspaceId, intent.requestedBy, intent.mailboxId)
+      : null;
+    const permission =
+      intent.kind === 'manual' ? 'compose.send' : intent.kind === 'reply' ? 'inbox.reply' : 'placement.test';
+    if (!member || !isRole(member.role) || !can(member.role, permission))
+      return { kind: 'hold', reason: 'not_authorized' };
+  }
+  if (intent.kind === 'placement_test') {
+    const ok =
+      (await isTestAddress(tx, workspaceId, intent.recipientEmail)) &&
+      !(await leadAddressExists(tx, workspaceId, intent.recipientEmail)) &&
+      !isPersonalGoogleAddress(intent.recipientEmail);
+    return ok ? null : { kind: 'hold', reason: 'test_address_not_allowed' };
+  }
   if (intent.kind === 'reply') {
     const hold = await replyHold(tx, workspaceId, intent.emailHash, intent.recipientEmail);
     return hold ? { kind: 'hold', reason: hold } : null;
@@ -741,7 +778,7 @@ async function changedSinceDecision(
     const problem = restriction ?? (await manualBasisProblem(tx, intent));
     return problem ? { kind: 'hold', reason: problem } : null;
   }
-  if (intent.kind !== 'campaign' || !intent.campaignId || !intent.leadId || !intent.step) return null;
+  if (!intent.campaignId || !intent.leadId || !intent.step) return null;
 
   const first = (await leadIntents(tx, workspaceId, intent.campaignId, intent.leadId)).find(
     (i) => i.step === 'initial',
@@ -762,13 +799,19 @@ async function changedSinceDecision(
   const [r] = await evaluate(tx, await loadContext(tx, campaign), { leadIds: [intent.leadId], only: true });
   if (!r) return { kind: 'cancel', reason: 'removed_from_campaign' };
   if (r.eligibility.status === 'blocked') return { kind: 'cancel', reason: 'blocked', allSteps: true };
-  const [reason] = blockingReasons(r.eligibility.reasons, intent.step);
+  const [reason] = stepBlockingReasons(r.eligibility.reasons, intent.step);
   if (reason) return { kind: 'hold', reason: HOLD_FOR[reason] ?? 'not_eligible' };
   const step = r.steps.find((s) => s.step === intent.step);
   if (r.sender?.id !== intent.mailboxId) return { kind: 'hold', reason: 'sender_changed' };
   if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
     return { kind: 'hold', reason: 'approval_changed' };
-  return null;
+  if (intent.step === 'initial') return null;
+  // A refresh that failed or stayed unfinished while this follow-up was being prepared.
+  const unread = followUpSyncProblem(await mailboxSyncFreshness(tx, workspaceId, intent.mailboxId), now);
+  if (!unread) return null;
+  return unread.kind === 'wait'
+    ? { kind: 'wait', reason: 'waiting_for_sync', until: unread.until }
+    : { kind: 'hold', reason: 'sync_incomplete' };
 }
 
 /** Stop a reserved message that may no longer go: nothing was submitted, and its reservation is returned. */
@@ -780,7 +823,12 @@ async function lastLook(
   const { workspaceId, id: intentId } = intent;
   const { attemptId } = decision;
   return withDbContext(deps.db, { workspaceId }, async (tx) => {
-    const problem = await changedSinceDecision(tx, intent, decision);
+    if (!(await attemptStillOpen(tx, { workspaceId, intentId, attemptId }))) {
+      deps.logger.warn({ intentId }, 'the attempt was closed before submission; nothing was sent');
+      return 'skipped';
+    }
+    const now = deps.now?.() ?? Date.now();
+    const problem = await changedSinceDecision(tx, intent, decision, deps.settings.outbound, now);
     if (!problem) return null;
     deps.logger.info({ intentId, reason: problem.reason }, 'changed before submission; nothing was sent');
     if (problem.kind === 'wait') {
@@ -789,9 +837,9 @@ async function lastLook(
         intentId,
         attemptId,
         errorKind: problem.reason,
-        next: { status: 'scheduled', dueAt: null },
+        next: { status: 'scheduled', dueAt: problem.until === undefined ? null : new Date(problem.until) },
       });
-      return 'parked';
+      return problem.until === undefined ? 'parked' : 'rescheduled';
     }
     const reverted = await revertSubmitting(tx, {
       workspaceId,
@@ -843,6 +891,7 @@ async function safetyPause(
   campaignId: string,
   name: string,
   verdict: ReturnType<typeof safetyVerdict>,
+  reviewed: ReadonlySet<string>,
 ) {
   await setRunState(tx, {
     workspaceId,
@@ -855,6 +904,9 @@ async function safetyPause(
       failures: verdict.failures,
       sample: verdict.sample,
       at: new Date().toISOString(),
+      // What a review of this pause will cover, and what earlier reviews already did.
+      failed: verdict.failed,
+      acknowledged: [...reviewed],
     },
   });
   await freezeGradual(tx, workspaceId, campaignId);
@@ -864,7 +916,8 @@ async function safetyPause(
     title: 'A campaign was paused by a safety rule',
     body: `${String(verdict.failures)} permanent address failures among the last ${String(verdict.sample)} people contacted. Review the evidence before resuming.`,
     link: `/w/${workspaceId}/campaigns/${campaignId}/sending`,
-    dedupeKey: `safety-pause:${campaignId}:${new Date().toISOString().slice(0, 13)}`,
+    // A new pause after a review is told again, even within the same hour.
+    dedupeKey: `safety-pause:${campaignId}:${new Date().toISOString().slice(0, 13)}:${String(reviewed.size)}`,
   });
   await activity(
     tx,
@@ -900,8 +953,13 @@ export async function dispatchIntent(
     const fresh = await withDbContext(db, { workspaceId }, (tx) =>
       mailboxSyncFreshness(tx, workspaceId, pre.mailboxId),
     );
-    if (!fresh?.lastSuccessAt || fresh.lastSuccessAt.getTime() < now() - minutes(2)) {
-      // The sync's own post-processing cancels the steps of anyone who replied.
+    // A failing mailbox is retried by the scheduler with its own backoff, never once per waiting follow-up.
+    if (
+      !fresh?.failures &&
+      (!fresh?.caughtUp || !fresh.lastSuccessAt || fresh.lastSuccessAt.getTime() < now() - minutes(2))
+    ) {
+      // The sync's own post-processing cancels the steps of anyone who replied. Whatever its outcome,
+      // decide() holds the follow-up back until the saved state shows a complete refresh.
       await runMailboxSync(deps.sync, workspaceId, pre.mailboxId, AbortSignal.timeout(60_000));
     }
   }
@@ -910,26 +968,33 @@ export async function dispatchIntent(
   if (decision.kind === 'done') return decision.outcome;
   const { intent, attemptId } = decision;
 
+  // Every later write about this message first proves the attempt is still this worker's: a watchdog, a
+  // recovery or a person may have closed it, and a newer attempt must never be touched.
+  const owned = (tx: Transaction) => attemptStillOpen(tx, { workspaceId, intentId, attemptId });
   const back = (errorKind: string, next: Parameters<typeof revertSubmitting>[1]['next'], failures?: number) =>
-    withDbContext(db, { workspaceId }, (tx) =>
-      revertSubmitting(tx, {
+    withDbContext(db, { workspaceId }, async (tx) => {
+      if (!(await owned(tx))) return false;
+      return revertSubmitting(tx, {
         workspaceId,
         intentId,
         attemptId,
         errorKind,
         next,
         ...(failures === undefined ? {} : { preSubmitFailures: failures }),
-      }),
-    );
+      });
+    });
 
   // 3. The stop, re-read immediately before the call. Load the credential and an opt-out token.
   const token = intent.kind === 'campaign' || intent.kind === 'manual' ? randomBytes(24).toString('base64url') : null;
   // A standard, random Message-ID for this message (kept across a retry before submission).
   const messageId = intent.internetMessageId ?? `<${randomUUID()}@${intent.senderDomain}>`;
   const ready = await withDbContext(db, { workspaceId }, async (tx) => {
+    if (!(await owned(tx))) return 'attempt_closed' as const;
     const state = await getSendingState(tx, workspaceId);
     const runState = intent.campaignId ? await lockCampaignForDispatch(tx, workspaceId, intent.campaignId) : 'running';
-    if (state.stoppedAt || state.stopVersion !== decision.stopVersion || runState !== 'running') return null;
+    if (state.stoppedAt || state.stopVersion !== decision.stopVersion || runState !== 'running')
+      return 'stopped' as const;
+    if (externalEffectsPaused(await getOperationState(tx, workspaceId))) return 'stopped' as const;
     // A lead moved to the Recycle Bin (or archived) since the decision: nothing is handed over.
     if (await leadRemovedBeforeSubmit(tx, intent)) return 'lead_removed' as const;
     await setIntentMessageId(tx, workspaceId, intentId, messageId);
@@ -942,8 +1007,13 @@ export async function dispatchIntent(
       });
     return loadCredential(tx, workspaceId, intent.mailboxId);
   });
+  if (ready === 'attempt_closed') {
+    log.warn('the attempt was closed before submission; nothing was sent');
+    return 'skipped';
+  }
   if (ready === 'lead_removed') {
     await withDbContext(db, { workspaceId }, async (tx) => {
+      if (!(await owned(tx))) return;
       const reverted = await revertSubmitting(tx, {
         workspaceId,
         intentId,
@@ -970,10 +1040,15 @@ export async function dispatchIntent(
     log.info('the lead was removed before submission; nothing was sent');
     return intent.kind === 'campaign' ? 'cancelled' : 'held';
   }
-  if (!ready || !keyring) {
+  if (ready === 'stopped') {
     await back('stopped_before_submit', { status: 'scheduled', dueAt: null });
     log.info('stop or pause arrived before submission; nothing was sent');
     return 'parked';
+  }
+  // Held, not re-armed: without a credential it would be tried again at once, forever.
+  if (!ready || !keyring) {
+    await back('credentials_unreadable', { status: 'held', reason: 'sender_unavailable' });
+    return 'held';
   }
 
   let sender: MailSender;
@@ -1000,7 +1075,8 @@ export async function dispatchIntent(
   const beforeSubmit = async (kind: string, retryAfter: number | null): Promise<DispatchOutcome> => {
     const cls = classifySendFailure(kind, 'before_submit');
     if (cls === 'authorization_lost') {
-      await withDbContext(db, { workspaceId }, async (tx) => {
+      return withDbContext(db, { workspaceId }, async (tx) => {
+        if (!(await owned(tx))) return 'skipped';
         await revertSubmitting(tx, {
           workspaceId,
           intentId,
@@ -1019,21 +1095,19 @@ export async function dispatchIntent(
           link: `/w/${workspaceId}/mailboxes`,
           dedupeKey: `disconnected:${intent.mailboxId}:${new Date().toISOString().slice(0, 10)}`,
         });
+        return 'held';
       });
-      return 'held';
     }
     const failures = intent.preSubmitFailures + 1;
     const delay = PRE_SUBMIT_RETRY_SECONDS[failures - 1];
-    if (delay === undefined) {
-      await back(kind, { status: 'held', reason: 'send_unavailable' }, failures);
-      return 'held';
-    }
-    await back(
+    if (delay === undefined)
+      return (await back(kind, { status: 'held', reason: 'send_unavailable' }, failures)) ? 'held' : 'skipped';
+    const reverted = await back(
       kind,
       { status: 'scheduled', dueAt: new Date(now() + Math.max(delay, retryAfter ?? 0) * 1000) },
       failures,
     );
-    return 'not_submitted';
+    return reverted ? 'not_submitted' : 'skipped';
   };
 
   try {
@@ -1104,8 +1178,14 @@ export async function dispatchIntent(
       return 'held';
     }
     await withDbContext(db, { workspaceId }, async (tx) => {
+      const mine = await owned(tx);
       await persistCredential(tx);
-      if (cls === 'refused') {
+      if (!mine) {
+        // Closed while the provider was answering: the record stays as it was left. A refusal still protects
+        // the mailbox.
+        if (kind === 'refused' || kind === 'permission_missing')
+          await holdMailboxForRestriction(tx, workspaceId, intent.senderEmail, kind);
+      } else if (cls === 'refused') {
         await recordNotAccepted(tx, { workspaceId, intentId, attemptId, outcome: 'refused', errorKind: kind });
         if (kind === 'refused' || kind === 'permission_missing')
           await holdMailboxForRestriction(tx, workspaceId, intent.senderEmail, kind);
@@ -1158,7 +1238,9 @@ export async function dispatchIntent(
     });
     await persistCredential(tx);
     // Campaign steps and replies are confirmed from the Sent folder by mailbox sync; a watchdog keeps asking.
-    if (intent.kind !== 'placement_test') await armIntent(tx, workspaceId, intentId, new Date(now() + minutes(15)));
+    // A placement test is never confirmed that way, so its submission watchdog is removed.
+    if (intent.kind === 'placement_test') await parkIntent(tx, workspaceId, intentId);
+    else await armIntent(tx, workspaceId, intentId, new Date(now() + minutes(15)));
   });
   try {
     const seen = await sender.check({ providerMessageId: result.providerMessageId, internetMessageId: messageId });
@@ -1208,6 +1290,9 @@ export async function afterMailboxSync(
 ): Promise<void> {
   await withDbContext(deps.db, { workspaceId }, async (tx) => {
     const state = await getSendingState(tx, workspaceId);
+    // A submission left without its watchdog (a stop before watchdogs were kept) gets it back.
+    for (const id of await staleSubmissions(tx, workspaceId, SUBMITTING_STALE_SECONDS))
+      await armIntent(tx, workspaceId, id, new Date());
     for (const e of await sentEvidence(tx, workspaceId, mailboxId)) {
       if (
         !(await markIntentSent(tx, {
@@ -1226,8 +1311,11 @@ export async function afterMailboxSync(
       const nextStep: SequenceStep | null =
         sent.step === 'initial' ? 'follow_up_1' : sent.step === 'follow_up_1' ? 'follow_up_2' : null;
       if (!nextStep) continue;
+      // A step held by a restore from a backup may already have gone out: confirming this one never releases it.
       const next = (await leadIntents(tx, workspaceId, sent.campaignId, sent.leadId)).find(
-        (i) => i.step === nextStep && (i.status === 'waiting' || i.status === 'held'),
+        (i) =>
+          i.step === nextStep &&
+          (i.status === 'waiting' || (i.status === 'held' && i.reason !== 'restored_from_backup')),
       );
       if (!next) continue;
       const campaign = await getCampaign(tx, workspaceId, sent.campaignId);
@@ -1295,10 +1383,11 @@ export async function afterMailboxSync(
 
     for (const campaignId of await runningCampaignIds(tx, workspaceId)) {
       const sample = await safetySample(tx, workspaceId, campaignId, SAFETY_RULE.window);
-      const verdict = safetyVerdict(sample.hashes, sample.failures);
+      const verdict = safetyVerdict(sample.hashes, sample.failures, sample.reviewed);
       const campaign = await getCampaign(tx, workspaceId, campaignId);
       if (!campaign) continue;
-      if (verdict.verdict === 'pause') await safetyPause(tx, workspaceId, campaignId, campaign.name, verdict);
+      if (verdict.verdict === 'pause')
+        await safetyPause(tx, workspaceId, campaignId, campaign.name, verdict, sample.reviewed);
       else if (verdict.verdict === 'warn') {
         await freezeGradual(tx, workspaceId, campaignId);
         await notify(tx, workspaceId, {
@@ -1327,8 +1416,8 @@ export function startDispatcher(deps: DispatchDeps, intervalSeconds: number) {
   const tick = async () => {
     try {
       // S09: during an upgrade or after a restore nothing is handed over; due messages wait on the schedule.
+      // Watchdogs of messages already handed over still run, so a lost send is still reported as uncertain.
       const hold = await withDbContext(deps.db, {}, (tx) => getInstallationHold(tx));
-      if (hold.kind !== null) return;
       const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, 25));
       for (const d of due) {
         if (!running) return;
@@ -1336,6 +1425,12 @@ export function startDispatcher(deps: DispatchDeps, intervalSeconds: number) {
           claimDueIntentToken(tx, d.workspaceId, d.intentId, 120),
         );
         if (claim === null) continue;
+        if (hold.kind !== null) {
+          const held = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
+            getIntent(tx, d.workspaceId, d.intentId),
+          );
+          if (held?.status !== 'submitting' && held?.status !== 'accepted') continue;
+        }
         try {
           const outcome = await dispatchIntent(deps, d.workspaceId, d.intentId, claim);
           deps.logger.debug({ intentId: d.intentId, outcome }, 'dispatch decision');

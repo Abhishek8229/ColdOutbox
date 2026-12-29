@@ -626,7 +626,7 @@ export function AiDraftPanel({
     mutationFn: () =>
       generateDraft(workspaceId, campaignId, draft.lead.id, s.step, {
         payer,
-        fingerprint: preview.data?.fingerprint ?? s.fingerprint,
+        fingerprint: preview.data?.fingerprint ?? '',
         operationKey,
         regenerate: again,
       }),
@@ -635,6 +635,8 @@ export function AiDraftPanel({
       setTaskId(t.id);
       setOperationKey(newOperationKey());
     },
+    // Refused because it changed: show what would be sent now before asking again.
+    onError: () => void preview.refetch(),
   });
   const check = useMutation({
     mutationFn: (id: string) => checkAiTask(workspaceId, id),
@@ -861,7 +863,13 @@ export function AiBatchPanel({
   const count = preview.data?.eligible ?? 0;
   const start = useMutation({
     mutationFn: () =>
-      startAiBatch(workspaceId, campaignId, { step, payer: chosen?.payer ?? '', expectedCount: count, operationKey }),
+      startAiBatch(workspaceId, campaignId, {
+        step,
+        payer: chosen?.payer ?? '',
+        expectedCount: count,
+        fingerprint: preview.data?.fingerprint ?? '',
+        operationKey,
+      }),
     onSuccess: (r) => {
       setOperationKey(newOperationKey());
       setOpen(false);
@@ -870,6 +878,7 @@ export function AiBatchPanel({
       );
       onQueued();
     },
+    onError: () => void preview.refetch(),
   });
   return (
     <div className="ai-batch">

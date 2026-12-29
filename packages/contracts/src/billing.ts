@@ -181,6 +181,8 @@ export const batchPreview = z.object({
   /** How many a single batch takes; the rest stay for a later batch. */
   limit: z.number().int(),
   payers: z.array(payerOption),
+  /** The people and provider input counted here; a batch request sends it back unchanged. */
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   /** Final revamp: people who still need a draft of this step in total, beyond this batch. */
   remaining: z.number().int().optional(),
   /** Final revamp: people skipped because their draft is approved (never replaced in bulk). */
@@ -195,6 +197,7 @@ export const batchRequest = z.object({
   payer: z.enum(AI_PAYERS),
   /** The count the person was shown and confirmed. A different count is refused, nothing is requested. */
   expectedCount: z.number().int().min(1).max(100),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   operationKey,
   confirm: z.literal(true),
   /** Final revamp: only these people (selected in the writing workspace). */

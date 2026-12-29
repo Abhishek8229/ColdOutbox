@@ -2402,6 +2402,7 @@ function BuiltinPanel({
         step,
         payer: chosen?.payer ?? '',
         expectedCount: count,
+        fingerprint: p?.fingerprint ?? '',
         operationKey,
         replace,
       });
@@ -2413,6 +2414,7 @@ function BuiltinPanel({
       sessionStorage.setItem(RUN_KEY(detail.id), JSON.stringify(r.taskIds));
       void preview.refetch();
     },
+    onError: () => void preview.refetch(),
   });
   if (preview.isPending) return <SkeletonRows rows={4} label="Checking AI availability" />;
   if (preview.isError) return <ErrorNotice error={preview.error} onRetry={() => void preview.refetch()} />;

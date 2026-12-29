@@ -18,6 +18,7 @@ import {
   conversationsBySubject,
   conversationsByThread,
   dismissedMessages,
+  filledMessage,
   holdSyncLease,
   knownMessages,
   leadsByAddress,
@@ -29,7 +30,9 @@ import {
   recordSignal,
   saveCredential,
   saveSyncPosition,
+  setAutoKind,
   stillSyncing,
+  writtenToByMailbox,
   withDbContext,
   type Database,
   type PersistItem,
@@ -121,7 +124,10 @@ export interface Classified {
 }
 
 /** The parts of a message the S04 signal rules read. */
-export function signalMessage(meta: NormalizedMessage, own: ReadonlySet<string>): SignalMessage {
+export function signalMessage(
+  meta: Pick<NormalizedMessage, 'from' | 'subject' | 'autoHeaders'>,
+  own: ReadonlySet<string>,
+): SignalMessage {
   return {
     direction: isOutbound(meta, own) ? 'outbound' : 'inbound',
     from: meta.from?.address ?? null,
@@ -376,6 +382,62 @@ function autoKindOf(signal: MessageSignal | undefined): AutoKind | null {
   return null;
 }
 
+type SignalSource = Pick<Classified, 'decision'> & {
+  meta: Pick<
+    NormalizedMessage,
+    'providerMessageId' | 'providerThreadId' | 'inReplyTo' | 'references' | 'from' | 'receivedAt'
+  >;
+};
+
+/**
+ * The same signal rules for a kept message whose text arrived after it was saved, such as one a person linked from
+ * review. Runs in the transaction that stores the text; each event is recorded once per message and recipient.
+ */
+export async function recordFilledSignal(
+  ctx: SyncContext,
+  tx: Transaction,
+  messageId: string,
+  fetched: { text: string | null; autoHeaders: NormalizedMessage['autoHeaders'] },
+): Promise<void> {
+  const stored = await filledMessage(tx, ctx.workspaceId, messageId);
+  if (!stored) return;
+  const own = await mailboxAddresses(tx, ctx.workspaceId, ctx.mailboxId);
+  const meta = {
+    providerMessageId: stored.providerMessageId,
+    providerThreadId: stored.providerThreadId,
+    inReplyTo: stored.inReplyTo,
+    references: stored.references,
+    from: stored.fromAddress ? { address: stored.fromAddress, name: null } : null,
+    subject: stored.subject,
+    receivedAt: stored.receivedAt,
+    autoHeaders: fetched.autoHeaders ?? null,
+  };
+  const signal = analyseMessage({ ...signalMessage(meta, own), receivedAt: meta.receivedAt }, fetched.text);
+  if (signal.kind === 'none') return;
+  const autoKind = autoKindOf(signal);
+  if (autoKind) await setAutoKind(tx, ctx.workspaceId, messageId, autoKind);
+  // A person tied this message to these recipients, so a request to stop in it is theirs too, not only the
+  // sender's. Recorded first: the weaker hold for "answered" addresses below is then the same event.
+  if (signal.kind === 'stop_request' && stored.linkedAddresses.length > 0) {
+    const written = await writtenToByMailbox(tx, ctx.workspaceId, ctx.mailboxId, stored.linkedAddresses);
+    for (const recipient of written.size > 0 ? written : stored.linkedAddresses)
+      await recordSignal(tx, ctx.workspaceId, {
+        mailboxId: ctx.mailboxId,
+        mailboxEmail: ctx.mailboxEmail,
+        providerMessageId: meta.providerMessageId,
+        occurredAt: meta.receivedAt,
+        signal: { kind: 'stop_request', recipient, explicit: signal.explicit },
+      });
+  }
+  const decision: MatchDecision = {
+    kind: 'include',
+    basis: 'thread',
+    conversationId: stored.conversationId,
+    leadIds: stored.leadIds,
+  };
+  await recordSignals(ctx, tx, [{ meta, decision }], new Map([[meta.providerMessageId, signal]]), own);
+}
+
 /**
  * Record the protection each signal calls for (S04), in the saving
  * transaction. A report is tied to its recipients by the report itself; when
@@ -384,7 +446,7 @@ function autoKindOf(signal: MessageSignal | undefined): AutoKind | null {
 async function recordSignals(
   ctx: SyncContext,
   tx: Transaction,
-  classified: Classified[],
+  classified: SignalSource[],
   signals: Map<string, MessageSignal>,
   own: ReadonlySet<string>,
 ): Promise<void> {
@@ -415,6 +477,21 @@ async function recordSignals(
           signal: { kind: 'delivery_failure', recipient, verdict: signal.verdict },
         });
       }
+      // A report may name the address mail was forwarded to. The address actually written to is protected too,
+      // held for a person rather than listed: the report does not name it.
+      if (c.decision.kind !== 'include' || signal.verdict.category === 'sender_restriction') continue;
+      const written = await recipientsAnswered(tx, ctx.workspaceId, ctx.mailboxId, {
+        threadId: c.meta.providerThreadId,
+        messageIds: [c.meta.inReplyTo, ...c.meta.references].filter((r): r is string => !!r),
+      });
+      if (written.some((r) => recipients.includes(r))) continue;
+      const verdict =
+        signal.verdict.category === 'permanent' ? { ...signal.verdict, category: 'unclear' as const } : signal.verdict;
+      for (const recipient of written.filter((r) => !own.has(r)))
+        await recordSignal(tx, ctx.workspaceId, {
+          ...base,
+          signal: { kind: 'delivery_failure', recipient, verdict },
+        });
       continue;
     }
     const sender = c.meta.from?.address;

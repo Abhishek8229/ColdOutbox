@@ -1,4 +1,7 @@
+import { createHash } from 'node:crypto';
 import {
+  buildDraftPrompt,
+  buildLabelPrompt,
   cleanSelection,
   linksIn,
   maskWebsiteLink,
@@ -11,7 +14,7 @@ import {
   type DraftRequest,
   type SequenceStep,
 } from '@coldoutbox/core';
-import { approvedFactsFor, samplesByIds } from './ai.ts';
+import { approvedFactsFor, samplesByIds, type LabelTarget } from './ai.ts';
 import { evaluate, loadContext, type CampaignContext, type EvaluatedRecipient } from './campaign-evaluate.ts';
 import { getCampaign, recipientFactsOf } from './campaigns.ts';
 import type { Transaction } from './client.ts';
@@ -22,6 +25,9 @@ import type { Transaction } from './client.ts';
  * is shown is what leaves the app. Only the campaign's allowed lead fields,
  * the person's own brief and purpose, approved research facts of this
  * person's company (when research is on) and the selected samples.
+ *
+ * A queued request keeps a digest of the provider input the person reviewed;
+ * the worker submits only when the input it builds still has that digest.
  */
 
 export type DraftInputProblem =
@@ -34,7 +40,22 @@ export interface DraftInput {
   summary: Omit<DraftInputSummary, 'provider' | 'model'>;
   fingerprint: string;
   initialSubject: string;
+  /** Of the exact prompt the provider would receive. */
+  inputDigest: string;
+  /** What a preview shows and a request sends back: this draft version with this provider input. */
+  previewFingerprint: string;
 }
+
+/** One SHA-256 over values that together identify something a person reviewed. */
+export const inputDigestOf = (...parts: unknown[]): string =>
+  createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+
+/**
+ * The reply a label suggestion would send. Taken from the stored message (subject and sealed body), so no
+ * key is needed to bind a request to it; the worker refuses to send a reply whose body it cannot open.
+ */
+export const labelInputDigest = (target: LabelTarget): string =>
+  inputDigestOf(buildLabelPrompt({ subject: target.subject, text: '' }), target.bodySealed?.toString('base64') ?? null);
 
 export async function buildDraftInput(
   tx: Transaction,
@@ -48,6 +69,18 @@ export async function buildDraftInput(
   if (!ai) return { ok: false, problem: 'ai_not_enabled' };
   const [r] = await evaluate(tx, ctx, { leadIds: [input.leadId], only: true });
   if (!r) return { ok: false, problem: 'not_in_campaign' };
+  return draftInputFor(tx, ctx, r, input);
+}
+
+/** The same input for a person already evaluated in this context (a batch of many). */
+export async function draftInputFor(
+  tx: Transaction,
+  ctx: CampaignContext,
+  r: EvaluatedRecipient,
+  input: { workspaceId: string; step: SequenceStep },
+): Promise<{ ok: true; value: DraftInput } | { ok: false; problem: DraftInputProblem }> {
+  const ai = ctx.settings.ai;
+  if (!ai) return { ok: false, problem: 'ai_not_enabled' };
   const s = r.steps.find((x) => x.step === input.step);
   if (!s) return { ok: false, problem: 'step_not_planned' };
   if (r.eligibility.status === 'blocked') return { ok: false, problem: 'blocked' };
@@ -116,9 +149,12 @@ export async function buildDraftInput(
         }
       : {}),
   };
+  const inputDigest = inputDigestOf(buildDraftPrompt(request));
   return {
     ok: true,
     value: {
+      inputDigest,
+      previewFingerprint: inputDigestOf(s.fingerprint, inputDigest),
       ctx,
       recipient: r,
       request,

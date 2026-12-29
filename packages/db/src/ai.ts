@@ -287,6 +287,8 @@ export interface NewAiTask {
   units?: number;
   regenerate?: boolean;
   requestedBy: string;
+  /** What the person confirmed: the worker sends only input with this digest. */
+  inputDigest: string;
 }
 
 /** Create a task, or return the one already made with this request key (a repeated click asks once). */
@@ -294,10 +296,10 @@ export async function insertAiTask(tx: Transaction, t: NewAiTask): Promise<{ id:
   const rows = await tx.execute<{ id: string }>(sql`
     insert into coldoutbox.ai_tasks
       (workspace_id, kind, payer, provider, model, operation_key, campaign_id, lead_id, step, base_fingerprint,
-       message_id, units, regenerate, requested_by)
+       message_id, units, regenerate, requested_by, input_summary)
     values (${t.workspaceId}, ${t.kind}, ${t.payer}, ${t.provider}, ${t.model}, ${t.operationKey}, ${t.campaignId ?? null},
             ${t.leadId ?? null}, ${t.step ?? null}, ${t.baseFingerprint ?? null}, ${t.messageId ?? null}, ${t.units ?? 0}, ${t.regenerate ?? false},
-            ${t.requestedBy})
+            ${t.requestedBy}, ${JSON.stringify({ inputDigest: t.inputDigest })}::jsonb)
     on conflict (workspace_id, operation_key) do nothing
     returning id`);
   const id = rows.rows[0]?.id;
@@ -324,6 +326,21 @@ export async function getAiTask(
      where t.workspace_id = ${workspaceId} and t.id = ${id}`);
   const r = rows.rows[0];
   return r ? toTask(r) : null;
+}
+
+/**
+ * Tasks whose job may be gone: submitted to a provider and still open, left "running" for over an hour, or
+ * queued without a confirmed digest (before digests were kept). Queuing them again only reads a result, marks
+ * an interrupted request unknown or releases one that may no longer be sent; nothing is resubmitted.
+ */
+export async function openAiTaskIds(tx: Transaction, workspaceId: string, olderThanSeconds: number): Promise<string[]> {
+  const rows = await tx.execute<{ id: string }>(sql`
+    select id from coldoutbox.ai_tasks
+     where workspace_id = ${workspaceId}
+       and ((status = 'submitted' and created_at <= now() - make_interval(secs => ${olderThanSeconds}))
+         or (status = 'running' and started_at < now() - interval '1 hour')
+         or (status = 'queued' and input_summary->>'inputDigest' is null))`);
+  return rows.rows.map((r) => r.id);
 }
 
 export async function aiTasksByIds(tx: Transaction, workspaceId: string, ids: string[]): Promise<AiTaskRow[]> {

@@ -139,6 +139,7 @@ export const draftAiPreview = z.object({
   enabledForCampaign: z.boolean(),
   payers: z.array(payerOption),
   inputs: inputSummaryView.nullable(),
+  /** The draft version and provider input shown here; a request sends it back unchanged. */
   fingerprint: fingerprint.nullable(),
   latest: aiTaskView.nullable(),
   /** Text pasted from another tool works without any key. */

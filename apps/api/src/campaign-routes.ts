@@ -82,6 +82,7 @@ import {
   normalizeSettings,
   plannedSteps,
   settingsProblems,
+  stepBlockingReasons,
   stepTemplateFor,
   todayIn,
   todayUtc,
@@ -101,6 +102,7 @@ import {
   markCampaignDeleted,
   releaseClaims,
   setRunState,
+  sentSteps,
   draftVersions,
   listSamples,
   templateFor,
@@ -778,7 +780,11 @@ async function draftFor(
   };
 }
 
-function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanView {
+function planFor(
+  ctx: CampaignContext,
+  evaluated: EvaluatedRecipient[],
+  sent: Awaited<ReturnType<typeof sentSteps>>,
+): PlanView {
   const c = ctx.campaign;
   const blockers: string[] = [];
   if (c.status !== 'draft') blockers.push('The campaign is archived.');
@@ -811,7 +817,16 @@ function planFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[]): PlanVie
     blockers.push(
       `${missing.toLocaleString('en')} ${missing === 1 ? 'person has' : 'people have'} drafts with missing details. Fill them in or remove those people.`,
     );
-  if (eligible.length === 0) blockers.push('Nobody in the audience is eligible yet. See the pre-launch checks.');
+  // A sequence under way needs a new approval after an edit, though its own conversation now holds the person.
+  const underWay = new Set(sent.flatMap((s) => (s.step === 'initial' && s.open ? [s.leadId] : [])));
+  const continuing = evaluated.some(
+    (r) =>
+      underWay.has(r.row.leadId) &&
+      r.eligibility.status !== 'blocked' &&
+      stepBlockingReasons(r.eligibility.reasons, 'follow_up_1').length === 0,
+  );
+  if (eligible.length === 0 && !continuing)
+    blockers.push('Nobody in the audience is eligible yet. See the pre-launch checks.');
   const marks: CampaignMarks = c.marks;
   const latest = ctx.latestPlan;
   const approved =
@@ -2007,7 +2022,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
-        return planFor(ctx, await evaluate(tx, ctx));
+        return planFor(ctx, await evaluate(tx, ctx), await sentSteps(tx, access.workspaceId, campaign.id));
       }),
   );
 
@@ -2034,7 +2049,8 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             409,
           );
         const evaluated = await evaluate(tx, ctx);
-        const plan = planFor(ctx, evaluated);
+        const sent = await sentSteps(tx, access.workspaceId, campaign.id);
+        const plan = planFor(ctx, evaluated, sent);
         if (!plan.approvable)
           throw new AppError('cannot_approve', plan.blockers[0] ?? 'This plan is already approved.', 409);
         const [decisionId] = await insertDecisions(tx, access.workspaceId, campaign.id, access.userId, [
@@ -2066,7 +2082,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
           activityReason.planApproved(campaign.revision, evaluated.length),
         );
         const after = await loadContext(tx, campaign);
-        return planFor(after, await evaluate(tx, after));
+        return planFor(after, await evaluate(tx, after), sent);
       });
     },
   );

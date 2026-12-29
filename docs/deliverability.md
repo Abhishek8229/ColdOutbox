@@ -20,7 +20,7 @@ Each result shows what was found, the published values, a next step and when it 
 
 ### SPF
 
-ColdOutbox follows the record the way a receiver does ([RFC 7208](https://www.rfc-editor.org/rfc/rfc7208)): into every `include` and into `redirect`, stopping at `all`. SPF allows 10 terms that need a DNS lookup (`include`, `a`, `mx`, `ptr`, `exists`, `redirect`) across the whole evaluation, so lookups inside included records count. A term counts every time it appears, even when its answer is already known.
+ColdOutbox follows the record the way a receiver does ([RFC 7208](https://www.rfc-editor.org/rfc/rfc7208)): into every `include` and into `redirect`, stopping at `all`. SPF allows 10 terms that need a DNS lookup (`include`, `a`, `mx`, `ptr`, `exists`, `redirect`) across the whole evaluation, so lookups inside included records count. A term counts every time it appears, even when its answer is already known. The first term that matches a provider decides: a provider first matched by `-`, `~` or `?` is not authorized by a later term, and inside an `include` a result other than pass only means that the include did not match.
 
 DNS cannot say which server will send a message. The number shown is for a server the record does not list, which is the most any message needs. For each connected provider (`include:_spf.google.com` for Google Workspace, `include:spf.protection.outlook.com` for Microsoft 365, directly or through another record) the page also shows how many lookups it takes to reach that provider's include. Each answer says how far it can be trusted:
 
@@ -37,7 +37,7 @@ DNS cannot say which server will send a message. The number shown is for a serve
 
 One check makes at most 40 DNS queries and starts no new one after 20 seconds or 30 counted lookups. A lookup that fails or times out, or a check that runs out of queries, is **Inconclusive** unless an error is already certain. SPF results change nothing about sending except the existing rule that live sending is refused for a domain with neither SPF nor DKIM.
 
-DNS cannot list DKIM keys. ColdOutbox looks up the provider defaults (`google`, `selector1`, `selector2`) and up to ten selectors an owner adds per domain.
+DNS cannot list DKIM keys. ColdOutbox looks up the provider defaults (`google`, `selector1`, `selector2`) and up to ten selectors an owner adds per domain. When no key is confirmed and a selector could not be checked, DKIM is **Unknown**, not missing.
 
 **Published is not passing.** A record in DNS does not prove that a real message passed SPF, DKIM or DMARC. Only the authentication results of a test message received by a mailbox you control show that. The page keeps a separate **Message authentication results** panel. From S06, a person records those results from a manual placement test (**Manual placement tests**, see [docs/sending.md](sending.md#manual-placement-tests-204)); nothing else fills it.
 

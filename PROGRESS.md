@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current work:** removing the warm-up feature on `fix/remove-warmup`; see [Warm-up removal](#warm-up-removal). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
+- **Current work:** sending safety and campaign reliability fixes on `fix/sending-safety-and-platform-reliability`, awaiting merge; see [Sending safety and reliability](#sending-safety-and-reliability). The warm-up removal merged through [PR #22](https://github.com/Abhishek8229/ColdOutbox/pull/22) as `414dfe6`; see [Warm-up removal](#warm-up-removal). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
 - **Previous work:** S10 merged through [PR #15](https://github.com/Abhishek8229/ColdOutbox/pull/15) as `45b9766`; post-merge CI run #58 on `main` passed. S09 merged through [PR #14](https://github.com/Abhishek8229/ColdOutbox/pull/14) as `15f8663`; pre-merge CI run #55 and post-merge run #56 passed. The frontend and UX revamp merged through [PR #13](https://github.com/Abhishek8229/ColdOutbox/pull/13) as `611fbc6`.
 - **Next stage:** none planned. S10 is the last stage in the build sequence; production release work needs the owner's decisions listed under S10.
 
@@ -34,6 +34,20 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | S10   | Google Postmaster Tools, last                                        | Complete (simulated)           |
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Merged (simulated)             |
+
+## Sending safety and reliability
+
+Fixes for problems found by an external code review, on `fix/sending-safety-and-platform-reliability`. No migration and no new dependency.
+
+- **Recipient protection.** An explicit opt-out stays permanent over an earlier removable block, and both one-click body encodings work. Follow-ups wait while the latest mailbox refresh is failed or unfinished, replies from another address and hand-linked replies are recognised, and an older absence report no longer shortens a newer hold.
+- **Sending.** The last look before submission also covers deleted leads, maintenance holds, placement addresses and attempt ownership. Restored follow-ups stay held, crash watchdogs survive a stop or pause, and provider retry times are kept.
+- **Campaigns.** The confirmation covers the exact messages, including held ones, and the server refuses a different set. Re-approved follow-ups can be applied after the first email, reactivation passes the domain checks, and a reviewed safety pause no longer recurs by itself.
+- **AI.** A request is bound to the reviewed input and model, submitted tasks always settle their unit, and short or overlapping names are redacted.
+- **Diagnostics, imports and speed.** DKIM and SPF results are classified correctly, appended notes are never silently cut, and Sending page polling no longer reads message text or re-checks every recipient.
+- **Behaviour changes.** Putting held messages back needs the confirmation the launch view returns (`confirmPlan`), and AI batch requests need the previewed `fingerprint`.
+- **Limits.** A Gmail mailbox whose history coverage is partial still holds its follow-ups, as before. A linked out-of-office from another address holds that sender only. Editing a rate-limited Compose email can choose a time before the provider's retry. A Compose email held before a restore can be confirmed again, so check the Sent folder first. Restored follow-ups cannot be released. Addresses that opted out over a removable block before this change are not rewritten. Name redaction cannot catch every spelling.
+
+Local checks before the pull request were targeted: the new regression tests, the integration files covering the changed code, the core, database and app unit tests, the affected browser specs, typecheck, lint and format, all with synthetic data and simulated providers. The full suites run in CI.
 
 ## Warm-up removal
 

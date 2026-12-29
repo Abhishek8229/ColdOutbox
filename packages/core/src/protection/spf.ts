@@ -98,6 +98,8 @@ export interface SpfAnalysis {
   includes: SpfInclude[];
   /** Providers the record lets pass, directly or through other records. */
   providers: SpfProviderPath[];
+  /** Providers whose mail a "-", "~" or "?" include matches first, so nothing later can let it pass. */
+  rejected: MailProvider[];
   /** In the order a receiver would meet them. */
   issues: SpfIssue[];
   usesPtr: boolean;
@@ -221,6 +223,12 @@ type Family = (typeof FAMILIES)[number];
 /** Null when the query or time budget ran out before the answer. */
 type Addresses = Record<Family, SpfAddressLookup | null>;
 
+/**
+ * What a record does with a provider's own mail: the first term that matches it decides
+ * (RFC 7208 4.6.2). `path` is null when "all" was that term.
+ */
+type Verdicts = Map<MailProvider, { qualifier: SpfDirective['qualifier']; path: SpfProviderPath | null }>;
+
 /** DNS names and terms are untrusted text: printable characters only, bounded. */
 const shown = (v: string) => v.replace(/[^\x21-\x7e]/g, '').slice(0, 120);
 
@@ -245,6 +253,7 @@ export async function analyseSpf(
     voidByFamily: { ipv4: 0, ipv6: 0 },
     includes: [],
     providers: [],
+    rejected: [],
     issues: [],
     usesPtr: false,
   };
@@ -391,22 +400,35 @@ export async function analyseSpf(
     return true;
   };
 
-  /** Follow an include or redirect. `passes`: a match inside it still passes the sender. */
-  const follow = async (target: string, via: SpfInclude['via'], stack: string[], passes: boolean): Promise<void> => {
+  /** A later term never replaces an earlier decision about the same provider's mail. */
+  const decide: (into: Verdicts, from: Verdicts) => void = (into, from) => {
+    for (const [provider, verdict] of from) if (!into.has(provider)) into.set(provider, verdict);
+  };
+
+  /**
+   * Follow an include or redirect and return what the record there does with each provider's mail.
+   * `passes`: a match inside it still passes the sender.
+   */
+  const follow = async (
+    target: string,
+    via: SpfInclude['via'],
+    stack: string[],
+    passes: boolean,
+  ): Promise<Verdicts> => {
+    const verdicts: Verdicts = new Map();
     const name = shown(target);
     const term = via === 'include' ? `include:${name}` : `redirect=${name}`;
     const from = shown(stack.at(-1) ?? top);
-    if (!count()) return;
+    if (!count()) return verdicts;
     const node: SpfInclude = { domain: name, via, depth: stack.length, lookups: 1 };
     out.includes.push(node);
     const before = out.lookups;
-    const provider = passes
-      ? providers.find((p) => SPF_PROVIDER[p].include === target && !out.providers.some((x) => x.provider === p))
-      : undefined;
+    const provider = providers.find((p) => SPF_PROVIDER[p].include === target);
     const path = provider
       ? { provider, min: before, max: before, issuesBefore: out.issues.length, issuesThrough: out.issues.length }
       : null;
-    if (path) out.providers.push(path);
+    // The provider's own include matches its mail, whatever following it finds.
+    if (provider) verdicts.set(provider, { qualifier: '+', path });
     try {
       if (hasMacro(target)) {
         problem(
@@ -415,7 +437,7 @@ export async function analyseSpf(
           `${term} in ${from} depends on who is sending, so it cannot be checked in advance.`,
           'Check with a test message that SPF passes.',
         );
-        return;
+        return verdicts;
       }
       if (stack.includes(target)) {
         out.circular = true;
@@ -425,16 +447,16 @@ export async function analyseSpf(
           `${term} in ${from} leads back to a record already being read, so receivers never finish and report an error.`,
           `Remove ${term} from ${from}.`,
         );
-        return;
+        return verdicts;
       }
       const answer = await query(`txt:${target}`, () => dns.txt(target));
       if (answer === null) {
         stop();
-        return;
+        return verdicts;
       }
       if (answer.kind === 'failed') {
         failed(name, answer.code);
-        return;
+        return verdicts;
       }
       const found = answer.kind === 'found' ? answer.records.filter(isSpfText) : [];
       if (answer.kind !== 'found') nothing(name);
@@ -450,7 +472,7 @@ export async function analyseSpf(
           `Remove ${term} from ${from}, or correct the name with the service it belongs to.`,
         );
         certain();
-        return;
+        return verdicts;
       }
       if (found.length > 1) {
         problem(
@@ -460,9 +482,12 @@ export async function analyseSpf(
           `The owner of ${name} must merge them. Until then, remove ${term} from ${from}.`,
         );
         certain();
-        return;
+        return verdicts;
       }
-      if (!(await evaluate(found[0] ?? '', [...stack, target], passes))) certain();
+      const inner = await evaluate(found[0] ?? '', [...stack, target], passes);
+      if (inner === null) certain();
+      else decide(verdicts, inner);
+      return verdicts;
     } finally {
       node.lookups = out.lookups - before + 1;
       if (path) {
@@ -472,8 +497,9 @@ export async function analyseSpf(
     }
   };
 
-  /** False when the record is rejected for its syntax. */
-  const evaluate = async (text: string, stack: string[], passes: boolean): Promise<boolean> => {
+  /** Null when the record is rejected for its syntax. */
+  const evaluate = async (text: string, stack: string[], passes: boolean): Promise<Verdicts | null> => {
+    const verdicts: Verdicts = new Map();
     const here = stack.at(-1) ?? top;
     const record = parseSpf(text);
     // A receiver rejects the whole record before reading any of it.
@@ -484,10 +510,10 @@ export async function analyseSpf(
         `The SPF record of ${shown(here)} has a term that is not valid SPF: "${shown(record.invalid)}". Receivers report an error.`,
         `Correct or remove that term in the record of ${shown(here)}.`,
       );
-      return false;
+      return null;
     }
     for (const d of record.directives) {
-      if (stopped) return true;
+      if (stopped) return verdicts;
       if (d.mechanism === 'all') {
         if (d.qualifier === '+' && stack.length > 1 && passes)
           problem(
@@ -496,13 +522,18 @@ export async function analyseSpf(
             `The record of ${shown(here)}, which yours points to, ends in "+all", so any server in the world can send as your domain.`,
             `Remove the term that leads to ${shown(here)}.`,
           );
+        for (const p of providers) if (!verdicts.has(p)) verdicts.set(p, { qualifier: d.qualifier, path: null });
         // Nothing after "all" is ever read.
         break;
       }
       const target = d.target ?? here;
-      if (d.mechanism === 'include') await follow(target, 'include', stack, passes && d.qualifier === '+');
-      else if (d.mechanism === 'a' || d.mechanism === 'mx' || d.mechanism === 'exists' || d.mechanism === 'ptr') {
-        if (!count()) return true;
+      if (d.mechanism === 'include') {
+        // An include matches only on a pass inside it; fail, softfail and neutral there mean "no match" (5.2).
+        for (const [provider, inner] of await follow(target, 'include', stack, passes && d.qualifier === '+'))
+          if (inner.qualifier === '+' && !verdicts.has(provider))
+            verdicts.set(provider, { qualifier: d.qualifier, path: inner.path });
+      } else if (d.mechanism === 'a' || d.mechanism === 'mx' || d.mechanism === 'exists' || d.mechanism === 'ptr') {
+        if (!count()) return verdicts;
         // "ptr" and macros depend on the sender: they cost a lookup, but whether it finds anything is unknown.
         if (d.mechanism === 'ptr') out.usesPtr = true;
         else if (hasMacro(target)) continue;
@@ -513,11 +544,17 @@ export async function analyseSpf(
     }
     // "redirect" is used only when the record has no "all" anywhere.
     if (!stopped && record.redirect !== null && !record.directives.some((d) => d.mechanism === 'all'))
-      await follow(record.redirect, 'redirect', stack, passes);
-    return true;
+      decide(verdicts, await follow(record.redirect, 'redirect', stack, passes));
+    return verdicts;
   };
 
-  await evaluate(records[0] ?? '', [top], true);
+  for (const [provider, { qualifier, path }] of (await evaluate(records[0] ?? '', [top], true)) ?? []) {
+    if (!path) continue;
+    if (qualifier === '+') out.providers.push(path);
+    // A record that could not be read before that term might already have let the mail pass.
+    else if (!out.issues.slice(0, path.issuesBefore).some(isSpfUnread)) out.rejected.push(provider);
+  }
+  out.providers.sort((a, b) => a.min - b.min);
 
   const over = FAMILIES.filter((family) => out.voidByFamily[family] > SPF_VOID_LIMIT);
   if (!voidConfirmed() && over.length > 0) {

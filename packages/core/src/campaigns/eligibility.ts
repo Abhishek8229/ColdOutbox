@@ -6,6 +6,8 @@
  * to write to someone: permission needs its own recorded evidence.
  */
 
+import type { SequenceStep } from '../leads/followups.ts';
+
 export const BLOCK_REASONS = [
   'do_not_contact',
   'archived',
@@ -215,6 +217,18 @@ export function decideEligibility(f: RecipientFlags, sender: SenderState | null)
   if (f.freshness === 'unknown') warnings.push('address_age_unknown');
   const reasons: EligibilityReason[] = [...blocked, ...held];
   return { status: blocked.length > 0 ? 'blocked' : held.length > 0 ? 'held' : 'eligible', reasons, warnings };
+}
+
+/**
+ * The reasons that still stop one step of a sequence that is already under way. The outreach claim already covers
+ * other campaigns, and a follow-up's own conversation is expected. Dispatch, plan approval and Apply approvals
+ * share this rule.
+ */
+export function stepBlockingReasons(reasons: EligibilityReason[], step: SequenceStep): EligibilityReason[] {
+  return reasons.filter(
+    (r) =>
+      r !== 'other_campaign' && r !== 'possible_duplicate' && !(step !== 'initial' && r === 'existing_conversation'),
+  );
 }
 
 /** The recorded basis for writing to someone. A person attests it, with a reference; it is never inferred. */

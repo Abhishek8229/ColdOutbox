@@ -572,6 +572,26 @@ export async function campaignRecipientIds(
 }
 
 /**
+ * The steps of a campaign confirmed in the Sent folder, and when. `open` says the person still has an unsent,
+ * uncancelled step: their sequence is under way.
+ */
+export async function sentSteps(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+): Promise<{ leadId: string; step: SequenceStep; sentAt: Date; open: boolean }[]> {
+  const rows = await tx.execute<{ lead_id: string; step: SequenceStep; sent_at: string; open: boolean }>(sql`
+    select s.lead_id, s.step, s.sent_at::text as sent_at,
+           exists (select 1 from coldoutbox.send_intents o
+             where o.workspace_id = s.workspace_id and o.campaign_id = s.campaign_id and o.lead_id = s.lead_id
+               and o.status in ('waiting', 'scheduled', 'held')) as open
+      from coldoutbox.send_intents s
+     where s.workspace_id = ${workspaceId} and s.campaign_id = ${campaignId} and s.status = 'sent'
+       and s.lead_id is not null and s.step is not null`);
+  return rows.rows.map((r) => ({ leadId: r.lead_id, step: r.step, sentAt: new Date(r.sent_at), open: r.open }));
+}
+
+/**
  * Every active person in a campaign, in the order they joined, with the facts
  * the pre-launch checks use. Bounded by the audience limit; every fact is an
  * indexed lookup in the same workspace.
