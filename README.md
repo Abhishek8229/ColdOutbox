@@ -28,7 +28,7 @@ The [product requirements](PRD.md) list all confirmed features. The central ones
 ## Privacy and deliverability principles
 
 - No open or click tracking, tracking pixels, rewritten links, hidden markers or analytics parameters. One narrow, optional exception: a static website link per sending mailbox with one `ref` code that names the mailbox, never a recipient ([docs/website-attribution.md](docs/website-attribution.md)).
-- No automatic warm-up, fake engagement, scraping, lead discovery or sender rotation to avoid restrictions.
+- No fake engagement, third-party warm-up network, automatic replies, scraping, lead discovery or sender rotation to avoid restrictions. [Warm-up](docs/warmup.md) only ramps a mailbox's daily allowance and sends scheduled tests to people who agreed, after an owner activates them.
 - Opt-outs apply across the whole workspace and survive deletion and reimport.
 - Each workspace's data stays private. Imported files, email text and model output are treated as untrusted data.
 - Delaying one uncertain email is preferred over sending it twice.

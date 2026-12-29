@@ -1627,6 +1627,7 @@ export async function newLeadReplies(
       from coldoutbox.mail_messages m
      where m.workspace_id = ${workspaceId} and m.mailbox_id = ${mailboxId} and m.direction = 'inbound'
        and m.auto_kind is null and m.conversation_id is not null and m.removed_at is null
+       and not exists (select 1 from coldoutbox.mail_conversations w where w.id = m.conversation_id and w.warmup)
        and m.created_at > now() - interval '2 days'
        and not exists (select 1 from coldoutbox.notifications n
          where n.workspace_id = m.workspace_id and n.dedupe_key = 'reply:' || m.id::text)
@@ -1681,7 +1682,7 @@ export async function listTestAddresses(
   const rows = await tx.execute<{ id: string; address: string; added_at: string; added_by_name: string | null }>(sql`
     select a.id, a.address, a.added_at::text as added_at, u.display_name as added_by_name
       from coldoutbox.placement_test_addresses a left join coldoutbox.users u on u.id = a.added_by
-     where a.workspace_id = ${workspaceId} and a.removed_at is null order by a.address limit 50`);
+     where a.workspace_id = ${workspaceId} and a.removed_at is null and a.disabled_at is null order by a.address`);
   return rows.rows.map((r) => ({
     id: r.id,
     address: r.address,
@@ -1693,7 +1694,7 @@ export async function listTestAddresses(
 export async function isTestAddress(tx: Transaction, workspaceId: string, address: string): Promise<boolean> {
   const rows = await tx.execute<{ found: boolean }>(sql`
     select exists (select 1 from coldoutbox.placement_test_addresses
-      where workspace_id = ${workspaceId} and address = ${address} and removed_at is null) as found`);
+      where workspace_id = ${workspaceId} and address = ${address} and removed_at is null and disabled_at is null) as found`);
   return rows.rows[0]?.found ?? false;
 }
 
@@ -1720,11 +1721,15 @@ export async function insertPlacementTest(
     senderDomain: string;
     address: string;
     userId: string;
+    /** Set for tests a warm-up schedule queued. */
+    scheduleRevision?: number;
   },
 ): Promise<string> {
   const rows = await tx.execute<{ id: string }>(sql`
-    insert into coldoutbox.placement_tests (workspace_id, intent_id, mailbox_id, sender_domain, address, created_by)
-    values (${input.workspaceId}, ${input.intentId}, ${input.mailboxId}, ${input.senderDomain}, ${input.address}, ${input.userId})
+    insert into coldoutbox.placement_tests
+      (workspace_id, intent_id, mailbox_id, sender_domain, address, created_by, schedule_revision)
+    values (${input.workspaceId}, ${input.intentId}, ${input.mailboxId}, ${input.senderDomain}, ${input.address}, ${input.userId},
+            ${input.scheduleRevision ?? null})
     returning id`);
   return rows.rows[0]?.id ?? '';
 }

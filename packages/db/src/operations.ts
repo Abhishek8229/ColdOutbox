@@ -263,6 +263,14 @@ export async function applyRecoveryHold(
             stop_version = stop_version + 1, updated_at = now()`,
   );
   const schedule = await db.query(`delete from coldoutbox.send_schedule`);
+  // Scheduled delivery tests are never resumed by a restore: an owner confirms them again.
+  const hasWarmup = await db.query<{ present: boolean }>(
+    `select to_regclass('coldoutbox.warmup_schedules') is not null as present`,
+  );
+  if (hasWarmup.rows[0]?.present)
+    await db.query(
+      `update coldoutbox.warmup_schedules set state = 'off', activated_by = null, activated_at = null, updated_at = now()`,
+    );
   const attempts = await db.query(
     `update coldoutbox.send_attempts set outcome = 'unknown', error_kind = 'restored_from_backup', finished_at = now()
       where outcome is null`,

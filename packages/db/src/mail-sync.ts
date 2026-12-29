@@ -675,6 +675,57 @@ export async function manualSentMatches(
   return empty;
 }
 
+/**
+ * Delivery tests in one mailbox whose sent copy or replies appear in this batch, matched like manual
+ * emails: by the provider thread, the message's own IDs and reply headers, never by an address alone.
+ */
+export async function testSentMatches(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  batch: { threadIds: string[]; messageIds: string[]; providerIds: string[] },
+): Promise<{ threads: Set<string>; messageIds: Set<string>; providerIds: Set<string> }> {
+  const out = { threads: new Set<string>(), messageIds: new Set<string>(), providerIds: new Set<string>() };
+  if (batch.threadIds.length + batch.messageIds.length + batch.providerIds.length === 0) return out;
+  const rows = await tx.execute<{
+    provider_thread_id: string | null;
+    internet_message_id: string | null;
+    provider_message_id: string | null;
+  }>(sql`
+    select provider_thread_id, internet_message_id, provider_message_id from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and kind = 'placement_test'
+       and status in ('submitting', 'accepted', 'sent', 'unknown')
+       and (provider_thread_id = any(${sql.param(batch.threadIds)}::text[])
+         or internet_message_id = any(${sql.param(batch.messageIds)}::text[])
+         or provider_message_id = any(${sql.param(batch.providerIds)}::text[]))`);
+  for (const r of rows.rows) {
+    if (r.provider_thread_id) out.threads.add(r.provider_thread_id);
+    if (r.internet_message_id) out.messageIds.add(r.internet_message_id);
+    if (r.provider_message_id) out.providerIds.add(r.provider_message_id);
+  }
+  return out;
+}
+
+/** Mark conversations that belong to a delivery test, in the same transaction that keeps their messages. */
+export async function markTestConversations(
+  tx: Transaction,
+  workspaceId: string,
+  conversationIds: readonly string[],
+): Promise<void> {
+  if (conversationIds.length === 0) return;
+  await tx.execute(sql`
+    update coldoutbox.mail_conversations c set warmup = true
+     where c.workspace_id = ${workspaceId} and c.id = any(${sql.param(conversationIds)}::uuid[]) and not c.warmup
+       and exists (
+         select 1 from coldoutbox.mail_messages m
+           join coldoutbox.send_intents i
+             on i.workspace_id = m.workspace_id and i.mailbox_id = m.mailbox_id and i.kind = 'placement_test'
+            and (i.internet_message_id = m.internet_message_id or i.internet_message_id = m.in_reply_to
+              or i.internet_message_id = any(m.reference_ids) or i.provider_message_id = m.provider_message_id
+              or i.provider_thread_id = m.provider_thread_id)
+          where m.workspace_id = c.workspace_id and m.conversation_id = c.id)`);
+}
+
 /** Link confirmed manual emails to the conversation their sent copy was kept in (once). */
 export async function linkManualConversations(
   tx: Transaction,

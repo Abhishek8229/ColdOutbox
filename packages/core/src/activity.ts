@@ -105,6 +105,9 @@ export const ACTIVITY_ACTIONS = [
   'placement.address_removed',
   'placement.requested',
   'placement.observed',
+  'warmup.ramp_changed',
+  'warmup.recipient_changed',
+  'warmup.schedule_changed',
   'lead.opted_out',
   'sample.added',
   'sample.removed',
@@ -267,6 +270,9 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'placement.address_removed': 'Test address removed',
   'placement.requested': 'Placement test confirmed',
   'placement.observed': 'Placement test result recorded',
+  'warmup.ramp_changed': 'Warm-up ramp changed',
+  'warmup.recipient_changed': 'Test recipient changed',
+  'warmup.schedule_changed': 'Warm-up testing changed',
   'lead.opted_out': 'Recipient opted out',
   'sample.added': 'Writing sample added',
   'sample.removed': 'Writing sample removed',
@@ -442,6 +448,14 @@ export const activityReason = {
   placementAddressRemoved: () => 'An authorized test address was removed.',
   placementRequested: () => 'A manual inbox placement test was confirmed and handed to the worker to send.',
   placementObserved: (folder: string) => `Placement test result recorded by a person: ${folder}.`,
+  warmupRamp: (change: 'saved' | 'paused' | 'resumed' | 'stopped', mailboxes: number) =>
+    `A warm-up ramp was ${change} for ${counted(mailboxes, 'mailbox', 'mailboxes')}.`,
+  warmupRecipient: (change: 'added' | 'updated' | 'enabled' | 'disabled') =>
+    `A consenting test recipient was ${change}.`,
+  warmupSchedule: (change: 'saved' | 'activated' | 'paused' | 'stopped') =>
+    change === 'activated'
+      ? 'Scheduled delivery tests were confirmed and activated.'
+      : `Scheduled delivery tests were ${change}. Nothing queued is sent.`,
   optedOut: () => 'The recipient asked to stop through the opt-out link. The address is on the do-not-contact list.',
   sampleAdded: () => 'A writing sample supplied by a member was added.',
   sampleRemoved: () => 'A writing sample was removed. Its text was deleted.',

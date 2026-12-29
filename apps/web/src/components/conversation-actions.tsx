@@ -14,7 +14,16 @@ import { Badge, plural } from './leads.tsx';
  * hand. ColdOutbox never forwards, exports or creates a forwarding rule, and
  * never asks for the personal address.
  */
-export function ConversationActions({ workspaceId, conversationId }: { workspaceId: string; conversationId: string }) {
+export function ConversationActions({
+  workspaceId,
+  conversationId,
+  warmup = false,
+}: {
+  workspaceId: string;
+  conversationId: string;
+  /** A reply to a warm-up test: there is no lead, so no follow-ups and no interested handoff. */
+  warmup?: boolean;
+}) {
   const client = useQueryClient();
   const key = [...workspaceKey(workspaceId), 'outbound', conversationId] as const;
   const view = useQuery({
@@ -152,41 +161,45 @@ export function ConversationActions({ workspaceId, conversationId }: { workspace
         </dl>
         <pre className="mail-body">{text}</pre>
         <p className="faint">
-          It goes once, in this conversation. Any automatic follow-ups still planned for this person are cancelled,
-          because a person is handling the conversation now.
+          It goes once, in this conversation.
+          {warmup
+            ? ''
+            : ' Any automatic follow-ups still planned for this person are cancelled, because a person is handling the conversation now.'}
         </p>
       </ConfirmDialog>
 
-      <div className="handoff">
-        <div className="handoff__text">
-          <h3 className="subhead">Interested</h3>
-          {v.handoff ? (
-            <p className="notice notice--ok">
-              Marked interested {formatDateTime(v.handoff.markedAt)}
-              {v.handoff.markedBy ? ` by ${v.handoff.markedBy}` : ''}. {plural(v.handoff.messageCount, 'message')} in
-              this conversation.
-            </p>
-          ) : (
-            <p className="faint">
-              Mark the person as interested to stop any automatic follow-ups and move this one conversation to your own
-              mail by hand.
-            </p>
-          )}
-        </div>
-        {v.canHandoff ? (
-          <div className="actions handoff__action">
-            <button
-              type="button"
-              className="btn btn--secondary"
-              onClick={() => {
-                setHandoff(true);
-              }}
-            >
-              {v.handoff ? 'Open handoff steps' : 'Mark interested and hand off'}
-            </button>
+      {warmup ? null : (
+        <div className="handoff">
+          <div className="handoff__text">
+            <h3 className="subhead">Interested</h3>
+            {v.handoff ? (
+              <p className="notice notice--ok">
+                Marked interested {formatDateTime(v.handoff.markedAt)}
+                {v.handoff.markedBy ? ` by ${v.handoff.markedBy}` : ''}. {plural(v.handoff.messageCount, 'message')} in
+                this conversation.
+              </p>
+            ) : (
+              <p className="faint">
+                Mark the person as interested to stop any automatic follow-ups and move this one conversation to your
+                own mail by hand.
+              </p>
+            )}
           </div>
-        ) : null}
-      </div>
+          {v.canHandoff ? (
+            <div className="actions handoff__action">
+              <button
+                type="button"
+                className="btn btn--secondary"
+                onClick={() => {
+                  setHandoff(true);
+                }}
+              >
+                {v.handoff ? 'Open handoff steps' : 'Mark interested and hand off'}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      )}
       <ConfirmDialog
         open={handoff}
         title="Hand off this conversation"

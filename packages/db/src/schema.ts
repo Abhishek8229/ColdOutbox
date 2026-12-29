@@ -1160,6 +1160,8 @@ export const mailConversations = appSchema.table(
     lastMessageAt: timestamp('last_message_at', { withTimezone: true }),
     lastInboundAt: timestamp('last_inbound_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    /** A reply thread of a delivery test: shown only in the Warm-up Inbox and left out of outreach figures. */
+    warmup: boolean('warmup').notNull().default(false),
   },
   (table) => [
     unique('mail_conversations_workspace_id_unique').on(table.workspaceId, table.id),
@@ -2420,8 +2422,14 @@ export const placementTestAddresses = appSchema.table(
     addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
     removedAt: timestamp('removed_at', { withTimezone: true }),
     removedBy: uuid('removed_by'),
+    label: text('label'),
+    /** When an owner recorded that the person agreed to receive test messages. Null: never used by schedules. */
+    consentAt: timestamp('consent_at', { withTimezone: true }),
+    consentBy: uuid('consent_by'),
+    disabledAt: timestamp('disabled_at', { withTimezone: true }),
   },
   (table) => [
+    check('placement_test_addresses_label_check', sql`coalesce(char_length(${table.label}), 0) <= 100`),
     foreignKey({
       name: 'placement_test_addresses_workspace_fk',
       columns: [table.workspaceId],
@@ -2459,6 +2467,8 @@ export const placementTests = appSchema.table(
     dkim: text('dkim'),
     dmarc: text('dmarc'),
     note: text('note'),
+    /** Set for tests a warm-up schedule created: the schedule revision whose content was confirmed. */
+    scheduleRevision: integer('schedule_revision'),
     observedBy: uuid('observed_by'),
     observedAt: timestamp('observed_at', { withTimezone: true }),
     createdBy: uuid('created_by').notNull(),
@@ -2474,7 +2484,7 @@ export const placementTests = appSchema.table(
     check(
       'placement_tests_observed_check',
       sql`(${table.observedAt} is null) = (${table.observedFolder} is null)
-      and (${table.observedFolder} is null or ${table.observedFolder} in ('inbox', 'primary', 'other_tab', 'spam', 'not_found'))
+      and (${table.observedFolder} is null or ${table.observedFolder} in ('inbox', 'promotions', 'primary', 'other_tab', 'spam', 'not_found'))
       and coalesce(${table.spf}, 'not_checked') in ('pass', 'fail', 'none', 'not_checked')
       and coalesce(${table.dkim}, 'not_checked') in ('pass', 'fail', 'none', 'not_checked')
       and coalesce(${table.dmarc}, 'not_checked') in ('pass', 'fail', 'none', 'not_checked')
@@ -3813,6 +3823,94 @@ export const campaignExternalBatches = appSchema.table(
       and (${table.lastImport} is null or octet_length(${table.lastImport}::text) <= 65536)
       and (${table.snapshot} is null or (jsonb_typeof(${table.snapshot}) = 'object'
         and octet_length(${table.snapshot}::text) <= 4194304))`,
+    ),
+  ],
+);
+
+/**
+ * Per-mailbox warm-up ramp, keyed by the lowercased address so reconnecting a mailbox keeps it. It only
+ * ever lowers that address's daily limit. Stopping a ramp deletes the row; the activity history stays.
+ */
+export const mailboxRamps = appSchema.table(
+  'mailbox_ramps',
+  {
+    workspaceId: uuid('workspace_id').notNull(),
+    mailboxKey: text('mailbox_key').notNull(),
+    startDaily: integer('start_daily').notNull(),
+    targetDaily: integer('target_daily').notNull(),
+    durationDays: integer('duration_days').notNull(),
+    startDate: date('start_date', { mode: 'string' }).notNull(),
+    sendDays: smallint('send_days').array().notNull(),
+    windowStart: integer('window_start').notNull(),
+    windowEnd: integer('window_end').notNull(),
+    timeZone: text('time_zone').notNull(),
+    state: text('state').$type<'active' | 'paused'>().notNull(),
+    progressDays: integer('progress_days').notNull().default(0),
+    runningSince: timestamp('running_since', { withTimezone: true }),
+    updatedBy: uuid('updated_by').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ name: 'mailbox_ramps_pkey', columns: [table.workspaceId, table.mailboxKey] }),
+    foreignKey({ name: 'mailbox_ramps_workspace_fk', columns: [table.workspaceId], foreignColumns: [workspaces.id] }),
+    check(
+      'mailbox_ramps_values_check',
+      sql`${table.startDaily} between 1 and 200 and ${table.targetDaily} between ${table.startDaily} and 200
+        and ${table.durationDays} between 1 and 3650 and ${table.progressDays} between 0 and ${table.durationDays} - 1
+        and cardinality(${table.sendDays}) between 1 and 7 and ${table.windowStart} >= 0
+        and ${table.windowEnd} <= 1440 and ${table.windowStart} < ${table.windowEnd}`,
+    ),
+    check(
+      'mailbox_ramps_state_check',
+      sql`${table.state} in ('active', 'paused') and (${table.state} = 'active') = (${table.runningSince} is not null)`,
+    ),
+    check(
+      'mailbox_ramps_key_check',
+      sql`char_length(${table.mailboxKey}) between 1 and 254 and ${table.mailboxKey} = lower(${table.mailboxKey})`,
+    ),
+  ],
+);
+
+/**
+ * The workspace's scheduled delivery tests. Nothing is sent while the state is not 'active', and only an
+ * explicit activation of the saved revision sets it. Saving any change turns it off again.
+ */
+export const warmupSchedules = appSchema.table(
+  'warmup_schedules',
+  {
+    workspaceId: uuid('workspace_id').primaryKey(),
+    state: text('state').$type<'off' | 'active' | 'paused'>().notNull().default('off'),
+    revision: integer('revision').notNull().default(1),
+    mailboxIds: uuid('mailbox_ids').array().notNull(),
+    testsPerMailbox: integer('tests_per_mailbox').notNull(),
+    recipientGapDays: integer('recipient_gap_days').notNull(),
+    sendDays: smallint('send_days').array().notNull(),
+    windowStart: integer('window_start').notNull(),
+    windowEnd: integer('window_end').notNull(),
+    timeZone: text('time_zone').notNull(),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    activatedBy: uuid('activated_by'),
+    activatedAt: timestamp('activated_at', { withTimezone: true }),
+    updatedBy: uuid('updated_by').notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: 'warmup_schedules_workspace_fk',
+      columns: [table.workspaceId],
+      foreignColumns: [workspaces.id],
+    }),
+    check(
+      'warmup_schedules_state_check',
+      sql`${table.state} in ('off', 'active', 'paused') and (${table.state} = 'off' or ${table.activatedBy} is not null)`,
+    ),
+    check(
+      'warmup_schedules_values_check',
+      sql`${table.testsPerMailbox} between 1 and 200 and ${table.recipientGapDays} between 1 and 3650
+        and cardinality(${table.sendDays}) between 1 and 7 and ${table.windowStart} >= 0
+        and ${table.windowEnd} <= 1440 and ${table.windowStart} < ${table.windowEnd}
+        and char_length(${table.subject}) between 1 and 200 and char_length(${table.body}) between 1 and 5000`,
     ),
   ],
 );

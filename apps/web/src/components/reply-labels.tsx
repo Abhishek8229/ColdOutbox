@@ -9,8 +9,9 @@ import { Badge } from './leads.tsx';
 export const labelsKey = (workspaceId: string, conversationId: string) =>
   ['workspace', workspaceId, 'inbox', 'labels', conversationId] as const;
 
-export function useConversationLabels(workspaceId: string, conversationId: string) {
+export function useConversationLabels(workspaceId: string, conversationId: string, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: labelsKey(workspaceId, conversationId),
     queryFn: () => getConversationLabels(workspaceId, conversationId),
   });
