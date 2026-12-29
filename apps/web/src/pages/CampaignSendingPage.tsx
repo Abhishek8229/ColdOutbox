@@ -1,13 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
-import type { CampaignRun, IntentRowView } from '@coldoutbox/contracts';
+import type { CampaignRun, CampaignStatus, IntentRowView } from '@coldoutbox/contracts';
 import { STEP_LABELS } from '@coldoutbox/core';
 import {
   campaignRunAction,
   getCampaign,
   getCampaignMessages,
   getCampaignRun,
+  getCampaignStatus,
   launchCampaign,
   resolveMessage,
 } from '../api.ts';
@@ -48,6 +49,15 @@ const TABS = [
 ] as const;
 
 /**
+ * The polled figures that can change who may be launched. Progress through the queue (scheduled to sent)
+ * does not, so it does not make the page check every recipient again.
+ */
+function readinessMark(s: CampaignStatus): string {
+  const total = Object.values(s.counts).reduce((sum, count) => sum + count, 0);
+  return [s.revision, s.runState, s.outbound, s.workspaceStopped, total, s.counts.held, s.counts.cancelled].join('|');
+}
+
+/**
  * A campaign's sending (S06): launch after the checks, pause, resume and
  * cancel, what is scheduled, held, sent or uncertain and why. Every message is
  * checked again by the worker just before it goes out; this page shows the
@@ -67,9 +77,26 @@ export function CampaignSendingPage() {
   });
   const run = useQuery({
     queryKey: [...key, 'run'],
-    queryFn: () => getCampaignRun(workspace.id, campaignId),
+    queryFn: () => getCampaignStatus(workspace.id, campaignId),
     refetchInterval: (q) => (q.state.data?.runState === 'running' ? 10_000 : 30_000),
   });
+  // Checking every recipient is the costly part, so it is not polled. It is read on open, after an action
+  // here (the invalidation below), before a confirmation, and when the polled figures above change it.
+  // One query throughout, so the last check stays on screen when a newer one fails.
+  const mark = run.data ? readinessMark(run.data) : null;
+  const checked = useQuery({
+    queryKey: [...key, 'readiness'],
+    queryFn: () => getCampaignRun(workspace.id, campaignId),
+    enabled: mark !== null,
+    gcTime: 0,
+  });
+  const { refetch: recheck } = checked;
+  const checkedMark = useRef(mark);
+  useEffect(() => {
+    if (mark !== null && checkedMark.current !== null && checkedMark.current !== mark)
+      void recheck({ cancelRefetch: false });
+    checkedMark.current = mark;
+  }, [mark, recheck]);
   const messages = useQuery({
     queryKey: [...key, 'messages', tab, page],
     queryFn: () => getCampaignMessages(workspace.id, campaignId, tab, page),
@@ -79,10 +106,26 @@ export function CampaignSendingPage() {
   const refresh = () => client.invalidateQueries({ queryKey: key });
 
   if (detail.isPending || run.isPending) return <SkeletonRows rows={5} label="Loading sending" />;
-  if (detail.isError) return <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />;
-  if (run.isError) return <ErrorNotice error={run.error} onRetry={() => void run.refetch()} />;
+  // Only a first read replaces the page. A later refresh that fails leaves what was read, with a notice.
+  if (!detail.data) return <ErrorNotice error={detail.error} onRetry={() => void detail.refetch()} />;
+  if (!run.data) return <ErrorNotice error={run.error} onRetry={() => void run.refetch()} />;
+  if (!checked.data) {
+    if (checked.isError) return <ErrorNotice error={checked.error} onRetry={() => void checked.refetch()} />;
+    return <SkeletonRows rows={5} label="Checking recipients" />;
+  }
+  const failed = [detail, run, checked].find((q) => q.isError);
   const d = detail.data;
-  const r = run.data;
+  // While a newer check is loading or has failed, the last figures stay on screen but launching is off.
+  const r: CampaignRun = {
+    ...run.data,
+    readiness: checked.data.readiness,
+    can: { ...run.data.can, launch: !checked.isFetching && !checked.isError && checked.data.can.launch },
+  };
+  /** Read the campaign and every recipient again before showing a confirmation. */
+  const review = async () => {
+    const [campaign, fresh] = await Promise.all([detail.refetch(), checked.refetch()]);
+    return !campaign.isError && !fresh.isError && fresh.data?.can.launch === true;
+  };
   const state = RUN_LABEL[r.runState];
 
   const blockers = r.readiness.blockers;
@@ -111,6 +154,11 @@ export function CampaignSendingPage() {
         </header>
       </div>
 
+      {failed ? (
+        <ErrorNotice error={failed.error} onRetry={() => void failed.refetch()}>
+          This page could not be updated, so it may be out of date. {errorText(failed.error)}
+        </ErrorNotice>
+      ) : null}
       {showOutbound ? <p className="notice">{d.sending.explanation}</p> : null}
       {r.workspaceStopped ? (
         <p className="notice notice--error">
@@ -269,6 +317,7 @@ export function CampaignSendingPage() {
             revision={d.revision}
             run={r}
             mailboxes={d.mailboxes.filter((m) => m.selected).map((m) => m.email)}
+            onReview={review}
             onDone={refresh}
           />
         </aside>
@@ -335,6 +384,7 @@ function LaunchCard({
   revision,
   run,
   mailboxes,
+  onReview,
   onDone,
 }: {
   workspaceId: string;
@@ -342,18 +392,26 @@ function LaunchCard({
   revision: number;
   run: CampaignRun;
   mailboxes: string[];
+  onReview: () => Promise<boolean>;
   onDone: () => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const titleId = useId();
   const first = run.runState === 'not_launched' || run.runState === 'completed';
   const launch = useMutation({
     mutationFn: () =>
-      launchCampaign(workspaceId, campaignId, { expectedRevision: revision, confirmPeople: run.readiness.ready }),
+      launchCampaign(workspaceId, campaignId, {
+        expectedRevision: revision,
+        confirmPeople: run.readiness.ready,
+        confirmPlan: run.readiness.planDigest,
+      }),
     onSuccess: async () => {
       setOpen(false);
       await onDone();
     },
+    // A refused launch shows the current figures, to be confirmed again.
+    onError: onDone,
   });
   const rd = run.readiness;
   return (
@@ -376,6 +434,12 @@ function LaunchCard({
           <dt>{rd.messages === 1 ? 'Planned message' : 'Planned messages'}</dt>
           <dd>{n(rd.messages)}</dd>
         </div>
+        {rd.refreshMessages > 0 ? (
+          <div>
+            <dt>Held, to put back</dt>
+            <dd>{n(rd.refreshMessages)}</dd>
+          </div>
+        ) : null}
         {rd.alreadyLaunched > 0 ? (
           <div>
             <dt>Already launched</dt>
@@ -408,9 +472,15 @@ function LaunchCard({
       <button
         type="button"
         className="btn btn--primary launch-panel__cta"
-        disabled={!run.can.launch}
+        disabled={!run.can.launch || reviewing}
         onClick={() => {
-          setOpen(true);
+          launch.reset();
+          setReviewing(true);
+          void onReview()
+            .then(setOpen)
+            .finally(() => {
+              setReviewing(false);
+            });
         }}
       >
         {first ? 'Launch campaign' : 'Apply approvals'}
@@ -429,6 +499,7 @@ function LaunchCard({
         confirmLabel={first ? `Launch for ${plural(rd.ready, 'person', 'people')}` : 'Apply approvals'}
         tone="primary"
         busy={launch.isPending}
+        confirmDisabled={!run.can.launch}
         error={launch.isError ? errorText(launch.error) : null}
         onConfirm={() => {
           launch.mutate();
@@ -439,9 +510,19 @@ function LaunchCard({
       >
         <ul className="plain-list">
           <li>
-            {plural(rd.ready, 'eligible, approved person', 'eligible, approved people')}, at most{' '}
-            {plural(rd.messages, 'message')} in total.
+            {plural(rd.messages, 'message')} in total, never more. Any that no longer fit before the end date are held,
+            not sent.
           </li>
+          <li>
+            {plural(rd.ready, 'newly eligible, approved person', 'newly eligible, approved people')}:{' '}
+            {plural(rd.messages - rd.refreshMessages, 'new message')}.
+          </li>
+          {rd.refreshMessages > 0 ? (
+            <li>
+              {plural(rd.refreshMessages, 'previously held message')} to {plural(rd.refreshPeople, 'person', 'people')}{' '}
+              put back on the schedule.
+            </li>
+          ) : null}
           <li>
             From {mailboxes.length > 0 ? mailboxes.join(', ') : 'no mailbox'}. A message never moves to another mailbox.
           </li>

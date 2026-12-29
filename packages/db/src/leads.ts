@@ -16,6 +16,7 @@ import {
   type StagedRow,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { recordPermanentRefusals } from './refusals.ts';
 import { leads } from './schema.ts';
 import { stopPendingOutreachFor } from './sending.ts';
 
@@ -546,12 +547,14 @@ export async function writeImport(tx: Transaction, input: WriteImportInput): Pro
   const refusals = [...plan.leads.values()].filter((l) => l.refusal).map((l) => emailHash(workspaceId, l.key));
   let suppressionsAdded = 0;
   if (refusals.length > 0) {
-    const res = await tx.execute(sql`
-      insert into coldoutbox.suppressions (workspace_id, email_hash, reason, import_id, created_by)
-      select ${workspaceId}, h, 'imported_refusal', ${importId}, ${input.actorUserId}
-        from unnest(${textArray(refusals)}) as h
-      on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
-    suppressionsAdded = res.rowCount ?? 0;
+    suppressionsAdded = await recordPermanentRefusals(tx, {
+      workspaceId,
+      emailHashes: refusals,
+      reason: 'imported_refusal',
+      note: null,
+      importId,
+      createdBy: input.actorUserId,
+    });
     await stopPendingOutreachFor(tx, workspaceId, refusals);
   }
 

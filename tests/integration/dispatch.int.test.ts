@@ -245,7 +245,10 @@ describe('dispatch', () => {
     const stop = await call('POST', `/api/v1/workspaces/${owner.ws}/sending/stop`, { note: 'Checking a report' });
     expect(stop.statusCode, stop.body).toBe(200);
     const armed = await admin<{ n: number }>(
-      `select count(*)::int as n from coldoutbox.send_schedule where workspace_id = $1`,
+      // Watchdogs of messages already handed over stay; nothing that could still be sent is armed.
+      `select count(*)::int as n from coldoutbox.send_schedule s
+         join coldoutbox.send_intents i on i.id = s.intent_id
+        where s.workspace_id = $1 and i.status not in ('submitting', 'accepted')`,
       [owner.ws],
     );
     expect(armed[0]?.n).toBe(0);

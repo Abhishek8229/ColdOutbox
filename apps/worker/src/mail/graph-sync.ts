@@ -1,4 +1,5 @@
 import {
+  conversationsBySubject,
   listFolders,
   markLeftFolder,
   saveFolderPosition,
@@ -15,6 +16,7 @@ import {
   type MessageBody,
   type NormalizedMessage,
 } from '@coldoutbox/providers';
+import { subjectKey } from '@coldoutbox/core';
 import {
   check,
   classify,
@@ -46,6 +48,8 @@ const DETAIL_PARALLEL = 4;
 
 interface GraphCursor {
   foldersRefreshedAt?: string;
+  /** Folders the current refresh has not finished, when it needs more than one run. */
+  pending?: string[];
 }
 
 const toGraphFolder = (f: FolderRecord): GraphFolder => ({ id: f.folderId, name: f.name, wellKnown: f.wellKnown });
@@ -54,24 +58,27 @@ const toGraphFolder = (f: FolderRecord): GraphFolder => ({ id: f.folderId, name:
 export async function syncGraph(
   ctx: SyncContext,
   session: GraphSession,
-  state: { phase: string; cursor: Record<string, unknown> },
+  state: { phase: string; cursor: Record<string, unknown>; consecutiveFailures: number },
 ): Promise<boolean> {
   const cursor = state.cursor as GraphCursor;
   const refreshedAt = cursor.foldersRefreshedAt ? Date.parse(cursor.foldersRefreshedAt) : 0;
   const load = () =>
     withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, (tx) => listFolders(tx, ctx.workspaceId, ctx.mailboxId));
   let folders = await load();
+  let foldersRefreshedAt = cursor.foldersRefreshedAt;
   if (folders.length === 0 || Date.now() - refreshedAt > FOLDER_REFRESH_MS) {
     await check(ctx);
     const current = await session.folders();
+    foldersRefreshedAt = new Date().toISOString();
     await commit(ctx, async (tx) => {
       await syncFolderList(tx, ctx.workspaceId, ctx.mailboxId, current);
-      await saveSyncPosition(tx, ctx.workspaceId, ctx.mailboxId, {
-        cursor: { ...cursor, foldersRefreshedAt: new Date().toISOString() },
-      });
+      await saveSyncPosition(tx, ctx.workspaceId, ctx.mailboxId, { cursor: { ...cursor, foldersRefreshedAt } });
     });
     folders = await load();
   }
+  // Every folder must be read before the mailbox counts as refreshed. After a failure, start over.
+  const carried = state.consecutiveFailures === 0 ? (cursor.pending ?? []) : [];
+  const pending = new Set(carried.length > 0 ? carried : folders.map((f) => f.folderId));
 
   const since = new Date(Date.now() - ctx.lookbackDays * 86_400_000);
   // Unfinished rounds first, then folders never synced, then the rest by age.
@@ -130,28 +137,34 @@ export async function syncGraph(
           deltaLink: page.deltaLink,
         });
       });
-      if (!page.nextLink) break;
+      if (!page.nextLink) {
+        pending.delete(folder.folderId);
+        break;
+      }
       link = page.nextLink;
     }
   }
 
   const after = await load();
   const complete = after.every((f) => f.deltaLink !== null && f.nextLink === null);
+  const unread = after.map((f) => f.folderId).filter((id) => pending.has(id));
   await commit(ctx, (tx) =>
     saveSyncPosition(tx, ctx.workspaceId, ctx.mailboxId, {
+      cursor: { foldersRefreshedAt, pending: unread },
       coverage: complete ? 'complete' : 'partial',
       ...(complete ? { phase: 'incremental' as const } : {}),
     }),
   );
-  return !complete;
+  return !complete || unread.length > 0;
 }
 
 /**
  * Graph's delta results carry no reply headers. They are read for messages
  * that may be kept: with the plain-text body for messages in a known thread
- * or from a lead, and without the body for messages held only by a matching
- * subject (their headers may link them to a kept message). Everything else
- * is left in the mailbox, unread by ColdOutbox.
+ * or from a lead, and without the body for messages whose only link is a
+ * matching subject or an address written to (their headers may link them to
+ * a kept message). Everything else is left in the mailbox, unread by
+ * ColdOutbox.
  */
 async function detailsFor(
   ctx: SyncContext,
@@ -162,17 +175,27 @@ async function detailsFor(
   const bodies = new Map<string, MessageBody | null>();
   const detailed = new Map<string, NormalizedMessage>();
   // A reply in a new conversation may be linked only by its headers: read them (never the body) for mail from
-  // an address this mailbox wrote to.
+  // an address this mailbox wrote to, or with the subject of a kept conversation (a reply from another address).
   const excluded = first.filter((c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work' && !c.report);
-  const written = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, (tx) =>
-    writtenToByMailbox(
+  const known = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, async (tx) => ({
+    written: await writtenToByMailbox(
       tx,
       ctx.workspaceId,
       ctx.mailboxId,
       excluded.flatMap((c) => (c.meta.from ? [c.meta.from.address] : [])),
     ),
+    subjects: await conversationsBySubject(
+      tx,
+      ctx.workspaceId,
+      ctx.mailboxId,
+      excluded.map((c) => subjectKey(c.meta.subject)),
+    ),
+  }));
+  const answering = new Set(
+    excluded.filter(
+      (c) => (c.meta.from && known.written.has(c.meta.from.address)) || known.subjects.has(subjectKey(c.meta.subject)),
+    ),
   );
-  const answering = new Set(excluded.filter((c) => c.meta.from && written.has(c.meta.from.address)));
   await mapLimit(
     // S04: delivery reports outside kept conversations are read too, to find their recipient (never stored).
     first.filter((c) => c.decision.kind !== 'exclude' || needsReportBody(c) || answering.has(c)),

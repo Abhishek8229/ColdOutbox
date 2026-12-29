@@ -468,6 +468,7 @@ describe('hosted drafts and units (BUD, KEY)', () => {
       step: 'initial',
       payer: 'purchased',
       expectedCount: preview.eligible + 1,
+      fingerprint: preview.fingerprint,
       operationKey: 'op_s08_batch_1',
       confirm: true,
     });

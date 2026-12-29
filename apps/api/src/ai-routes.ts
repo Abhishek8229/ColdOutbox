@@ -65,6 +65,7 @@ import {
   insertReplyLabel,
   insertResearch,
   insertSample,
+  labelInputDigest,
   labelTarget,
   latestDraftTasks,
   latestResearch,
@@ -149,7 +150,8 @@ export function aiExplanation(ai: AiSettings): string {
 }
 
 function summaryOf(raw: Record<string, unknown> | null): InputSummaryView | null {
-  if (!raw || typeof raw !== 'object') return null;
+  // A queued request keeps only the digest of what was confirmed until the worker submits it.
+  if (!raw || typeof raw !== 'object' || Object.keys(raw).every((k) => k === 'inputDigest')) return null;
   const arr = (v: unknown): unknown[] => (Array.isArray(v) ? (v as unknown[]) : []);
   const str = (v: unknown) => (typeof v === 'string' ? v : null);
   const text = (v: unknown, fallback = '') => (typeof v === 'string' ? v : fallback);
@@ -563,7 +565,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
           enabledForCampaign: enabled,
           payers,
           inputs: built.ok ? { ...built.value.summary, provider: null, model: null } : null,
-          fingerprint: built.ok ? built.value.fingerprint : null,
+          fingerprint: built.ok ? built.value.previewFingerprint : null,
           latest: latest ? taskToView(latest) : null,
           manualAlwaysAvailable: true as const,
         };
@@ -594,10 +596,10 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
             PROBLEM_TEXT[built.problem] ?? 'Not available.',
             built.problem === 'not_in_campaign' ? 404 : 409,
           );
-        if (built.value.fingerprint !== input.fingerprint)
+        if (built.value.previewFingerprint !== input.fingerprint)
           throw new AppError(
             'stale_draft',
-            'This draft changed after you opened it. Reload and ask again; nothing was requested.',
+            'This draft or the information to be sent changed after you reviewed it. Review it and ask again; nothing was requested.',
             409,
           );
         const open = (await latestDraftTasks(tx, access.workspaceId, campaignId, leadId)).find(
@@ -619,7 +621,8 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
           campaignId,
           leadId,
           step,
-          baseFingerprint: input.fingerprint,
+          baseFingerprint: built.value.fingerprint,
+          inputDigest: built.value.inputDigest,
           units: requiresUnits(input.payer) ? 1 : 0,
           regenerate: input.regenerate === true,
           requestedBy: access.userId,
@@ -1011,6 +1014,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
           operationKey: input.operationKey,
           messageId: target.messageId,
           requestedBy: access.userId,
+          inputDigest: labelInputDigest(target),
         });
         if (made.created) await enqueueAiTask(tx, boss, { workspaceId: access.workspaceId, taskId: made.id });
         const task = await getAiTask(tx, access.workspaceId, made.id);

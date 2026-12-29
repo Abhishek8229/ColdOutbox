@@ -272,6 +272,14 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
   }
   const unauthorized = paths.filter((p) => !p.path).map((p) => p.provider);
   if (unauthorized.length > 0) {
+    const refused = unauthorized.filter((p) => analysis.rejected.includes(p));
+    if (refused.length > 0)
+      return result(
+        'incorrect',
+        'confirmed',
+        `The record rejects ${labels(refused, 'and')} mail: the first term that matches it starts with "-", "~" or "?", so no later term can authorize it.`,
+        'Remove that rejecting term, or replace it with a plain include.',
+      );
     if (unread)
       return result(
         'unknown',
@@ -434,10 +442,10 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
   const found: string[] = [];
   const revoked: string[] = [];
   const keyless: string[] = [];
-  let failed = 0;
+  let failed: string | null = null;
   for (const e of entries) {
     if (e.lookup.kind === 'failed') {
-      failed += 1;
+      failed ??= e.lookup.code;
       continue;
     }
     if (e.lookup.kind !== 'found') continue;
@@ -475,7 +483,8 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
       records: keyless.map((s) => `${s}._domainkey`),
     };
   }
-  if (failed === entries.length) return unknown('dkim');
+  // A selector that could not be read may hold the key, so "missing" is not established.
+  if (failed !== null) return unknown('dkim', failed);
   return {
     check: 'dkim',
     status: 'missing',

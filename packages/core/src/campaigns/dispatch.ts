@@ -145,7 +145,7 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   do_not_contact: 'The address is on the do-not-contact list.',
   schedule_ended: 'The campaign’s end date passed before this message could go out.',
   restored_from_backup:
-    'The server was restored from a backup taken before this message was due. It may have gone out since; check the Sent folder and record what happened. It is never resent automatically.',
+    'The server was restored from a backup, and this message may have gone out after it was taken. Check the Sent folder. It is never sent automatically: an uncertain message can be recorded as sent or not sent, and a held follow-up stays held.',
   website_link_changed:
     'The website link in this message does not match its sending mailbox (missing, repeated, another mailbox’s or changed). Nothing was sent. Fix the link, then approve the message again.',
   confirmation_changed:
@@ -410,12 +410,19 @@ export const SAFETY_RULE = { window: 20, pauseAt: 2, warnAt: 1, version: 'bounce
 
 export type SafetyVerdict = 'ok' | 'warn' | 'pause';
 
-export function safetyVerdict(recentAcceptedHashes: readonly string[], permanentFailureHashes: ReadonlySet<string>) {
+export function safetyVerdict(
+  recentAcceptedHashes: readonly string[],
+  permanentFailureHashes: ReadonlySet<string>,
+  /** Failures a person reviewed when resuming a safety pause. */
+  reviewedHashes: ReadonlySet<string> = new Set(),
+) {
   const sample = [...new Set(recentAcceptedHashes)].slice(0, SAFETY_RULE.window);
-  const failures = sample.filter((h) => permanentFailureHashes.has(h)).length;
-  const verdict: SafetyVerdict =
-    failures >= SAFETY_RULE.pauseAt ? 'pause' : failures >= SAFETY_RULE.warnAt ? 'warn' : 'ok';
-  return { verdict, failures, sample: sample.length, rule: SAFETY_RULE.version };
+  const failed = sample.filter((h) => permanentFailureHashes.has(h));
+  const failures = failed.length;
+  // Reviewed failures alone never act again; a new one is judged together with every failure in the window.
+  const fresh = failed.some((h) => !reviewedHashes.has(h));
+  const verdict: SafetyVerdict = !fresh ? 'ok' : failures >= SAFETY_RULE.pauseAt ? 'pause' : 'warn';
+  return { verdict, failures, failed, sample: sample.length, rule: SAFETY_RULE.version };
 }
 
 // ---------------------------------------------------------------------------

@@ -490,12 +490,14 @@ describe('Built-in AI, simulated', () => {
       eligible: number;
       existing: number;
       available: boolean;
+      fingerprint: string;
     }>();
     expect(preview).toMatchObject({ eligible: 2, existing: 1, available: true });
     const body = {
       step: 'initial',
       payer: 'simulated',
       expectedCount: 2,
+      fingerprint: preview.fingerprint,
       operationKey: 'op_writing_bulk_1',
       confirm: true,
     };

@@ -761,7 +761,9 @@ export async function deletionImpact(
 async function stopSendingTo(tx: Transaction, workspaceId: string, leadIds: string[]): Promise<StoppedSending> {
   const set = uuidArray(leadIds);
   const cancelled = await tx.execute<{ id: string; campaign_id: string; lead_id: string }>(sql`
-    update coldoutbox.send_intents set status = 'cancelled', reason = 'lead_deleted', reserved_at = null, updated_at = now()
+    update coldoutbox.send_intents set status = 'cancelled', reserved_at = null, updated_at = now(),
+           -- A step held by a backup restore may have gone out: keeping that reason keeps resumption from offering it.
+           reason = case when reason = 'restored_from_backup' then reason else 'lead_deleted' end
      where workspace_id = ${workspaceId} and kind = 'campaign' and status in ${OPEN_STATUSES} and lead_id = any(${set})
      returning id, campaign_id, lead_id`);
   const held = await tx.execute<{ id: string }>(sql`

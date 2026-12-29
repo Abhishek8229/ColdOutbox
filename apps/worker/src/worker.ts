@@ -42,7 +42,7 @@ import { createBlocklistHandler } from './jobs/blocklist-refresh.ts';
 import { createSenderDomainHandler } from './jobs/sender-domain-health.ts';
 import { createMailboxSyncHandler, startMailboxScheduler } from './jobs/mailbox-sync.ts';
 import { afterMailboxSync, startDispatcher } from './jobs/dispatch.ts';
-import { createAiTaskHandler } from './jobs/ai-task.ts';
+import { createAiTaskHandler, requeueOpenAiTasks } from './jobs/ai-task.ts';
 import { createResearchHandler } from './jobs/company-research.ts';
 import { createPostmasterSyncHandler } from './jobs/postmaster-sync.ts';
 
@@ -208,14 +208,13 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
       (ai.mode === 'simulated' || ai.research === 'simulated' || ai.hosted.mode === 'simulated')
     )
       throw new Error('Simulated AI and research cannot be used in production.');
-    // S08: hosted drafts (free trial and purchased units) use the same queue and handler.
-    if (ai.mode !== 'off' || ai.hosted.mode !== 'off') {
-      await boss.work(
-        AI_TASK_QUEUE,
-        { localConcurrency: 2, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
-        createAiTaskHandler({ db, boss, ai, mailKeyring: settings.keyring, logger: log.child({ component: 'ai' }) }),
-      );
-    }
+    // S08: hosted drafts (free trial and purchased units) use the same queue and handler. It runs with AI off
+    // too, where it calls no provider: tasks left from before are released or held for an owner.
+    await boss.work(
+      AI_TASK_QUEUE,
+      { localConcurrency: 2, pollingIntervalSeconds: config.WORKER_POLL_INTERVAL_SECONDS, batchSize: 1 },
+      createAiTaskHandler({ db, boss, ai, mailKeyring: settings.keyring, logger: log.child({ component: 'ai' }) }),
+    );
     if (ai.research !== 'off') {
       await boss.work(
         RESEARCH_QUEUE,
@@ -290,11 +289,24 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
       })().catch((err: unknown) => {
         log.warn({ err }, 'could not remove staged import files past retention');
       });
+    // AI tasks whose job is gone: every submitted one at startup (also those an earlier release left), then
+    // only ones long past the give-up time.
+    const queue = boss;
+    const requeueAiTasks = (olderThanSeconds: number) =>
+      void requeueOpenAiTasks({ db, boss: queue }, olderThanSeconds)
+        .then((n) => {
+          if (n > 0) log.info({ tasks: n }, 'unfinished AI requests queued to be read again');
+        })
+        .catch((err: unknown) => {
+          log.warn({ err }, 'could not queue unfinished AI requests');
+        });
     prune();
     pruneImports();
+    requeueAiTasks(0);
     pruneTimer = setInterval(() => {
       prune();
       pruneImports();
+      requeueAiTasks(2 * 60 * 60);
     }, 60 * 60_000);
     pruneTimer.unref();
     log.info(

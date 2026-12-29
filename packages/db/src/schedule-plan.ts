@@ -215,14 +215,19 @@ export async function recoverMailboxSchedule(
   const inChunk = periods.slice(0, chunk);
   const until = inChunk[inChunk.length - 1]?.close;
   // Past the last sending day: everything still planned is held as ended.
-  const rows = await tx.execute<{ id: string; due_at: string; step: string | null }>(sql`
-    select id, due_at::text as due_at, step from coldoutbox.send_intents
+  const rows = await tx.execute<{ id: string; due_at: string; step: string | null; retrying: boolean }>(sql`
+    select id, due_at::text as due_at, step, pre_submit_failures > 0 as retrying from coldoutbox.send_intents
      where workspace_id = ${input.workspaceId} and campaign_id = ${input.campaignId}
        and mailbox_id = ${input.mailboxId} and status = 'scheduled' and due_at is not null
        and (${until === undefined} or due_at < ${new Date(until ?? 0).toISOString()}::timestamptz)
      order by due_at, id`);
   if (rows.rows.length === 0) return none;
-  const items = rows.rows.map((r) => ({ id: r.id, dueAt: Date.parse(r.due_at), followUp: r.step !== 'initial' }));
+  const items = rows.rows.map((r) => ({
+    id: r.id,
+    dueAt: Date.parse(r.due_at),
+    followUp: r.step !== 'initial',
+    retrying: r.retrying,
+  }));
   if (!first || until === undefined) {
     await holdEnded(
       tx,

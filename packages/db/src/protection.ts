@@ -14,6 +14,7 @@ import {
 import type { Transaction } from './client.ts';
 import { emailHash, textArray } from './leads.ts';
 import { dismissHash } from './mail-sync.ts';
+import { recordPermanentRefusals } from './refusals.ts';
 import { stopPendingOutreach } from './sending.ts';
 import { recordActivity } from './team.ts';
 
@@ -43,19 +44,27 @@ export interface NewHold {
 /**
  * Put a target on hold. With an active hold for the same target and reason
  * already in place, nothing new is created; an out-of-office hold takes the
- * newer return date and every hold remembers the latest report.
+ * newer return date and every hold remembers the latest report. "Newer" is the
+ * time of the mail event, not the order it was processed in (a rebuilt history
+ * arrives newest first).
  */
 export async function placeHold(tx: Transaction, h: NewHold): Promise<{ id: string; created: boolean }> {
+  // The new report is older than the one the hold came from.
+  const older = sql`exists (select 1 from coldoutbox.recipient_events cur, coldoutbox.recipient_events new
+    where cur.id = coldoutbox.protection_holds.event_id and new.id = excluded.event_id
+      and new.occurred_at < cur.occurred_at)`;
   const rows = await tx.execute<{ id: string; created: boolean }>(sql`
     insert into coldoutbox.protection_holds
       (workspace_id, scope, target_key, reason, source, detail, note, until_on, event_id, created_by)
     values (${h.workspaceId}, ${h.scope}, ${h.targetKey}, ${h.reason}, ${h.source}, ${h.detail ?? null},
             ${h.note ?? null}, ${h.untilOn ?? null}, ${h.eventId ?? null}, ${h.createdBy ?? null})
     on conflict (workspace_id, scope, target_key, reason) where released_at is null do update set
-      until_on = case when excluded.reason = 'out_of_office' then excluded.until_on
+      until_on = case when excluded.reason = 'out_of_office' and not ${older} then excluded.until_on
                       else coldoutbox.protection_holds.until_on end,
-      event_id = coalesce(excluded.event_id, coldoutbox.protection_holds.event_id),
-      detail = coalesce(excluded.detail, coldoutbox.protection_holds.detail)
+      event_id = case when ${older} then coldoutbox.protection_holds.event_id
+                      else coalesce(excluded.event_id, coldoutbox.protection_holds.event_id) end,
+      detail = case when ${older} then coalesce(coldoutbox.protection_holds.detail, excluded.detail)
+                    else coalesce(excluded.detail, coldoutbox.protection_holds.detail) end
     returning id, (xmax = 0) as created`);
   const row = rows.rows[0];
   if (!row) throw new Error('hold was not written');
@@ -607,16 +616,14 @@ export async function recordRefusal(
   tx: Transaction,
   input: { workspaceId: string; emailHash: string; eventId: string },
 ): Promise<boolean> {
-  await tx.execute(sql`
-    update coldoutbox.suppressions
-       set withdrawn_at = now(), withdrawn_note = 'Replaced by the recipient''s own request to stop contact.'
-     where workspace_id = ${input.workspaceId} and email_hash = ${input.emailHash} and withdrawn_at is null
-       and reason in ('manual', 'delivery_failure')`);
-  const res = await tx.execute(sql`
-    insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note, event_id)
-    values (${input.workspaceId}, ${input.emailHash}, 'recipient_request', 'Asked to stop in a reply.', ${input.eventId})
-    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
-  return (res.rowCount ?? 0) > 0;
+  const added = await recordPermanentRefusals(tx, {
+    workspaceId: input.workspaceId,
+    emailHashes: [input.emailHash],
+    reason: 'recipient_request',
+    note: 'Asked to stop in a reply.',
+    eventId: input.eventId,
+  });
+  return added > 0;
 }
 
 /**

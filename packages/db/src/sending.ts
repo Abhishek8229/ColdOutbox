@@ -1,6 +1,7 @@
-import { sql } from 'drizzle-orm';
-import type { IntentStatus, SendKind, SequenceStep } from '@coldoutbox/core';
+import { sql, type SQL } from 'drizzle-orm';
+import { SAFETY_RULE, type IntentStatus, type SendKind, type SequenceStep } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { recordPermanentRefusals } from './refusals.ts';
 
 /**
  * S06 sending storage: the workspace stop and limit, send intents and their
@@ -102,8 +103,12 @@ export async function stopWorkspaceSending(
        where workspace_id = ${input.workspaceId}`);
     changed = true;
   }
+  // A message being handed over, or accepted and not yet confirmed, keeps its watchdog: a stop must never leave
+  // a lost send looking as if it were still on its way.
   const parked = await tx.execute(sql`
-    delete from coldoutbox.send_schedule where workspace_id = ${input.workspaceId}`);
+    delete from coldoutbox.send_schedule s where s.workspace_id = ${input.workspaceId}
+      and not exists (select 1 from coldoutbox.send_intents i
+        where i.workspace_id = s.workspace_id and i.id = s.intent_id and i.status in ('submitting', 'accepted'))`);
   return { changed, inFlight: await countInFlight(tx, input.workspaceId), parked: parked.rowCount ?? 0 };
 }
 
@@ -427,6 +432,7 @@ export async function parkIntent(tx: Transaction, workspaceId: string, intentId:
  * Re-arm every scheduled intent of the workspace (or one campaign) that can
  * run: its campaign running, or a reply or test. Overdue ones become due now;
  * limits and spacing then pace them, so no backlog leaves in a burst.
+ * Also puts back a missing watchdog of a submitting or accepted message.
  */
 export async function rearmScheduled(tx: Transaction, workspaceId: string, campaignId: string | null): Promise<number> {
   const only = campaignId ? sql`and i.campaign_id = ${campaignId}` : sql``;
@@ -437,6 +443,12 @@ export async function rearmScheduled(tx: Transaction, workspaceId: string, campa
       left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
      where i.workspace_id = ${workspaceId} and i.status = 'scheduled' ${only}
        and (i.kind <> 'campaign' or c.run_state = 'running')
+    on conflict (intent_id) do nothing`);
+  await tx.execute(sql`
+    insert into coldoutbox.send_schedule (intent_id, workspace_id, due_at)
+    select i.id, i.workspace_id, now() from coldoutbox.send_intents i
+     where i.workspace_id = ${workspaceId} ${only}
+       and (i.status = 'submitting' or (i.status = 'accepted' and i.kind <> 'placement_test'))
     on conflict (intent_id) do nothing`);
   return res.rowCount ?? 0;
 }
@@ -587,6 +599,9 @@ async function closeAttempt(
  * Nothing was handed to the provider (a stop arrived between the decision
  * and the call, or the token could not be obtained): back to the schedule,
  * reservation released. Only an intent still "submitting" can go back.
+ *
+ * Whether it is armed follows the stop and campaign state as they are now, not as they were when the caller
+ * looked: a stop or pause that was already resumed skipped this intent, so nothing else would arm it again.
  */
 export async function revertSubmitting(
   tx: Transaction,
@@ -599,6 +614,20 @@ export async function revertSubmitting(
     preSubmitFailures?: number;
   },
 ): Promise<boolean> {
+  // Locked before the intent changes: a stop, resume, pause or cancel either committed already and is read here,
+  // or waits and then sees the reverted intent.
+  let stopped = false;
+  let campaign: { id: string; leadId: string; runState: string | null } | null = null;
+  if (input.next.status === 'scheduled') {
+    stopped = (await getSendingState(tx, input.workspaceId, 'share')).stoppedAt !== null;
+    const intent = await getIntent(tx, input.workspaceId, input.intentId);
+    if (intent?.kind === 'campaign' && intent.campaignId && intent.leadId)
+      campaign = {
+        id: intent.campaignId,
+        leadId: intent.leadId,
+        runState: await lockCampaignForDispatch(tx, input.workspaceId, intent.campaignId),
+      };
+  }
   const res = await tx.execute(sql`
     update coldoutbox.send_intents
        set status = ${input.next.status}, reason = ${input.next.status === 'held' ? input.next.reason : null},
@@ -608,9 +637,20 @@ export async function revertSubmitting(
      where workspace_id = ${input.workspaceId} and id = ${input.intentId} and status = 'submitting'`);
   if ((res.rowCount ?? 0) === 0) return false;
   await closeAttempt(tx, input.workspaceId, input.attemptId, 'not_submitted', input.errorKind);
-  if (input.next.status === 'scheduled' && input.next.dueAt)
-    await armIntent(tx, input.workspaceId, input.intentId, input.next.dueAt);
-  else await parkIntent(tx, input.workspaceId, input.intentId);
+  if (campaign?.runState === 'cancelled') {
+    // Cancelling skipped the in-flight step; it ends with the rest of the sequence.
+    const scope = { workspaceId: input.workspaceId, campaignId: campaign.id, leadId: campaign.leadId };
+    await cancelOpenSteps(tx, { ...scope, reason: 'campaign_cancelled' });
+    await releaseClaims(tx, { ...scope, reason: 'campaign_cancelled' });
+  } else if (input.next.status !== 'scheduled' || stopped || (campaign && campaign.runState !== 'running'))
+    await parkIntent(tx, input.workspaceId, input.intentId);
+  else if (input.next.dueAt) await armIntent(tx, input.workspaceId, input.intentId, input.next.dueAt);
+  else
+    await tx.execute(sql`
+      insert into coldoutbox.send_schedule (intent_id, workspace_id, due_at)
+      select id, workspace_id, greatest(coalesce(due_at, now()), now()) from coldoutbox.send_intents
+       where workspace_id = ${input.workspaceId} and id = ${input.intentId}
+      on conflict (intent_id) do update set due_at = excluded.due_at`);
   return true;
 }
 
@@ -709,6 +749,27 @@ export async function workspacesWithOpenWork(tx: Transaction): Promise<string[]>
   const rows = await tx.execute<{ workspace_id: string }>(sql`
     select distinct workspace_id from coldoutbox.send_schedule limit 500`);
   return rows.rows.map((r) => r.workspace_id);
+}
+
+/**
+ * Does this attempt still own its message? Locks the intent row until the transaction ends, so the answer
+ * holds while the caller acts on it. False once the watchdog, a recovery or a person has closed the attempt
+ * or the intent has left "submitting": the worker then submits nothing and changes nothing about the message.
+ */
+export async function attemptStillOpen(
+  tx: Transaction,
+  input: { workspaceId: string; intentId: string; attemptId: string },
+): Promise<boolean> {
+  const intent = await tx.execute<{ status: string }>(sql`
+    select status from coldoutbox.send_intents
+     where workspace_id = ${input.workspaceId} and id = ${input.intentId} for update`);
+  if (intent.rows[0]?.status !== 'submitting') return false;
+  // A second statement, so it sees what was committed while the row lock was awaited.
+  const attempt = await tx.execute(sql`
+    select 1 from coldoutbox.send_attempts
+     where workspace_id = ${input.workspaceId} and intent_id = ${input.intentId} and id = ${input.attemptId}
+       and outcome is null`);
+  return (attempt.rowCount ?? 0) > 0;
 }
 
 /**
@@ -1028,10 +1089,11 @@ export async function setRunState(
            finished_at = ${input.state === 'cancelled' || input.state === 'completed' ? sql`now()` : sql`null`}
      where workspace_id = ${input.workspaceId} and id = ${input.campaignId}`);
   if (input.state !== 'running') {
+    // Watchdogs of messages already handed over stay, as at the workspace stop.
     await tx.execute(sql`
       delete from coldoutbox.send_schedule s using coldoutbox.send_intents i
        where s.workspace_id = ${input.workspaceId} and i.workspace_id = s.workspace_id and i.id = s.intent_id
-         and i.campaign_id = ${input.campaignId}`);
+         and i.campaign_id = ${input.campaignId} and i.status not in ('submitting', 'accepted')`);
   }
 }
 
@@ -1132,50 +1194,178 @@ export interface IntentListRow extends IntentRow {
   leadName: string | null;
 }
 
-export async function listIntents(
-  tx: Transaction,
-  workspaceId: string,
-  filter: {
-    campaignId?: string;
-    kind?: SendKind;
-    statuses?: IntentStatus[];
-    conversationId?: string;
-    limit: number;
-    offset: number;
-  },
-): Promise<{ rows: IntentListRow[]; total: number }> {
+interface IntentListFilter {
+  campaignId?: string;
+  kind?: SendKind;
+  statuses?: IntentStatus[];
+  conversationId?: string;
+  limit: number;
+  offset: number;
+}
+
+const intentListWhere = (workspaceId: string, filter: IntentListFilter) => {
   const parts = [sql`i.workspace_id = ${workspaceId}`];
   if (filter.campaignId) parts.push(sql`i.campaign_id = ${filter.campaignId}`);
   if (filter.kind) parts.push(sql`i.kind = ${filter.kind}`);
   if (filter.statuses?.length) parts.push(sql`i.status = any(${textArray(filter.statuses)})`);
   if (filter.conversationId) parts.push(sql`i.conversation_id = ${filter.conversationId}`);
-  const where = sql.join(parts, sql` and `);
+  return sql.join(parts, sql` and `);
+};
+
+const INTENT_LIST_ORDER = sql`case i.status when 'unknown' then 0 when 'submitting' then 1 when 'held' then 2
+  when 'scheduled' then 3 when 'accepted' then 4 when 'waiting' then 5 else 6 end,
+  i.due_at nulls last, i.updated_at desc, i.id`;
+
+const LEAD_NAME = sql`coalesce(l.full_name, nullif(concat_ws(' ', l.first_name, l.last_name), ''))`;
+
+async function intentTotal(tx: Transaction, where: ReturnType<typeof intentListWhere>): Promise<number> {
+  const total = await tx.execute<{ n: number }>(sql`
+    select count(*)::int as n from coldoutbox.send_intents i where ${where}`);
+  return total.rows[0]?.n ?? 0;
+}
+
+export async function listIntents(
+  tx: Transaction,
+  workspaceId: string,
+  filter: IntentListFilter,
+): Promise<{ rows: IntentListRow[]; total: number }> {
+  const where = intentListWhere(workspaceId, filter);
   const rows = await tx.execute<IntentDbRow & { lead_name: string | null }>(sql`
     select ${sql.raw(
       'i.id, i.workspace_id, i.kind, i.campaign_id, i.lead_id, i.step, i.operation_key, i.requested_by, i.mailbox_id, i.sender_email, i.sender_domain, i.recipient_email, i.email_hash, i.company_key, i.subject, i.body, i.fingerprint, i.conversation_id, i.provider_thread_id, i.in_reply_to, i.reference_ids, i.reply_to_provider_message_id, i.status, i.reason, i.due_at::text as due_at, i.reserved_at::text as reserved_at, i.attempts, i.pre_submit_failures, i.submitted_at::text as submitted_at, i.accepted_at::text as accepted_at, i.sent_at::text as sent_at, i.provider_message_id, i.internet_message_id, i.simulated, i.created_at::text as created_at, i.updated_at::text as updated_at',
     )},
-           coalesce(l.full_name, nullif(concat_ws(' ', l.first_name, l.last_name), '')) as lead_name
+           ${LEAD_NAME} as lead_name
       from coldoutbox.send_intents i
       left join coldoutbox.leads l on l.workspace_id = i.workspace_id and l.id = i.lead_id
      where ${where}
-     order by case i.status when 'unknown' then 0 when 'submitting' then 1 when 'held' then 2 when 'scheduled' then 3
-                            when 'accepted' then 4 when 'waiting' then 5 else 6 end,
-              i.due_at nulls last, i.updated_at desc, i.id
+     order by ${INTENT_LIST_ORDER}
      limit ${filter.limit} offset ${filter.offset}`);
-  const total = await tx.execute<{ n: number }>(sql`
-    select count(*)::int as n from coldoutbox.send_intents i where ${where}`);
   return {
     rows: rows.rows.map((r) => ({ ...toIntent(r), leadName: r.lead_name })),
-    total: total.rows[0]?.n ?? 0,
+    total: await intentTotal(tx, where),
   };
 }
 
-/** Intents of the campaign launched people that a person must look at, for re-applying approvals. */
+/** What a message list shows of an intent. The message text is not among it and is not read. */
+export type IntentSummaryRow = Pick<
+  IntentListRow,
+  | 'id'
+  | 'kind'
+  | 'step'
+  | 'status'
+  | 'reason'
+  | 'recipientEmail'
+  | 'leadId'
+  | 'leadName'
+  | 'senderEmail'
+  | 'subject'
+  | 'dueAt'
+  | 'submittedAt'
+  | 'acceptedAt'
+  | 'sentAt'
+  | 'attempts'
+  | 'simulated'
+>;
+
+/** A page of listIntents, in the same order, without the columns a list never shows. */
+export async function listIntentSummaries(
+  tx: Transaction,
+  workspaceId: string,
+  filter: IntentListFilter,
+): Promise<{ rows: IntentSummaryRow[]; total: number }> {
+  const where = intentListWhere(workspaceId, filter);
+  const rows = await tx.execute<
+    Pick<
+      IntentDbRow,
+      | 'id'
+      | 'kind'
+      | 'step'
+      | 'status'
+      | 'reason'
+      | 'recipient_email'
+      | 'lead_id'
+      | 'sender_email'
+      | 'subject'
+      | 'due_at'
+      | 'submitted_at'
+      | 'accepted_at'
+      | 'sent_at'
+      | 'attempts'
+      | 'simulated'
+    > & { lead_name: string | null }
+  >(sql`
+    select i.id, i.kind, i.step, i.status, i.reason, i.recipient_email, i.lead_id, i.sender_email, i.subject,
+           i.due_at::text as due_at, i.submitted_at::text as submitted_at, i.accepted_at::text as accepted_at,
+           i.sent_at::text as sent_at, i.attempts, i.simulated, ${LEAD_NAME} as lead_name
+      from coldoutbox.send_intents i
+      left join coldoutbox.leads l on l.workspace_id = i.workspace_id and l.id = i.lead_id
+     where ${where}
+     order by ${INTENT_LIST_ORDER}
+     limit ${filter.limit} offset ${filter.offset}`);
+  return {
+    rows: rows.rows.map((r) => ({
+      id: r.id,
+      kind: r.kind,
+      step: r.step,
+      status: r.status,
+      reason: r.reason,
+      recipientEmail: r.recipient_email,
+      leadId: r.lead_id,
+      leadName: r.lead_name,
+      senderEmail: r.sender_email,
+      subject: r.subject,
+      dueAt: iso(r.due_at),
+      submittedAt: iso(r.submitted_at),
+      acceptedAt: iso(r.accepted_at),
+      sentAt: iso(r.sent_at),
+      attempts: r.attempts,
+      simulated: r.simulated,
+    })),
+    total: await intentTotal(tx, where),
+  };
+}
+
+/** Everyone the campaign has messages for, in any status: one ID each, however many people there are. */
+export async function launchedLeadIds(tx: Transaction, workspaceId: string, campaignId: string): Promise<Set<string>> {
+  const rows = await tx.execute<{ lead_id: string }>(sql`
+    select distinct lead_id from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and kind = 'campaign' and lead_id is not null`);
+  return new Set(rows.rows.map((r) => r.lead_id));
+}
+
+/** When the campaign's next scheduled message is due. */
+export async function nextScheduledDueAt(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+): Promise<string | null> {
+  const rows = await tx.execute<{ due_at: string | null }>(sql`
+    select min(due_at)::text as due_at from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'scheduled'`);
+  return iso(rows.rows[0]?.due_at ?? null);
+}
+
+/**
+ * Intents of the campaign launched people that a person must look at, for re-applying approvals and resuming.
+ * Both work from the step's identity and the newly approved text, so the stored text is not read.
+ * A step held by a restore from a backup may already have gone out, so it is never offered for release.
+ */
 export async function heldCampaignIntents(tx: Transaction, workspaceId: string, campaignId: string) {
-  const rows = await tx.execute<IntentDbRow>(sql`
-    select ${INTENT_COLUMNS} from coldoutbox.send_intents
-     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'held' and submitted_at is null`);
-  return rows.rows.map(toIntent);
+  const rows = await tx.execute<
+    Pick<IntentDbRow, 'id' | 'lead_id' | 'step' | 'mailbox_id' | 'reason' | 'due_at' | 'pre_submit_failures'>
+  >(sql`
+    select id, lead_id, step, mailbox_id, reason, due_at, pre_submit_failures from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'held' and submitted_at is null
+       and reason is distinct from 'restored_from_backup'`);
+  return rows.rows.map((r) => ({
+    id: r.id,
+    leadId: r.lead_id,
+    step: r.step,
+    mailboxId: r.mailbox_id,
+    reason: r.reason,
+    dueAt: iso(r.due_at),
+    preSubmitFailures: r.pre_submit_failures,
+  }));
 }
 
 /** Refresh an unsent, held step with the newly approved version and put it back on the schedule. */
@@ -1283,9 +1473,23 @@ export async function addSentIdentifiers(
 }
 
 /**
- * Open campaign steps of people who replied (a human message from them, or
- * any human inbound message in the step's conversation) after their first
- * step was handed to the provider. Automatic replies are never counted.
+ * Mail in a conversation a person linked to this lead from review: their word that it is this person's reply,
+ * whatever its address or thread. Counted once its text was read, so the automatic-reply rules have run; until
+ * then the mailbox does not count as refreshed and no follow-up goes.
+ */
+const linkedByPerson = (leadId: SQL) => sql`(m.body_state <> 'pending' and exists (
+  select 1 from coldoutbox.mail_match_reviews r
+    join coldoutbox.mail_messages k on k.workspace_id = r.workspace_id and k.id = r.message_id
+    join coldoutbox.conversation_leads cl on cl.workspace_id = k.workspace_id and cl.conversation_id = k.conversation_id
+   where r.workspace_id = m.workspace_id and r.status = 'linked' and r.resolved_by is not null
+     and k.conversation_id = m.conversation_id and cl.lead_id = ${leadId}))`;
+
+/**
+ * Open campaign steps of people who replied (a human message from them, any
+ * human inbound message in the step's conversation or one a person linked to
+ * them, or one whose reply headers name a message the sequence sent from that
+ * mailbox) after their first step was handed to the provider. Automatic
+ * replies are never counted.
  */
 export async function repliedOpenSteps(
   tx: Transaction,
@@ -1308,7 +1512,10 @@ export async function repliedOpenSteps(
       join coldoutbox.mail_messages m on m.workspace_id = o.workspace_id
        and m.direction = 'inbound' and m.auto_kind is null and m.removed_at is null
        and m.received_at >= f.submitted_at - interval '1 minute'
-       and (m.from_address = l.email_key or (f.conversation_id is not null and m.conversation_id = f.conversation_id))
+       and (m.from_address = l.email_key or (f.conversation_id is not null and m.conversation_id = f.conversation_id)
+         or (m.mailbox_id = f.mailbox_id
+             and (m.in_reply_to = f.internet_message_id or f.internet_message_id = any(m.reference_ids)))
+         or ${linkedByPerson(sql`o.lead_id`)})
      where o.workspace_id = ${workspaceId} and o.kind = 'campaign' and o.status in ('waiting', 'scheduled', 'held')
      order by o.campaign_id, o.lead_id, m.received_at
      limit 500`);
@@ -1332,7 +1539,13 @@ export async function hasReplySince(
         join coldoutbox.leads l on l.workspace_id = m.workspace_id and l.id = ${input.leadId}
        where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.auto_kind is null
          and m.removed_at is null and m.received_at >= ${input.since}::timestamptz - interval '1 minute'
-         and (m.from_address = l.email_key ${input.conversationId ? sql`or m.conversation_id = ${input.conversationId}` : sql``})
+         and (m.from_address = l.email_key ${input.conversationId ? sql`or m.conversation_id = ${input.conversationId}` : sql``}
+           -- From another address, in another thread: its reply headers name a message sent to this person.
+           or exists (select 1 from coldoutbox.send_intents s
+             where s.workspace_id = m.workspace_id and s.mailbox_id = m.mailbox_id and s.lead_id = l.id
+               and s.kind = 'campaign' and s.submitted_at >= ${input.since}::timestamptz
+               and (s.internet_message_id = m.in_reply_to or s.internet_message_id = any(m.reference_ids)))
+           or ${linkedByPerson(sql`l.id`)})
     ) as found`);
   return rows.rows[0]?.found ?? false;
 }
@@ -1350,15 +1563,18 @@ export async function suppressedOpenSteps(tx: Transaction, workspaceId: string):
 
 /**
  * The safety rule's sample: the most recent people of a campaign whose initial
- * email was accepted, newest first, and which of them had a permanent
- * address failure reported since.
+ * email was accepted, newest first, which of them had a permanent address
+ * failure reported since, and the failures a person has already reviewed.
  */
 export async function safetySample(
   tx: Transaction,
   workspaceId: string,
   campaignId: string,
   size: number,
-): Promise<{ hashes: string[]; failures: Set<string> }> {
+): Promise<{ hashes: string[]; failures: Set<string>; reviewed: Set<string> }> {
+  const reviewed = await tx.execute<{ hash: string }>(sql`
+    select jsonb_array_elements_text(coalesce(safety_evidence->'acknowledged', '[]'::jsonb)) as hash
+      from coldoutbox.campaigns where workspace_id = ${workspaceId} and id = ${campaignId}`);
   const rows = await tx.execute<{ email_hash: string; failed: boolean }>(sql`
     select i.email_hash,
            exists (select 1 from coldoutbox.recipient_events e
@@ -1372,10 +1588,32 @@ export async function safetySample(
   return {
     hashes: rows.rows.map((r) => r.email_hash),
     failures: new Set(rows.rows.filter((r) => r.failed).map((r) => r.email_hash)),
+    reviewed: new Set(reviewed.rows.map((r) => r.hash)),
   };
 }
 
-/** Did anything that freezes gradual sending happen since launch: a delivery failure, a sending hold. */
+/**
+ * A person reviewed a safety pause and resumes: remember which failures the pause showed, so those alone
+ * cannot pause the campaign again. The failure reports stay, and so does each recipient's block.
+ */
+export async function acknowledgeSafetyFailures(
+  tx: Transaction,
+  workspaceId: string,
+  campaignId: string,
+): Promise<void> {
+  const rows = await tx.execute<{ evidence: { failed?: string[]; acknowledged?: string[] } | null }>(sql`
+    select safety_evidence as evidence from coldoutbox.campaigns
+     where workspace_id = ${workspaceId} and id = ${campaignId} for update`);
+  const evidence = rows.rows[0]?.evidence ?? {};
+  // A pause recorded without its list of addresses: the failures in the window now are what is reviewed.
+  const seen = evidence.failed ?? [...(await safetySample(tx, workspaceId, campaignId, SAFETY_RULE.window)).failures];
+  const acknowledged = [...new Set([...(evidence.acknowledged ?? []), ...seen])];
+  await tx.execute(sql`
+    update coldoutbox.campaigns set safety_evidence = ${JSON.stringify({ ...evidence, acknowledged })}::jsonb
+     where workspace_id = ${workspaceId} and id = ${campaignId}`);
+}
+
+/** Did anything that freezes gradual sending happen since launch: an unreviewed delivery failure, a sending hold. */
 export async function gradualWarning(tx: Transaction, workspaceId: string, campaignId: string): Promise<boolean> {
   const rows = await tx.execute<{ found: boolean }>(sql`
     select exists (
@@ -1383,6 +1621,9 @@ export async function gradualWarning(tx: Transaction, workspaceId: string, campa
         join coldoutbox.recipient_events e on e.workspace_id = i.workspace_id and e.recipient_hash = i.email_hash
        where i.workspace_id = ${workspaceId} and i.campaign_id = ${campaignId} and i.accepted_at is not null
          and e.kind = 'delivery_failure' and e.occurred_at >= i.accepted_at - interval '1 minute'
+         and not exists (select 1 from coldoutbox.campaigns c
+           where c.workspace_id = i.workspace_id and c.id = i.campaign_id
+             and coalesce(c.safety_evidence->'acknowledged', '[]'::jsonb) ? e.recipient_hash)
     ) or exists (
       select 1 from coldoutbox.send_intents i
         join coldoutbox.protection_holds h on h.workspace_id = i.workspace_id and h.released_at is null
@@ -1392,19 +1633,63 @@ export async function gradualWarning(tx: Transaction, workspaceId: string, campa
   return rows.rows[0]?.found ?? false;
 }
 
-/** Latest sync state of a mailbox, for the refresh before a follow-up. */
+/**
+ * Latest sync state of a mailbox, for the refresh before a follow-up. `caughtUp` is true only when the latest
+ * attempt finished with nothing left to read: no failure, no unread page, no run in progress and no kept message
+ * still waiting for its text (which the recipient-safety rules have not read yet). `failures` counts failed
+ * attempts in a row.
+ */
 export async function mailboxSyncFreshness(
   tx: Transaction,
   workspaceId: string,
   mailboxId: string,
-): Promise<{ lastSuccessAt: Date | null; coverage: string; phase: string } | null> {
-  const rows = await tx.execute<{ last_success_at: string | null; coverage: string; phase: string }>(sql`
-    select last_success_at::text as last_success_at, coverage, phase from coldoutbox.mailbox_sync_state
-     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId}`);
+): Promise<{
+  lastSuccessAt: Date | null;
+  coverage: string;
+  phase: string;
+  caughtUp: boolean;
+  failures: number;
+} | null> {
+  const rows = await tx.execute<{
+    last_success_at: string | null;
+    coverage: string;
+    phase: string;
+    caught_up: boolean;
+    consecutive_failures: number;
+  }>(sql`
+    select s.last_success_at::text as last_success_at, s.coverage, s.phase, s.consecutive_failures,
+           (s.consecutive_failures = 0
+            and coalesce(s.last_success_at >= s.last_attempt_at, s.last_success_at is not null)
+            and not exists (select 1 from coldoutbox.mail_messages m
+              where m.workspace_id = s.workspace_id and m.mailbox_id = s.mailbox_id and m.body_state = 'pending'
+                and m.conversation_id is not null and m.removed_at is null)) as caught_up
+      from coldoutbox.mailbox_sync_state s
+     where s.workspace_id = ${workspaceId} and s.mailbox_id = ${mailboxId}`);
   const r = rows.rows[0];
   return r
-    ? { lastSuccessAt: r.last_success_at ? new Date(r.last_success_at) : null, coverage: r.coverage, phase: r.phase }
+    ? {
+        lastSuccessAt: r.last_success_at ? new Date(r.last_success_at) : null,
+        coverage: r.coverage,
+        phase: r.phase,
+        caughtUp: r.caught_up,
+        failures: r.consecutive_failures,
+      }
     : null;
+}
+
+/**
+ * Why a follow-up may not go on this sync state; asked when it is reserved and again just before submission.
+ * 'wait': no clean, complete refresh in the last ten minutes (retry later, longer while syncing keeps failing).
+ * 'hold': the mailbox history itself is incomplete.
+ */
+export function followUpSyncProblem(
+  sync: Awaited<ReturnType<typeof mailboxSyncFreshness>>,
+  now: number,
+): { kind: 'wait'; until: number } | { kind: 'hold' } | null {
+  if (!sync) return { kind: 'hold' };
+  if (!sync.caughtUp || !sync.lastSuccessAt || sync.lastSuccessAt.getTime() < now - 10 * 60_000)
+    return { kind: 'wait', until: now + Math.min(30, 2 ** (sync.failures + 1)) * 60_000 };
+  return sync.coverage === 'complete' ? null : { kind: 'hold' };
 }
 
 /** The message a reply answers: the newest message in the conversation, with its headers. */
@@ -1909,13 +2194,15 @@ export async function useOptOutToken(tx: Transaction, tokenHash: string): Promis
   return (res.rowCount ?? 0) > 0;
 }
 
-/** Add a recipient's own stop request to the do-not-contact list (no person involved). Keeps a stronger entry. */
+/** Add a recipient's own stop request to the do-not-contact list (no person involved). Replaces a weaker entry. */
 export async function addRecipientOptOut(tx: Transaction, workspaceId: string, emailHash: string): Promise<boolean> {
-  const res = await tx.execute(sql`
-    insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note)
-    values (${workspaceId}, ${emailHash}, 'recipient_request', 'Stop requested through the one-click opt-out.')
-    on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`);
-  return (res.rowCount ?? 0) > 0;
+  const added = await recordPermanentRefusals(tx, {
+    workspaceId,
+    emailHashes: [emailHash],
+    reason: 'recipient_request',
+    note: 'Stop requested through the one-click opt-out.',
+  });
+  return added > 0;
 }
 
 /** Leads of the workspace among the given addresses' comparison keys (a test address may never be a lead). */

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   API_PREFIX,
   campaignRun,
+  campaignStatus,
   conversationOutbound,
   errorBody,
   intentPage,
@@ -26,7 +27,7 @@ import {
   stopRequest,
   stopResult,
   testAddressRequest,
-  type CampaignRun,
+  type CampaignStatus,
   type ConversationOutbound,
 } from '@coldoutbox/contracts';
 import {
@@ -45,11 +46,14 @@ import {
   sendingDomainNotes,
   cleanNote,
   domainOf,
+  followUpDueAt,
   gradualDailyLimit,
+  stepBlockingReasons,
   reportingDay,
   isPersonalGoogleAddress,
   nextSendTime,
   planLaunchTimes,
+  normalizeSettings,
   plannedSteps,
   replySubject,
   settingsProblems,
@@ -64,6 +68,7 @@ import {
   type ActivityAction,
 } from '@coldoutbox/core';
 import {
+  acknowledgeSafetyFailures,
   addRecipientOptOut,
   stopPendingOutreach,
   addTestAddress,
@@ -79,6 +84,8 @@ import {
   findMailbox,
   findOptOutToken,
   fullyApproved,
+  repliedOpenSteps,
+  sentSteps,
   getCampaign,
   getIntent,
   getSendingState,
@@ -93,7 +100,11 @@ import {
   latestHandoff,
   leadAddressExists,
   leadIntents,
+  launchedLeadIds,
   listIntents,
+  listIntentSummaries,
+  nextScheduledDueAt,
+  type IntentSummaryRow,
   listSenderDomains,
   hasChosenLimit,
   listMailboxOverview,
@@ -139,12 +150,12 @@ import {
   type CampaignRow,
   type Database,
   type EvaluatedRecipient,
-  type IntentRow,
   type NewIntent,
   type Transaction,
 } from '@coldoutbox/db';
 import { AppError } from '@coldoutbox/runtime';
 import type { FastifyRequest } from 'fastify';
+import { asksToStop } from './opt-out-body.ts';
 import type { ApiApp } from './app.ts';
 import { sendingExplanation, type OutboundMode } from './campaign-routes.ts';
 import type { SessionTools, WorkspaceAccess } from './session.ts';
@@ -237,7 +248,7 @@ const activity = (
     correlationId: request.id,
   });
 
-function toIntentRow(i: IntentRow & { leadName?: string | null }) {
+function toIntentRow(i: Omit<IntentSummaryRow, 'leadName'> & { leadName?: string | null }) {
   return {
     id: i.id,
     kind: i.kind,
@@ -266,7 +277,18 @@ function toIntentRow(i: IntentRow & { leadName?: string | null }) {
 
 interface LaunchPlan {
   ready: EvaluatedRecipient[];
-  refreshable: { intent: IntentRow; subject: string; body: string; fingerprint: string }[];
+  /** Held steps to put back. `notBefore` is null while the previous step is not sent: the step waits. */
+  refreshable: {
+    intent: Awaited<ReturnType<typeof heldCampaignIntents>>[number];
+    sender: NonNullable<EvaluatedRecipient['sender']>;
+    subject: string;
+    body: string;
+    fingerprint: string;
+    notBefore: number | null;
+  }[];
+  /** How many messages a launch would queue or put back, and a digest of exactly which ones. */
+  messages: number;
+  digest: string;
   alreadyLaunched: number;
   claimedElsewhere: number;
   blockers: string[];
@@ -298,9 +320,7 @@ async function launchPlan(
   if (nextSendTime(ctx.settings, Date.now()) === null)
     blockers.push('No sending window is left before the end date. Change the schedule first.');
 
-  const launched = new Map<string, IntentRow[]>();
-  const rows = await listIntents(tx, c.workspaceId, { campaignId: c.id, kind: 'campaign', limit: 100_000, offset: 0 });
-  for (const i of rows.rows) if (i.leadId) launched.set(i.leadId, [...(launched.get(i.leadId) ?? []), i]);
+  const launched = await launchedLeadIds(tx, c.workspaceId, c.id);
   const candidates = evaluated.filter((r) => r.eligibility.status === 'eligible' && fullyApproved(r));
   const fresh = candidates.filter((r) => !launched.has(r.row.leadId));
   const elsewhere = await claimedElsewhere(
@@ -315,8 +335,42 @@ async function launchPlan(
     if (m.simulated !== (outbound === 'simulated')) return false;
     return !elsewhere.has(r.row.emailHash);
   });
+  // Held, unsent steps whose current version is approved now: Apply approvals puts them back.
+  const refreshable: LaunchPlan['refreshable'] = [];
+  const byLead = new Map(evaluated.map((r) => [r.row.leadId, r]));
+  const parked = await heldCampaignIntents(tx, c.workspaceId, c.id);
+  const followUps = parked.some((i) => i.step !== 'initial');
+  const sentAt = new Map(
+    (followUps ? await sentSteps(tx, c.workspaceId, c.id) : []).map((s) => [`${s.leadId}|${s.step}`, s.sentAt]),
+  );
+  const replied = new Set(
+    (followUps ? await repliedOpenSteps(tx, c.workspaceId) : []).flatMap((x) =>
+      x.campaignId === c.id ? [x.leadId] : [],
+    ),
+  );
+  for (const i of parked) {
+    const r = i.leadId ? byLead.get(i.leadId) : undefined;
+    const s = r?.steps.find((x) => x.step === i.step);
+    if (!r || !s || s.state !== 'approved' || r.eligibility.status === 'blocked' || replied.has(r.row.leadId)) continue;
+    // Its own conversation is expected only once this sequence has sent into it.
+    const underWay = s.step !== 'initial' && sentAt.has(`${r.row.leadId}|initial`);
+    const blocking = underWay ? stepBlockingReasons(r.eligibility.reasons, s.step) : r.eligibility.reasons;
+    if (blocking.length > 0) continue;
+    const m = r.sender;
+    if (!m || m.id !== i.mailboxId || m.status !== 'connected' || !m.canSend) continue;
+    if (m.simulated !== (outbound === 'simulated')) continue;
+    // A follow-up keeps its delay after the previous step's sent time, inside the sending windows.
+    let notBefore: number | null = 0;
+    if (s.step !== 'initial') {
+      const previous = sentAt.get(`${r.row.leadId}|${s.step === 'follow_up_2' ? 'follow_up_1' : 'initial'}`);
+      notBefore = previous ? followUpDueAt(ctx.settings, s.step, previous.getTime()) : null;
+      // No window left before the end date: it stays held.
+      if (previous && notBefore === null) continue;
+    }
+    refreshable.push({ intent: i, sender: m, subject: s.subject, body: s.body, fingerprint: s.fingerprint, notBefore });
+  }
   if (outbound === 'live') {
-    const boxes = ready.flatMap((r) => (r.sender ? [r.sender] : []));
+    const boxes = [...ready.flatMap((r) => (r.sender ? [r.sender] : [])), ...refreshable.map((x) => x.sender)];
     const missing = mailboxesWithoutChosenLimit(
       [...new Map(boxes.map((m) => [m.id, m])).values()],
       (await loadGlobalLimits(tx, c.workspaceId)).entries,
@@ -324,7 +378,10 @@ async function launchPlan(
     if (missing.length > 0) blockers.push(limitNotChosenText(missing));
   }
   // Authentication of the domains these messages would leave from, shown where the launch is confirmed.
-  const sendingFrom = new Set(fresh.flatMap((r) => (r.sender ? [r.sender.domain] : [])));
+  const sendingFrom = new Set([
+    ...fresh.flatMap((r) => (r.sender ? [r.sender.domain] : [])),
+    ...refreshable.map((x) => x.sender.domain),
+  ]);
   if (sendingFrom.size > 0) {
     const domains = (await listSenderDomains(tx, c.workspaceId)).filter((d) => sendingFrom.has(d.domain));
     const auth = sendingDomainNotes(
@@ -361,25 +418,22 @@ async function launchPlan(
       `${held.toLocaleString('en')} ${held === 1 ? 'person is' : 'people are'} not eligible or not fully approved and stay out. See the pre-launch checks.`,
     );
 
-  // Held, unsent steps whose current version is approved now: Apply approvals puts them back.
-  const refreshable: LaunchPlan['refreshable'] = [];
-  const byLead = new Map(evaluated.map((r) => [r.row.leadId, r]));
-  for (const i of await heldCampaignIntents(tx, c.workspaceId, c.id)) {
-    const r = i.leadId ? byLead.get(i.leadId) : undefined;
-    const s = r?.steps.find((x) => x.step === i.step);
-    if (!r || !s || r.eligibility.status !== 'eligible' || s.state !== 'approved') continue;
-    if (r.sender?.id !== i.mailboxId) continue;
-    refreshable.push({ intent: i, subject: s.subject, body: s.body, fingerprint: s.fingerprint });
-  }
   if (ready.length === 0 && refreshable.length === 0 && blockers.length === 0)
     blockers.push(
       launched.size > 0
         ? 'Everyone eligible and approved is already launched.'
         : 'Nobody is ready yet: a person must be eligible, have every planned message approved and a mailbox with send permission.',
     );
+  // Every message a launch would queue or put back, so the confirmation cannot be applied to a different set.
+  const planned = [
+    ...ready.flatMap((r) => r.steps.map((s) => `${r.row.leadId}|${s.step}|${s.fingerprint}`)),
+    ...refreshable.map((x) => `${x.intent.leadId ?? ''}|${x.intent.step ?? ''}|${x.fingerprint}`),
+  ].sort();
   return {
     ready,
     refreshable,
+    messages: planned.length,
+    digest: createHash('sha256').update(planned.join('\n')).digest('hex'),
     alreadyLaunched: launched.size,
     claimedElsewhere: elsewhere.size,
     blockers,
@@ -387,24 +441,23 @@ async function launchPlan(
   };
 }
 
+/**
+ * The sending view. A poll skips the recipient checks: `readiness` is null and launching is not offered,
+ * so its cost does not grow with the audience. Launching checks everyone again either way.
+ */
 async function runView(
   tx: Transaction,
   access: WorkspaceAccess,
   campaign: CampaignRow,
   outbound: OutboundMode,
-): Promise<CampaignRun> {
+  poll = false,
+): Promise<CampaignStatus> {
   const state = await getSendingState(tx, access.workspaceId);
-  const ctx = await loadContext(tx, campaign);
-  const plan = await launchPlan(tx, ctx, outbound, state.stoppedAt !== null);
+  const settings = normalizeSettings(campaign.settings);
+  const plan = poll ? null : await launchPlan(tx, await loadContext(tx, campaign), outbound, state.stoppedAt !== null);
   const counts = await intentCounts(tx, access.workspaceId, { campaignId: campaign.id });
   const reasons = await reasonCounts(tx, access.workspaceId, campaign.id);
-  const upcoming = await listIntents(tx, access.workspaceId, {
-    campaignId: campaign.id,
-    statuses: ['scheduled'],
-    limit: 1,
-    offset: 0,
-  });
-  const steps = plannedSteps(ctx.settings);
+  const nextDueAt = await nextScheduledDueAt(tx, access.workspaceId, campaign.id);
   const safety = campaign.safetyEvidence as { rule?: string; failures?: number; sample?: number; at?: string } | null;
   const canLaunch = can(access.role, 'campaigns.launch');
   const r = campaign.runState;
@@ -425,9 +478,9 @@ async function runView(
           }
         : null,
     gradual: {
-      enabled: Boolean(ctx.settings.gradual),
+      enabled: Boolean(settings.gradual),
       todayLimit: gradualDailyLimit(
-        ctx.settings,
+        settings,
         campaign.launchedAt ? Date.parse(campaign.launchedAt) : Date.now(),
         campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
         Date.now(),
@@ -436,9 +489,12 @@ async function runView(
     },
     outbound,
     workspaceStopped: state.stoppedAt !== null,
-    readiness: {
+    readiness: plan && {
       ready: plan.ready.length,
-      messages: plan.ready.length * steps.length,
+      messages: plan.messages,
+      refreshMessages: plan.refreshable.length,
+      refreshPeople: new Set(plan.refreshable.map((x) => x.intent.leadId)).size,
+      planDigest: plan.digest,
       alreadyLaunched: plan.alreadyLaunched,
       claimedElsewhere: plan.claimedElsewhere,
       blockers: plan.blockers,
@@ -451,10 +507,11 @@ async function runView(
       label: reasonText(x.reason) ?? x.reason,
       count: x.n,
     })),
-    nextDueAt: upcoming.rows[0]?.dueAt ?? null,
+    nextDueAt,
     footer: OPT_OUT_FOOTER,
     can: {
       launch:
+        plan !== null &&
         canLaunch &&
         plan.blockers.length === 0 &&
         (plan.ready.length > 0 || plan.refreshable.length > 0) &&
@@ -672,16 +729,7 @@ export function registerSendingRoutes(
         const campaign = await loadCampaign(tx, access, request.params.campaignId);
         const ctx = await loadContext(tx, campaign);
         const evaluated = await evaluate(tx, ctx);
-        const launched = new Set(
-          (
-            await listIntents(tx, access.workspaceId, {
-              campaignId: campaign.id,
-              kind: 'campaign',
-              limit: 100_000,
-              offset: 0,
-            })
-          ).rows.map((i) => i.leadId),
-        );
+        const launched = await launchedLeadIds(tx, access.workspaceId, campaign.id);
         const waiting = evaluated.filter(
           (r) => r.eligibility.status === 'eligible' && r.senderIndex >= 0 && !launched.has(r.row.leadId),
         );
@@ -734,16 +782,26 @@ export function registerSendingRoutes(
       }),
   );
 
-  app.get<{ Params: CampaignParams }>(
+  // `readiness=none` is the page's poll: state and figures only, without checking the recipients again.
+  app.get<{ Params: CampaignParams; Querystring: { readiness?: 'full' | 'none' } }>(
     `${one}/sending`,
     {
       preHandler: tools.requireSession,
-      schema: { params: campaignParams, response: { 200: json(campaignRun), ...errors } },
+      schema: {
+        params: campaignParams,
+        querystring: {
+          type: 'object',
+          properties: { readiness: { type: 'string', enum: ['full', 'none'] } },
+          additionalProperties: false,
+        },
+        response: { 200: json(campaignStatus), ...errors },
+      },
     },
     async (request) =>
-      tools.inWorkspace(request, request.params.workspaceId, 'sending.view', async (tx, access) =>
-        runView(tx, access, await loadCampaign(tx, access, request.params.campaignId), outbound),
-      ),
+      tools.inWorkspace(request, request.params.workspaceId, 'sending.view', async (tx, access) => {
+        const campaign = await loadCampaign(tx, access, request.params.campaignId);
+        return runView(tx, access, campaign, outbound, request.query.readiness === 'none');
+      }),
   );
 
   // Launch, or apply new approvals to a running campaign. Only the eligible, approved set, after confirmation.
@@ -789,6 +847,13 @@ export function registerSendingRoutes(
             throw new AppError(
               'launch_changed',
               `The number of people ready changed from ${input.confirmPeople.toLocaleString('en')} to ${plan.ready.length.toLocaleString('en')} since you looked. Review it again; nothing was launched.`,
+              409,
+            );
+          // Held messages are only put back by someone who confirmed exactly them.
+          if (input.confirmPlan === undefined ? plan.refreshable.length > 0 : input.confirmPlan !== plan.digest)
+            throw new AppError(
+              'launch_changed',
+              `Review and confirm the exact messages: ${plan.messages.toLocaleString('en')} would be scheduled now, ${plan.refreshable.length.toLocaleString('en')} of them held earlier. Reload if the numbers look old; nothing was launched.`,
               409,
             );
           const steps = plannedSteps(ctx.settings);
@@ -958,19 +1023,11 @@ export function registerSendingRoutes(
           }
           let refreshed = 0;
           for (const x of plan.refreshable) {
-            const previousSent =
-              x.intent.step === 'initial'
-                ? true
-                : (await leadIntents(tx, access.workspaceId, campaign.id, x.intent.leadId ?? '')).some(
-                    (i) =>
-                      i.step === (x.intent.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
-                  );
             let due =
-              x.intent.step === 'initial'
-                ? new Date(nextSendTime(ctx.settings, now) ?? now)
-                : previousSent
-                  ? new Date(now)
-                  : null;
+              x.notBefore === null ? null : new Date(Math.max(x.notBefore, nextSendTime(ctx.settings, now) ?? now));
+            // A provider's retry time on record is never shortened.
+            if (due && x.intent.preSubmitFailures > 0 && x.intent.dueAt)
+              due = new Date(Math.max(due.getTime(), Date.parse(x.intent.dueAt)));
             // With a sending pattern, a message approved again joins its mailbox's day in a free place
             // instead of everyone re-approved at once leaving together.
             if (due && ctx.settings.pacing) {
@@ -985,7 +1042,7 @@ export function registerSendingRoutes(
                   ctx.settings,
                   campaign.launchedAt ? Date.parse(campaign.launchedAt) : now,
                   campaign.gradualFrozenAt ? Date.parse(campaign.gradualFrozenAt) : null,
-                  now,
+                  due.getTime(),
                 ),
               });
               if (placed !== null) due = new Date(placed.at);
@@ -1078,8 +1135,11 @@ export function registerSendingRoutes(
                 422,
               );
             const state = await getSendingState(tx, access.workspaceId);
-            await setRunState(tx, { ...base, state: 'running', safetyEvidence: null });
-            if (campaign.pauseReason === 'safety') await unfreezeGradual(tx, access.workspaceId, campaign.id);
+            await setRunState(tx, { ...base, state: 'running' });
+            if (campaign.pauseReason === 'safety') {
+              await acknowledgeSafetyFailures(tx, access.workspaceId, campaign.id);
+              await unfreezeGradual(tx, access.workspaceId, campaign.id);
+            }
             // Held, unsent steps get every check again; anything still blocked is held again with its reason.
             for (const h of await heldCampaignIntents(tx, access.workspaceId, campaign.id)) {
               if (h.reason === 'approval_changed') continue;
@@ -1088,10 +1148,12 @@ export function registerSendingRoutes(
                 (await leadIntents(tx, access.workspaceId, campaign.id, h.leadId ?? '')).some(
                   (i) => i.step === (h.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
                 );
+              // A provider's retry time on record is never shortened.
+              const retryAt = h.preSubmitFailures > 0 && h.dueAt ? Date.parse(h.dueAt) : 0;
               await setIntentState(tx, access.workspaceId, h.id, {
                 status: ready ? 'scheduled' : 'waiting',
                 reason: null,
-                dueAt: ready ? new Date() : null,
+                dueAt: ready ? new Date(Math.max(Date.now(), retryAt)) : null,
               });
             }
             if (!state.stoppedAt) await rearmScheduled(tx, access.workspaceId, campaign.id);
@@ -1163,7 +1225,7 @@ export function registerSendingRoutes(
                       ? ['cancelled']
                       : undefined;
         const page = Number(request.query.page ?? '1');
-        const list = await listIntents(tx, access.workspaceId, {
+        const list = await listIntentSummaries(tx, access.workspaceId, {
           campaignId: campaign.id,
           ...(statuses ? { statuses } : {}),
           limit: PAGE_SIZE,
@@ -1803,8 +1865,7 @@ export function registerSendingRoutes(
           .type('text/html; charset=utf-8');
         const token = request.params.token;
         const body = typeof request.body === 'string' ? request.body : '';
-        const intended = /List-Unsubscribe=One-Click/i.test(body) || /(^|&)confirm=1(&|$)/.test(body);
-        if (!TOKEN.test(token) || !intended)
+        if (!TOKEN.test(token) || !asksToStop(request.headers['content-type'], body))
           return reply.status(400).send(page('Nothing was changed', '<p>Open the link again and confirm.</p>'));
         const tokenHash = createHash('sha256').update(token).digest('hex');
         const done = await withDbContext(db, { optOutTokenHash: tokenHash }, async (tx) => {

@@ -1,7 +1,9 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { activityReason, type InstallationHold, type OperationState } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import type { Queryable } from './migrate.ts';
+import { recordPermanentRefusals, type RefusalExecutor } from './refusals.ts';
 import { notify, stopWorkspaceSending } from './sending.ts';
 import { recordActivity } from './team.ts';
 
@@ -227,7 +229,9 @@ export interface RecoveryHoldReport {
  *   person's decision;
  * - messages that were due or being handed over become uncertain (never
  *   resent: a person checks the Sent folder and records the outcome), and
- *   follow-ups waiting for an earlier step are held;
+ *   follow-ups that were waiting or already held are held for good: any of
+ *   them may have gone out after the backup;
+ * - accepted messages keep their watchdog, which asks for the Sent copy;
  * - AI requests that were queued or running become unknown with their unit
  *   held (never resubmitted), queued research and imports are closed;
  * - every session and pending invitation is revoked, so access is proven
@@ -263,6 +267,10 @@ export async function applyRecoveryHold(
             stop_version = stop_version + 1, updated_at = now()`,
   );
   const schedule = await db.query(`delete from coldoutbox.send_schedule`);
+  await db.query(
+    `insert into coldoutbox.send_schedule (intent_id, workspace_id, due_at)
+     select id, workspace_id, now() from coldoutbox.send_intents where status = 'accepted' and kind <> 'placement_test'`,
+  );
   const attempts = await db.query(
     `update coldoutbox.send_attempts set outcome = 'unknown', error_kind = 'restored_from_backup', finished_at = now()
       where outcome is null`,
@@ -273,7 +281,7 @@ export async function applyRecoveryHold(
   );
   const held = await db.query(
     `update coldoutbox.send_intents set status = 'held', reason = 'restored_from_backup', updated_at = now()
-      where status = 'waiting'`,
+      where status = 'waiting' or (status = 'held' and kind = 'campaign')`,
   );
   // Hosted AI requests keep their unit and the operator's budget held, exactly like an interrupted request.
   await db.query(
@@ -432,11 +440,30 @@ export async function applyDecisions(db: Queryable, d: Decisions): Promise<Decis
     postmasterDisconnected: 0,
     ownershipToReview: 0,
   };
+  const dialect = new PgDialect();
+  const executor: RefusalExecutor = {
+    execute: (query: SQL) => {
+      const built = dialect.sqlToQuery(query);
+      return db.query(built.sql, built.params);
+    },
+  };
+  const restored = await db.query<{ id: string }>(`select id from coldoutbox.workspaces`);
+  const present = new Set(restored.rows.map((r) => r.id));
   for (const s of d.suppressions) {
+    if (!present.has(s.workspaceId)) continue;
+    // A refusal that stays for good replaces a weaker entry the backup still holds.
+    if (s.reason === 'recipient_request' || s.reason === 'imported_refusal') {
+      report.suppressionsAdded += await recordPermanentRefusals(executor, {
+        workspaceId: s.workspaceId,
+        emailHashes: [s.emailHash],
+        reason: s.reason,
+        note: 'Carried forward after a restore from a backup.',
+      });
+      continue;
+    }
     const res = await db.query(
       `insert into coldoutbox.suppressions (workspace_id, email_hash, reason, note)
-       select $1, $2, $3, 'Carried forward after a restore from a backup.'
-        where exists (select 1 from coldoutbox.workspaces where id = $1)
+       values ($1, $2, $3, 'Carried forward after a restore from a backup.')
        on conflict (workspace_id, email_hash) where withdrawn_at is null do nothing`,
       [s.workspaceId, s.emailHash, s.reason],
     );

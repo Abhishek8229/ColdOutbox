@@ -8,7 +8,7 @@
  */
 import type { Page } from '@playwright/test';
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
-import { expect, openSection, settle, signInAs, test } from './fixtures.ts';
+import { createDraft, expect, openSection, settle, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
 const shots = (name: string) => `test-results/writing/${name}.png`;
@@ -57,11 +57,10 @@ test.describe('campaign writing methods', () => {
           .id,
       );
 
-    const dialog = await createWithDialog(page, 'Backend job outreach');
+    await createWithDialog(page, 'Backend job outreach');
     await page.screenshot({ path: shots('1-create-dialog') });
     await expectAccessible(page);
-    await dialog.getByRole('button', { name: 'Create draft' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Backend job outreach' })).toBeVisible();
+    await createDraft(page, 'Backend job outreach');
     const id = /campaigns\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const c = await api<{ revision: number }>(page, 'GET', `/workspaces/${ws}/campaigns/${id}`);
     await api(page, 'POST', `/workspaces/${ws}/campaigns/${id}/audience`, {
@@ -216,10 +215,9 @@ test.describe('campaign writing methods', () => {
   test('the dialog and the writer fit a phone @phone-only', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('writer-phone'));
     await expect(page.getByRole('button', { name: /account and sign out$/ })).toBeVisible();
-    const dialog = await createWithDialog(page, 'Phone check');
+    await createWithDialog(page, 'Phone check');
     await page.screenshot({ path: shots('7-phone-dialog'), fullPage: true });
-    await dialog.getByRole('button', { name: 'Create draft' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Phone check' })).toBeVisible();
+    await createDraft(page, 'Phone check');
     await page.goto(`${page.url().split('?')[0] ?? ''}?step=messages&tab=write`);
     await expect(page.getByRole('button', { name: /Choose recipient/ })).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
@@ -232,9 +230,8 @@ test.describe('campaign writing methods', () => {
   test('deleting a campaign needs the typed word @desktop-only', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('deleter'));
     await expect(page.getByRole('button', { name: /account and sign out$/ })).toBeVisible();
-    const dialog0 = await createWithDialog(page, 'Old outreach');
-    await dialog0.getByRole('button', { name: 'Create draft' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Old outreach' })).toBeVisible();
+    await createWithDialog(page, 'Old outreach');
+    await createDraft(page, 'Old outreach');
     await openSection(page, 'Campaigns');
     // The row menu closes on any scroll (existing behaviour), so the wide table is scrolled first.
     const more = page.getByRole('button', { name: 'More for Old outreach' });
@@ -259,9 +256,8 @@ test.describe('campaign writing methods', () => {
     google,
   }) => {
     await signInAs(page, google, syntheticIdentity('reopener'));
-    const dialog0 = await createWithDialog(page, 'Reopen check');
-    await dialog0.getByRole('button', { name: 'Create draft' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Reopen check' })).toBeVisible();
+    await createWithDialog(page, 'Reopen check');
+    await createDraft(page, 'Reopen check');
     const ws = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const id = /campaigns\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const leads: string[] = [];
@@ -318,8 +314,7 @@ test.describe('campaign writing methods', () => {
     await signInAs(page, google, syntheticIdentity('fixer'));
     const dialog = await createWithDialog(page, 'Fix check');
     await dialog.getByRole('radio', { name: 'Manual', exact: true }).check({ force: true });
-    await dialog.getByRole('button', { name: 'Create draft' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Fix check' })).toBeVisible();
+    await createDraft(page, 'Fix check');
     const ws = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const id = /campaigns\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const lead = await api<{ id: string }>(page, 'POST', `/workspaces/${ws}/leads`, {
@@ -363,9 +358,8 @@ test.describe('campaign writing methods', () => {
     google,
   }) => {
     await signInAs(page, google, syntheticIdentity('gate'));
-    const dialog = await createWithDialog(page, 'Gate check');
-    await dialog.getByRole('button', { name: 'Create draft' }).click();
-    await expect(page.getByRole('heading', { level: 1, name: 'Gate check' })).toBeVisible();
+    await createWithDialog(page, 'Gate check');
+    await createDraft(page, 'Gate check');
     const ws = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const id = /campaigns\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
     const leads: string[] = [];

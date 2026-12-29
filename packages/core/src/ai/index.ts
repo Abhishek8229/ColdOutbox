@@ -75,6 +75,7 @@ export const AI_FAILURES = [
   'credential_revoked',
   'budget_unavailable',
   'resolved_by_owner',
+  'input_changed',
 ] as const;
 export type AiFailure = (typeof AI_FAILURES)[number];
 
@@ -101,6 +102,8 @@ export const AI_FAILURE_TEXT: Record<AiFailure, string> = {
     'Hosted AI funding was not available when the request started. Nothing was sent and no unit was used.',
   resolved_by_owner:
     'An owner closed this uncertain request. Its unit was returned; it was never sent again. Check the provider account if needed.',
+  input_changed:
+    'What would be sent no longer matches what you reviewed, so nothing was sent to the provider and no unit was used. Review the information and ask again.',
 };
 
 /** A user-supplied writing sample's limits. Samples are added by a person; nothing is learned from the inbox. */

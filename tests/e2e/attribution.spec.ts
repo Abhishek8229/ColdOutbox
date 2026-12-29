@@ -7,7 +7,7 @@
  * Nothing is sent, no AI request is made and no analytics request leaves the machine.
  */
 import type { Page } from '@playwright/test';
-import { expect, openSection, settle, signInAs, test } from './fixtures.ts';
+import { createDraft, expect, openSection, settle, signInAs, test } from './fixtures.ts';
 import { connectThroughUi, openMailboxes, unique } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
 
@@ -77,8 +77,7 @@ test('website attribution: mailboxes, campaign switch, dynamic structures and pe
   await page.getByRole('button', { name: 'Create campaign' }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel(/Campaign name/).fill('Portfolio outreach');
-  await dialog.getByRole('button', { name: 'Create draft' }).click();
-  await expect(page.getByRole('heading', { level: 1, name: 'Portfolio outreach' })).toBeVisible();
+  await createDraft(page, 'Portfolio outreach');
   const id = /campaigns\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
   const c = await api<{ revision: number }>(page, 'GET', `/workspaces/${ws}/campaigns/${id}`);
   await api(page, 'POST', `/workspaces/${ws}/campaigns/${id}/audience`, {

@@ -99,6 +99,7 @@ import {
   type AudienceUpdateRequest,
   type SaveCampaignRequest,
   campaignRun,
+  campaignStatus,
   conversationOutbound,
   intentPage,
   launchResult,
@@ -854,10 +855,13 @@ export const getActivityRecords = (workspaceId: string, q: Partial<ActivityQuery
   request(`/workspaces/${workspaceId}/sending/activity/records${activityParams(q)}`, activityRecords);
 export const getCampaignRun = (workspaceId: string, campaignId: string) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/sending`, campaignRun);
+/** The same view without the recipient checks, for polling. */
+export const getCampaignStatus = (workspaceId: string, campaignId: string) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/sending?readiness=none`, campaignStatus);
 export const launchCampaign = (
   workspaceId: string,
   campaignId: string,
-  input: { expectedRevision: number; confirmPeople: number },
+  input: { expectedRevision: number; confirmPeople: number; confirmPlan: string },
 ) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/launch`, launchResult, {
     method: 'POST',
@@ -1075,6 +1079,7 @@ export const startAiBatch = (
     step: string;
     payer: string;
     expectedCount: number;
+    fingerprint: string;
     operationKey: string;
     leadIds?: string[];
     replace?: boolean;

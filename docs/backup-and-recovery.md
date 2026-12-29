@@ -66,7 +66,7 @@ A restored backup can predate a send, an opt-out, a removed access or a payment.
 
 - An installation hold pauses every outbound handoff, AI request and purchase (the API answers 503 with a plain explanation; reading, editing, imports, opt-outs, do-not-contact entries and resolving uncertain messages keep working).
 - Every workspace is stopped with the emergency stop and its schedule emptied. After the hold ends, each workspace stays stopped until its owner or operator resumes it.
-- Messages that were scheduled or being handed over become **uncertain** ("restored from a backup"). They are never resent: a person checks the mailbox's Sent folder and records "sent" or "not sent" in Sending, exactly as for any uncertain message. Follow-ups that waited for an earlier step are held.
+- Messages that were scheduled or being handed over become **uncertain** ("restored from a backup"). They are never resent: a person checks the mailbox's Sent folder and records "sent" or "not sent" in Sending, exactly as for any uncertain message. Follow-ups that waited for an earlier step, or were already held, are held as restored from a backup. They may have left after the backup was made, so Sent folder sync, resume and Apply approvals never put them back.
 - AI requests that were queued, running or submitted become unknown with their drafting unit and the operator's budget held, never resubmitted. Queued imports are marked failed (retry them) and queued research is closed.
 - The old job queue is emptied, and runnable work is rebuilt from the held state, not replayed.
 - Every session and pending invitation is revoked, so everyone signs in again against the current state.
