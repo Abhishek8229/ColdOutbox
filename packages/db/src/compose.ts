@@ -575,7 +575,6 @@ export async function recipientHistory(
   const replies = await tx.execute<{ at: string; conversation_id: string; mailbox_id: string }>(sql`
     select m.received_at::text as at, m.conversation_id, m.mailbox_id from coldoutbox.mail_messages m
      where m.workspace_id = ${workspaceId} and m.direction = 'inbound' and m.auto_kind is null and m.removed_at is null
-       and not exists (select 1 from coldoutbox.mail_conversations w where w.id = m.conversation_id and w.warmup)
        and m.conversation_id in (
          select i.conversation_id from coldoutbox.send_intents i
           where i.workspace_id = ${workspaceId} and i.email_hash = ${emailHash} and i.conversation_id is not null
@@ -779,9 +778,7 @@ export async function manualContactBasis(
              where p.workspace_id = ${workspaceId} and p.email_hash = ${emailHash} and p.withdrawn_at is not null) as withdrawn,
            exists (select 1 from coldoutbox.mail_messages m
              where m.workspace_id = ${workspaceId} and m.direction = 'inbound' and m.auto_kind is null
-               and m.removed_at is null and m.from_address = lower(${email})
-               and not exists (select 1 from coldoutbox.mail_conversations w
-                 where w.id = m.conversation_id and w.warmup)) as wrote`);
+               and m.removed_at is null and m.from_address = lower(${email})) as wrote`);
   const r = rows.rows[0];
   if (r?.permission === 'valid') return 'recorded';
   if (r?.withdrawn && !r.permission) return 'withdrawn';

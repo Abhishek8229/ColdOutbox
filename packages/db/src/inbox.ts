@@ -20,8 +20,6 @@ export interface ConversationListQuery {
   leadId?: string | null;
   /** Only these conversations. */
   ids?: string[];
-  /** Warm-up (delivery test) threads instead of outreach ones. They never mix. */
-  warmup?: boolean;
   /** Include conversations whose messages were all deleted in the mailbox. */
   includeEmpty?: boolean;
   cursor?: { lastMessageAt: string; id: string } | null;
@@ -58,8 +56,6 @@ export async function listConversations(tx: Transaction, q: ConversationListQuer
     sql`c.workspace_id = ${q.workspaceId}`,
     sql`c.mailbox_id = any(${sql.param(q.readable)}::uuid[])`,
   ];
-  // A lookup by ID (a single conversation) finds either kind; every list shows one kind only.
-  if (!q.ids) where.push(q.warmup ? sql`c.warmup` : sql`not c.warmup`);
   if (!q.includeEmpty) where.push(sql`c.message_count > 0`);
   if (q.ids) where.push(sql`c.id = any(${sql.param(q.ids)}::uuid[])`);
   if (q.mailboxId) where.push(sql`c.mailbox_id = ${q.mailboxId}`);
@@ -246,20 +242,15 @@ export interface InboxCounts {
   openReviews: number;
 }
 
-export async function inboxCounts(
-  tx: Transaction,
-  workspaceId: string,
-  readable: string[],
-  warmup = false,
-): Promise<InboxCounts> {
+export async function inboxCounts(tx: Transaction, workspaceId: string, readable: string[]): Promise<InboxCounts> {
   if (readable.length === 0) return { conversations: 0, unread: 0, openReviews: 0 };
   const rows = await tx.execute<{ conversations: number; unread: number; reviews: number }>(sql`
     select (select count(*)::int from coldoutbox.mail_conversations
              where workspace_id = ${workspaceId} and mailbox_id = any(${sql.param(readable)}::uuid[])
-               and message_count > 0 and warmup = ${warmup}) as conversations,
+               and message_count > 0) as conversations,
            (select count(*)::int from coldoutbox.mail_conversations
              where workspace_id = ${workspaceId} and mailbox_id = any(${sql.param(readable)}::uuid[])
-               and unread_count > 0 and warmup = ${warmup}) as unread,
+               and unread_count > 0) as unread,
            (select count(*)::int from coldoutbox.mail_match_reviews
              where workspace_id = ${workspaceId} and mailbox_id = any(${sql.param(readable)}::uuid[])
                and status = 'open') as reviews`);
@@ -279,7 +270,7 @@ export async function inboxSenders(
     select p as address, count(*)::int as n
       from coldoutbox.mail_conversations c, unnest(c.participants) p
      where c.workspace_id = ${workspaceId} and c.mailbox_id = any(${sql.param(readable)}::uuid[])
-       and c.message_count > 0 and not c.warmup
+       and c.message_count > 0
      group by p order by count(*) desc, p limit ${limit}`);
   return rows.rows.map((r) => ({ address: r.address, conversations: r.n }));
 }

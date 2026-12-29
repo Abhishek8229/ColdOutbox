@@ -8,7 +8,6 @@ import {
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { getSendingState, lockReservations } from './sending.ts';
-import { listRamps, rampAllowanceToday } from './warmup.ts';
 
 /**
  * Global sending limits: the workspace limit (workspace_sending.daily_limit, the single source for it)
@@ -85,19 +84,13 @@ export async function globalLimitsFor(
        and ((scope = 'mailbox' and key = ${mailboxLimitKey(senderEmail)})
          or (scope = 'domain' and key = ${domainLimitKey(senderDomain)}))`);
   const of = (scope: 'domain' | 'mailbox') => rows.rows.find((r) => r.scope === scope)?.daily_limit ?? null;
-  // A warm-up ramp only ever lowers the mailbox's limit.
-  const allowance = await rampAllowanceToday(tx, workspaceId, senderEmail);
-  const mailbox = effectiveGlobalLimit('mailbox', of('mailbox'));
   return {
-    mailbox: allowance === null ? mailbox : Math.min(mailbox, allowance),
+    mailbox: effectiveGlobalLimit('mailbox', of('mailbox')),
     domain: effectiveGlobalLimit('domain', of('domain')),
   };
 }
 
-/**
- * Whether a person chose a daily limit for this mailbox or its domain (required before real sending).
- * A warm-up ramp is such a choice.
- */
+/** Whether a person chose a daily limit for this mailbox or its domain (required before real sending). */
 export async function hasChosenLimit(
   tx: Transaction,
   workspaceId: string,
@@ -108,9 +101,7 @@ export async function hasChosenLimit(
     select exists (select 1 from coldoutbox.sending_limits
       where workspace_id = ${workspaceId}
         and ((scope = 'mailbox' and key = ${mailboxLimitKey(senderEmail)})
-          or (scope = 'domain' and key = ${domainLimitKey(senderDomain)})))
-      or exists (select 1 from coldoutbox.mailbox_ramps
-      where workspace_id = ${workspaceId} and mailbox_key = ${mailboxLimitKey(senderEmail)}) as found`);
+          or (scope = 'domain' and key = ${domainLimitKey(senderDomain)}))) as found`);
   return rows.rows[0]?.found ?? false;
 }
 
@@ -120,16 +111,13 @@ export async function globalLimitsForMailboxes(
   workspaceId: string,
   mailboxes: readonly { id: string; email: string; domain: string }[],
 ): Promise<Required<GlobalForecastLimits>> {
-  const out: Required<GlobalForecastLimits> = { mailbox: {}, domain: {}, ramp: {} };
+  const out: Required<GlobalForecastLimits> = { mailbox: {}, domain: {} };
   if (mailboxes.length === 0) return out;
   const rows = await tx.execute<{ scope: 'domain' | 'mailbox'; key: string; daily_limit: number }>(sql`
     select scope, key, daily_limit from coldoutbox.sending_limits where workspace_id = ${workspaceId}`);
   const byKey = new Map(rows.rows.map((r) => [`${r.scope}:${r.key}`, r.daily_limit]));
-  const ramps = new Map((await listRamps(tx, workspaceId)).map((r) => [r.mailboxKey, r]));
   for (const m of mailboxes) {
     out.mailbox[m.id] = effectiveGlobalLimit('mailbox', byKey.get(`mailbox:${mailboxLimitKey(m.email)}`) ?? null);
-    const ramp = ramps.get(mailboxLimitKey(m.email));
-    if (ramp) out.ramp[m.id] = ramp;
     out.domain[m.domain] = effectiveGlobalLimit('domain', byKey.get(`domain:${domainLimitKey(m.domain)}`) ?? null);
   }
   return out;

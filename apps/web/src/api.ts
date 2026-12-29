@@ -133,12 +133,6 @@ import {
   type AnalyticsConnectRequest,
   type AttributionRequest,
   type AudienceSourceInput,
-  warmupOverview,
-  type RampActionRequest,
-  type RampRequest,
-  type TestRecipientRequest,
-  type TestRecipientUpdate,
-  type TestScheduleRequest,
   aiProgress,
   applyStructureResult,
   externalBatchDetail,
@@ -532,8 +526,6 @@ export interface InboxFilter {
   q?: string;
   unread?: boolean;
   lead?: string;
-  /** Conversations answering warm-up tests, which the main Inbox leaves out. */
-  warmup?: boolean;
 }
 
 export function inboxQuery(filter: InboxFilter, cursor?: string): string {
@@ -544,7 +536,6 @@ export function inboxQuery(filter: InboxFilter, cursor?: string): string {
   if (filter.q) params.set('q', filter.q);
   if (filter.unread) params.set('unread', '1');
   if (filter.lead) params.set('lead', filter.lead);
-  if (filter.warmup) params.set('warmup', '1');
   if (cursor) params.set('cursor', cursor);
   const text = params.toString();
   return text ? `?${text}` : '';
@@ -1035,30 +1026,6 @@ export const recordPlacementObservation = (
     method: 'POST',
     body: json(input),
   });
-
-// Warm-up: ramps, consenting test recipients and scheduled delivery tests. Every change answers with the overview.
-const warmupCall = (workspaceId: string, path: string, method: string, body?: unknown) =>
-  request(`/workspaces/${workspaceId}/warmup${path}`, warmupOverview, {
-    method,
-    ...(body === undefined ? {} : { body: json(body) }),
-  });
-export const getWarmup = (workspaceId: string) => request(`/workspaces/${workspaceId}/warmup`, warmupOverview);
-export const saveWarmupRamps = (workspaceId: string, input: RampRequest) =>
-  warmupCall(workspaceId, '/ramps', 'PUT', input);
-export const warmupRampAction = (workspaceId: string, input: RampActionRequest) =>
-  warmupCall(workspaceId, '/ramps/actions', 'POST', input);
-export const saveWarmupRecipient = (workspaceId: string, input: TestRecipientRequest) =>
-  warmupCall(workspaceId, '/recipients', 'POST', input);
-export const updateWarmupRecipient = (workspaceId: string, recipientId: string, input: TestRecipientUpdate) =>
-  warmupCall(workspaceId, `/recipients/${recipientId}`, 'PATCH', input);
-export const removeWarmupRecipient = (workspaceId: string, recipientId: string) =>
-  warmupCall(workspaceId, `/recipients/${recipientId}`, 'DELETE');
-export const saveWarmupSchedule = (workspaceId: string, input: TestScheduleRequest) =>
-  warmupCall(workspaceId, '/schedule', 'PUT', input);
-export const activateWarmupSchedule = (workspaceId: string, revision: number) =>
-  warmupCall(workspaceId, '/schedule/activate', 'POST', { revision, confirm: true });
-export const stopWarmupSchedule = (workspaceId: string, action: 'pause' | 'stop') =>
-  warmupCall(workspaceId, `/schedule/${action}`, 'POST');
 
 /** A fresh key for one manual action, so a repeated click never sends twice. */
 export const newOperationKey = (): string =>

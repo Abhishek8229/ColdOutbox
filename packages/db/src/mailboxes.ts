@@ -506,16 +506,14 @@ export async function listMailboxOverview(tx: Transaction, workspaceId: string):
            s.phase, s.coverage, s.last_success_at, s.last_attempt_at, s.last_error, s.last_error_at,
            s.consecutive_failures, s.last_rebuild_at, sc.next_sync_at,
            coalesce(s.lease_expires_at > now(), false) as syncing,
-           (select count(*)::int from coldoutbox.mail_conversations c where c.mailbox_id = m.id and c.message_count > 0 and not c.warmup) as conversations,
+           (select count(*)::int from coldoutbox.mail_conversations c where c.mailbox_id = m.id and c.message_count > 0) as conversations,
            (select count(*)::int from coldoutbox.mail_messages x
              where x.mailbox_id = m.id and x.conversation_id is not null and x.removed_at is null
-               and x.direction = 'inbound' and x.received_at > now() - interval '30 days'
-               and not exists (select 1 from coldoutbox.mail_conversations w where w.id = x.conversation_id and w.warmup)) as inbound30,
+               and x.direction = 'inbound' and x.received_at > now() - interval '30 days') as inbound30,
            (select count(*)::int from coldoutbox.mail_messages x
              where x.mailbox_id = m.id and x.conversation_id is not null and x.removed_at is null
-               and x.direction = 'outbound' and x.received_at > now() - interval '30 days'
-               and not exists (select 1 from coldoutbox.mail_conversations w where w.id = x.conversation_id and w.warmup)) as outbound30,
-           (select max(c.last_message_at) from coldoutbox.mail_conversations c where c.mailbox_id = m.id and not c.warmup) as last_message_at
+               and x.direction = 'outbound' and x.received_at > now() - interval '30 days') as outbound30,
+           (select max(c.last_message_at) from coldoutbox.mail_conversations c where c.mailbox_id = m.id) as last_message_at
       from coldoutbox.mailboxes m
       left join coldoutbox.users u on u.id = m.connected_by
       left join coldoutbox.mailbox_sync_state s on s.mailbox_id = m.id

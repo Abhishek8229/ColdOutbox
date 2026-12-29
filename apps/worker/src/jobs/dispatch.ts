@@ -13,6 +13,7 @@ import {
   followUpDueAt,
   gradualDailyLimit,
   insideWindow,
+  isPersonalGoogleAddress,
   MIN_GAP_MS,
   isRole,
   limitReached,
@@ -42,8 +43,6 @@ import {
   claimStillHeld,
   completeIfDone,
   dueIntents,
-  activeWarmupWorkspaces,
-  queueWarmupTests,
   getInstallationHold,
   getOperationState,
   enqueueMailboxSync,
@@ -60,6 +59,7 @@ import {
   holdMailboxForRestriction,
   insertOptOutToken,
   isSuppressed,
+  isTestAddress,
   leadAddressExists,
   leadIntents,
   limitFreesAt,
@@ -80,8 +80,6 @@ import {
   markIntentSent,
   markSubmitting,
   markUncertain,
-  mayTestAddress,
-  scheduledTestProblem,
   memberMaySend,
   newLeadReplies,
   notify,
@@ -197,8 +195,6 @@ type Decision =
       references: string[];
       /** Compose only: website attribution of the confirmed manual email, or null. */
       attribution: ManualAttribution | null;
-      /** Scheduled delivery tests carry the one-click opt-out header, so a recipient can withdraw. */
-      oneClick: boolean;
     };
 
 async function activity(
@@ -370,7 +366,6 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
     let replyTo: string | null = intent.replyToProviderMessageId;
     let calendar: ReturnType<typeof normalizeSettings> | null = null;
     let attribution: ManualAttribution | null = null;
-    let oneClick = false;
 
     if (intent.kind === 'campaign' && intent.campaignId && intent.leadId && intent.step) {
       const runState = await lockCampaignForDispatch(tx, workspaceId, intent.campaignId);
@@ -578,31 +573,9 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       }
       if (intent.kind === 'placement_test') {
         const ok =
+          (await isTestAddress(tx, workspaceId, intent.recipientEmail)) &&
           !(await leadAddressExists(tx, workspaceId, intent.recipientEmail)) &&
-          (await mayTestAddress(tx, workspaceId, intent.recipientEmail));
-        const scheduled = await scheduledTestProblem(tx, {
-          workspaceId,
-          intentId: intent.id,
-          mailboxId: intent.mailboxId,
-          address: intent.recipientEmail,
-          dueAt: intent.dueAt,
-          now,
-        });
-        if (scheduled.scheduled) {
-          // A scheduled test that may not go is cancelled, never held: it is not sent late.
-          const cancel = scheduled.cancel ?? (ok ? null : 'test_recipient_not_due');
-          if (cancel) return { kind: 'done', outcome: await settle(tx, intent, { kind: 'cancel', reason: cancel }) };
-          if (scheduled.notBefore > now)
-            return {
-              kind: 'done',
-              outcome: await settle(tx, intent, {
-                kind: 'later',
-                at: new Date(scheduled.notBefore),
-                reason: 'spacing',
-              }),
-            };
-          oneClick = true;
-        }
+          !isPersonalGoogleAddress(intent.recipientEmail);
         if (!ok)
           return {
             kind: 'done',
@@ -717,7 +690,6 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       inReplyTo,
       references,
       attribution,
-      oneClick,
     };
   });
 }
@@ -739,7 +711,6 @@ async function changedSinceDecision(
   tx: Transaction,
   intent: IntentRow,
   decision: Extract<Decision, { kind: 'submit' }>,
-  now: number,
 ): Promise<LateProblem | null> {
   const { workspaceId } = intent;
   const state = await getSendingState(tx, workspaceId);
@@ -765,27 +736,12 @@ async function changedSinceDecision(
     const hold = await replyHold(tx, workspaceId, intent.emailHash, intent.recipientEmail);
     return hold ? { kind: 'hold', reason: hold } : null;
   }
-  if (intent.kind === 'placement_test') {
-    // A pause, stop or withdrawal since the decision still keeps the test from going out.
-    const scheduled = await scheduledTestProblem(tx, {
-      workspaceId,
-      intentId: intent.id,
-      mailboxId: intent.mailboxId,
-      address: intent.recipientEmail,
-      dueAt: intent.dueAt,
-      now,
-    });
-    if (scheduled.scheduled && scheduled.cancel) return { kind: 'cancel', reason: scheduled.cancel };
-    return (await mayTestAddress(tx, workspaceId, intent.recipientEmail))
-      ? null
-      : { kind: 'hold', reason: 'test_address_not_allowed' };
-  }
   if (intent.kind === 'manual') {
     const restriction = await recipientRestriction(tx, workspaceId, intent.emailHash, intent.recipientEmail);
     const problem = restriction ?? (await manualBasisProblem(tx, intent));
     return problem ? { kind: 'hold', reason: problem } : null;
   }
-  if (!intent.campaignId || !intent.leadId || !intent.step) return null;
+  if (intent.kind !== 'campaign' || !intent.campaignId || !intent.leadId || !intent.step) return null;
 
   const first = (await leadIntents(tx, workspaceId, intent.campaignId, intent.leadId)).find(
     (i) => i.step === 'initial',
@@ -824,7 +780,7 @@ async function lastLook(
   const { workspaceId, id: intentId } = intent;
   const { attemptId } = decision;
   return withDbContext(deps.db, { workspaceId }, async (tx) => {
-    const problem = await changedSinceDecision(tx, intent, decision, deps.now?.() ?? Date.now());
+    const problem = await changedSinceDecision(tx, intent, decision);
     if (!problem) return null;
     deps.logger.info({ intentId, reason: problem.reason }, 'changed before submission; nothing was sent');
     if (problem.kind === 'wait') {
@@ -967,10 +923,7 @@ export async function dispatchIntent(
     );
 
   // 3. The stop, re-read immediately before the call. Load the credential and an opt-out token.
-  const token =
-    intent.kind === 'campaign' || intent.kind === 'manual' || decision.oneClick
-      ? randomBytes(24).toString('base64url')
-      : null;
+  const token = intent.kind === 'campaign' || intent.kind === 'manual' ? randomBytes(24).toString('base64url') : null;
   // A standard, random Message-ID for this message (kept across a retry before submission).
   const messageId = intent.internetMessageId ?? `<${randomUUID()}@${intent.senderDomain}>`;
   const ready = await withDbContext(db, { workspaceId }, async (tx) => {
@@ -1364,32 +1317,6 @@ export async function afterMailboxSync(
 }
 
 /**
- * Warm-up: queue the delivery tests that are due today, for each workspace with an activated schedule.
- * They go through the same dispatch checks as every other message.
- */
-export async function queueScheduledTests(deps: Pick<DispatchDeps, 'db' | 'settings' | 'logger' | 'now'>) {
-  if (deps.settings.outbound === 'off') return 0;
-  const workspaces = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => activeWarmupWorkspaces(tx));
-  let queued = 0;
-  for (const workspaceId of workspaces) {
-    try {
-      queued += await withDbContext(deps.db, { workspaceId }, async (tx) => {
-        if (externalEffectsPaused(await getOperationState(tx, workspaceId))) return 0;
-        return queueWarmupTests(tx, workspaceId, {
-          now: deps.now?.() ?? Date.now(),
-          simulated: deps.settings.outbound === 'simulated',
-        });
-      });
-    } catch (err) {
-      deps.logger.error({ err, workspaceId }, 'could not queue warm-up tests');
-    }
-  }
-  return queued;
-}
-
-const WARMUP_PASS_MS = 60_000;
-
-/**
  * The dispatcher: every few seconds, claim due intents across workspaces
  * (IDs and times only, scheduler context) and dispatch each inside its own
  * workspace. A claim moves the due time out, so another worker skips it.
@@ -1397,16 +1324,11 @@ const WARMUP_PASS_MS = 60_000;
 export function startDispatcher(deps: DispatchDeps, intervalSeconds: number) {
   let running = true;
   let inFlight: Promise<void> = Promise.resolve();
-  let warmupAt = 0;
   const tick = async () => {
     try {
       // S09: during an upgrade or after a restore nothing is handed over; due messages wait on the schedule.
       const hold = await withDbContext(deps.db, {}, (tx) => getInstallationHold(tx));
       if (hold.kind !== null) return;
-      if (Date.now() - warmupAt >= WARMUP_PASS_MS) {
-        warmupAt = Date.now();
-        await queueScheduledTests(deps);
-      }
       const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, 25));
       for (const d of due) {
         if (!running) return;

@@ -121,7 +121,8 @@ describe('upgrade from the S09 release', () => {
       { schema_compat_floor: SCHEMA_COMPAT_FLOOR },
     ]);
     // The floor is raised since S10: an S09 release would ignore rules added later, so it now refuses this schema.
-    expect(SCHEMA_COMPAT_FLOOR).toBe(54);
+    // 58: removing warm-up (0057) dropped structures the release that added them needs.
+    expect(SCHEMA_COMPAT_FLOOR).toBe(58);
 
     const secured = await admin<{ relname: string; forced: boolean }>(
       `select c.relname, c.relrowsecurity and c.relforcerowsecurity as forced
