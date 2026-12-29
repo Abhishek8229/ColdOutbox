@@ -28,10 +28,14 @@ DNS cannot say which server will send a message. The number shown is for a serve
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Published         | Read completely: at most 10 lookups, no error, and each connected provider is authorized.                                                                                                                                             |
 | Incorrect         | Confirmed. The connected provider's mail meets an SPF error (the limit, a circular or missing include, bad syntax, two records, more than two lookups that find nothing, an `mx` with more than 10 servers), or it is not authorized. |
-| Potential problem | Only other senders, or only some of the provider's servers, would meet the error.                                                                                                                                                     |
+| Potential problem | Only other senders, only some of the provider's servers, or only some receivers would meet the error.                                                                                                                                 |
 | Inconclusive      | A lookup failed or timed out, a term depends on the sender (a macro), or the records need more queries than the check makes. It is never shown as healthy.                                                                            |
 
-One check makes at most 40 DNS queries and stops after 20 seconds or 30 counted lookups. Address lookups for the servers an `mx` term names are not made, so those cannot count towards the lookups that find nothing. SPF results change nothing about sending except the existing rule that live sending is refused for a domain with neither SPF nor DKIM.
+**Address lookups.** For each `a` term, and for each server an `mx` term names, ColdOutbox reads the A and the AAAA record. A receiver asks for only one of them, depending on whether the sending server uses IPv4 or IPv6, so empty answers are counted separately for each. `exists` always asks for A. These address lookups do not count towards the 10, but an `mx` term that names more than 10 servers is an error, and their addresses are then not read. Addresses are also not read for terms past the 10th lookup, where a receiver has already stopped.
+
+**Lookups that find nothing.** RFC 7208 recommends an error after two ([section 4.6.4](https://www.rfc-editor.org/rfc/rfc7208#section-4.6.4)). Receivers differ in what they count: the terms that find nothing, or every empty answer, such as each mail server without an AAAA record. ColdOutbox reports **Incorrect** only when more than two terms find nothing at all for both IP versions. More than two empty answers that do not meet that test is a **Potential problem**.
+
+One check makes at most 40 DNS queries and starts no new one after 20 seconds or 30 counted lookups. A lookup that fails or times out, or a check that runs out of queries, is **Inconclusive** unless an error is already certain. SPF results change nothing about sending except the existing rule that live sending is refused for a domain with neither SPF nor DKIM.
 
 DNS cannot list DKIM keys. ColdOutbox looks up the provider defaults (`google`, `selector1`, `selector2`) and up to ten selectors an owner adds per domain.
 
@@ -192,7 +196,7 @@ The simulator script prints the exact mailbox names. Remove the added lines from
 
 - Real delivery reports from Gmail and Microsoft 365, including their exact wording and headers. The rules use standard status codes and common phrases; unrecognised reports are held as unclear.
 - Graph returns automation headers only with a message's details, so a Microsoft delivery report is recognised by its sender and subject.
-- Real DNS lookups of real sending domains. Nested includes, redirects and the SPF limits are checked only against fixed DNS answers.
+- Real DNS lookups of real sending domains. Nested includes, redirects, mail server addresses and the SPF limits are checked only against fixed DNS answers.
 - The live HetrixTools API, its rate limits and its response for a disabled monitor.
 - Return dates in languages other than English month names.
 - Google Postmaster Tools (S10) against a real Google account and a verified domain. Checked only against the local double: Google's acceptance of the consent and scopes, whether postmaster.traffic.readonly needs app verification for public use, the exact filter syntax for error types and reasons, rate values as fractions from 0 to 1 (as in API v1), how Google encodes an explicit zero, its quotas and Retry-After behaviour, and the answer for an unverified domain.
