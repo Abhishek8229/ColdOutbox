@@ -41,6 +41,8 @@ export const GUARDED_ROUTES: Readonly<Record<string, GuardedRoute>> = {
   [`POST ${ws}/campaigns/:campaignId/sending/resume`]: { category: 'outbound', limit: 'manual_sends' },
   // Resuming a restored lead's cancelled steps arms new sends, like resuming a campaign.
   [`POST ${ws}/leads/:leadId/outreach-resume`]: { category: 'outbound', limit: 'manual_sends' },
+  // Releasing follow-ups held after a restore from a backup arms new sends too.
+  [`POST ${ws}/campaigns/:campaignId/sending/restore-release`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/sending/resume`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/inbox/conversations/:conversationId/reply`]: { category: 'outbound', limit: 'manual_sends' },
   [`POST ${ws}/placement-tests`]: { category: 'outbound', limit: 'manual_sends' },

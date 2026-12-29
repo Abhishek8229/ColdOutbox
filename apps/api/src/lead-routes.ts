@@ -15,6 +15,7 @@ import {
 import {
   LEAD_TEXT_FIELDS,
   activityReason,
+  preservedNotes,
   type DomainState,
   type MailRoute,
   type Role,
@@ -207,6 +208,12 @@ export function detailView(data: LeadDetailData, role: Role | null = null): Lead
       holds: data.holds.map((h) => toHoldView(h, role)),
       events: data.events.map(toEventView),
     },
+    additionalNotes: preservedNotes(lead.notes, data.sources).map(({ text, source }) => ({
+      text,
+      sourceName: source.sourceName,
+      importFileName: source.importFileName,
+      addedAt: isoText(source.addedAt) ?? '',
+    })),
   };
 }
 

@@ -310,6 +310,12 @@ export async function applyRecoveryHold(
   const leases = await db.query(
     `update coldoutbox.mailbox_sync_state set lease_id = null, lease_expires_at = null where lease_id is not null`,
   );
+  // A half-read sync cycle would finish without seeing what was sent since the backup, then count as refreshed.
+  // Drop its page positions and folder list; history IDs and delta links stay, so the next run reads from them.
+  await db.query(
+    `update coldoutbox.mailbox_sync_state set cursor = cursor - 'pageToken' - 'pending' - 'foldersRefreshedAt'`,
+  );
+  await db.query(`update coldoutbox.mailbox_folders set next_link = null where next_link is not null`);
   const workspaces = await db.query<{ id: string }>(`select id from coldoutbox.workspaces`);
   for (const w of workspaces.rows) {
     await db.query(

@@ -72,6 +72,9 @@ export const DISPATCH_HOLD_REASONS = [
   'sender_no_send_permission',
   'sender_hold',
   'sender_domain_hold',
+  // A scheduled message waiting on its sending domain's DNS records (it stays scheduled and is looked at again).
+  'domain_unauthenticated',
+  'waiting_for_domain_check',
   'sync_unavailable',
   'sync_incomplete',
   'previous_step_unconfirmed',
@@ -126,6 +129,9 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   sender_no_send_permission: 'The sending mailbox was connected without send permission. Allow sending first.',
   sender_hold: 'The sending mailbox is on hold (for example a provider restriction).',
   sender_domain_hold: 'The sending domain is on hold.',
+  domain_unauthenticated:
+    'The sending domain has neither SPF nor DKIM. Fix the records; the message goes once a check confirms one of them.',
+  waiting_for_domain_check: 'Waiting for a fresh check of the sending domain’s SPF and DKIM.',
   sync_unavailable: 'The mailbox could not be refreshed before this follow-up, so replies may be missing.',
   sync_incomplete: 'The mailbox has not finished its first sync. Follow-ups need complete reply history.',
   previous_step_unconfirmed: 'The previous step is not confirmed in the Sent folder yet.',
@@ -145,7 +151,7 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
   do_not_contact: 'The address is on the do-not-contact list.',
   schedule_ended: 'The campaign’s end date passed before this message could go out.',
   restored_from_backup:
-    'The server was restored from a backup, and this message may have gone out after it was taken. Check the Sent folder. It is never sent automatically: an uncertain message can be recorded as sent or not sent, and a held follow-up stays held.',
+    'The server was restored from a backup, and this message may have gone out after it was taken. Check the Sent folder. It is never sent automatically: an uncertain message can be recorded as sent or not sent, and a follow-up that was never handed over before the backup can be reviewed and released on the campaign’s Sending page.',
   website_link_changed:
     'The website link in this message does not match its sending mailbox (missing, repeated, another mailbox’s or changed). Nothing was sent. Fix the link, then approve the message again.',
   confirmation_changed:

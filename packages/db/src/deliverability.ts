@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm';
 import { fromDrizzle, type PgBoss } from 'pg-boss';
-import type { CheckResult, MailProvider } from '@coldoutbox/core';
+import { sendingDomainInput, sendingDomainNotes, type CheckResult, type MailProvider } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import { textArray } from './leads.ts';
 import { BLOCKLIST_QUEUE, SENDER_DOMAIN_QUEUE, type WorkspaceJobData } from './queue.ts';
@@ -100,13 +100,58 @@ export async function markHealthRequested(tx: Transaction, workspaceId: string, 
     on conflict (workspace_id, domain) do update set health_requested_at = now(), updated_at = now()`);
 }
 
+/** One sending domain's latest result and pending request, as the dispatch gate reads them. */
+export async function senderDomainHealth(
+  tx: Transaction,
+  workspaceId: string,
+  domain: string,
+): Promise<Pick<SenderDomainRow, 'domain' | 'health' | 'healthCheckedAt' | 'healthRequestedAt'>> {
+  const [row] = (
+    await tx.execute<{ health: CheckResult[] | null; checked_at: string | null; requested_at: string | null }>(sql`
+      select health, health_checked_at as checked_at, health_requested_at as requested_at
+        from coldoutbox.sender_domains where workspace_id = ${workspaceId} and domain = ${domain}`)
+  ).rows;
+  return {
+    domain,
+    health: row?.health ?? null,
+    healthCheckedAt: row?.checked_at ? new Date(row.checked_at) : null,
+    healthRequestedAt: row?.requested_at ? new Date(row.requested_at) : null,
+  };
+}
+
+const KEPT_RESULT = ' The latest lookup did not finish, so this earlier result is kept.';
+
+/** Is SPF or DKIM read and published? */
+export function authenticationPublished(health: readonly CheckResult[]): boolean {
+  return health.some((h) => (h.check === 'spf' || h.check === 'dkim') && (h.status === 'ok' || h.status === 'warning'));
+}
+
+/**
+ * A lookup that did not finish must not clear a confirmed "neither SPF nor DKIM": launch and dispatch would let
+ * mail out on the strength of a timeout. An SPF or DKIM result is kept only while the new one is unknown and read
+ * nothing new: a finished reading, or a different record, replaces it.
+ */
+function keepConfirmedFailure(domain: string, previous: CheckResult[] | null, next: CheckResult[]): CheckResult[] {
+  const unauthenticated = (health: CheckResult[]) =>
+    sendingDomainNotes([sendingDomainInput({ domain, healthCheckedAt: new Date(), health })], new Date())
+      .unauthenticated.length > 0;
+  if (!previous || !unauthenticated(previous) || unauthenticated(next) || authenticationPublished(next)) return next;
+  return next.map((n) => {
+    const kept = n.check === 'spf' || n.check === 'dkim' ? previous.find((p) => p.check === n.check) : undefined;
+    const nothingNew = n.records.length === 0 || n.records.join('\n') === kept?.records.join('\n');
+    if (!kept || n.status !== 'unknown' || !nothingNew) return n;
+    return kept.summary.endsWith(KEPT_RESULT) ? kept : { ...kept, summary: kept.summary + KEPT_RESULT };
+  });
+}
+
 export async function saveDomainHealth(
   tx: Transaction,
   workspaceId: string,
   domain: string,
-  health: CheckResult[],
+  reading: CheckResult[],
   method: 'dns' | 'fixture' | 'none',
 ): Promise<void> {
+  const health = keepConfirmedFailure(domain, (await senderDomainHealth(tx, workspaceId, domain)).health, reading);
   await tx.execute(sql`
     insert into coldoutbox.sender_domains (workspace_id, domain, health, health_method, health_checked_at)
     values (${workspaceId}, ${domain}, ${JSON.stringify(health)}::jsonb, ${method}, now())

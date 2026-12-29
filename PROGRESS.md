@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current work:** sending safety and campaign reliability fixes on `fix/sending-safety-and-platform-reliability`, awaiting merge; see [Sending safety and reliability](#sending-safety-and-reliability). The warm-up removal merged through [PR #22](https://github.com/Abhishek8229/ColdOutbox/pull/22) as `414dfe6`; see [Warm-up removal](#warm-up-removal). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
+- **Current work:** deliverability checks and follow-up recovery on `fix/deliverability-and-follow-up-recovery`, awaiting merge; see [Deliverability and follow-up recovery](#deliverability-and-follow-up-recovery). The sending safety and campaign reliability fixes merged through [PR #24](https://github.com/Abhishek8229/ColdOutbox/pull/24) as `c2ab0c4`; CI passed on the pull request and `main`. See [Sending safety and reliability](#sending-safety-and-reliability). The warm-up removal merged through [PR #22](https://github.com/Abhishek8229/ColdOutbox/pull/22) as `414dfe6`; see [Warm-up removal](#warm-up-removal). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
 - **Previous work:** S10 merged through [PR #15](https://github.com/Abhishek8229/ColdOutbox/pull/15) as `45b9766`; post-merge CI run #58 on `main` passed. S09 merged through [PR #14](https://github.com/Abhishek8229/ColdOutbox/pull/14) as `15f8663`; pre-merge CI run #55 and post-merge run #56 passed. The frontend and UX revamp merged through [PR #13](https://github.com/Abhishek8229/ColdOutbox/pull/13) as `611fbc6`.
 - **Next stage:** none planned. S10 is the last stage in the build sequence; production release work needs the owner's decisions listed under S10.
 
@@ -34,6 +34,20 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | S10   | Google Postmaster Tools, last                                        | Complete (simulated)           |
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Merged (simulated)             |
+
+## Deliverability and follow-up recovery
+
+Gaps left after the sending safety fixes, on `fix/deliverability-and-follow-up-recovery`. No migration and no new dependency.
+
+- **Diagnostics.** SPF applies the first matching term to the provider's addresses, so an earlier rejecting term no longer reads as authorized, and partial or undetermined coverage is reported as such. A revoked or keyless DKIM selector beside a timed-out one reads as inconclusive; real sending is refused in the same cases as before.
+- **Sending.** The worker repeats the launch SPF and DKIM rule before campaign mail. A failing domain's messages stay scheduled with a reason and go once a check confirms a record; an unfinished lookup no longer clears a confirmed failure.
+- **Replies.** Microsoft mailboxes match replies by their reply headers, whatever the sender, subject or conversation. An absence reported from another address holds the person written to, for review when it is unclear who is away.
+- **Follow-ups.** A re-approved follow-up can be applied while the old version is still scheduled. Owners and operators can release follow-ups stopped by a restore, including ones it marked uncertain before any submission, once the mailbox shows they were not sent.
+- **Imports.** Note text that did not fit is shown on the lead and exported.
+- **Historical data.** A read-only check of the development database found no records affected by the older defects. Nothing was repaired; other installations were not checked.
+- **Limits.** Microsoft behaviour was checked against the simulator only, and each new incoming message costs one header request. A reply with no reply headers from an unknown address is still missed. Initial messages held by a restore stay held, and uncertain ones are recorded by hand as before. A follow-up that falls due during an absence still waits for Apply approvals.
+
+Local checks before the pull request were targeted: the new regression tests, the integration files covering the changed code, the related unit tests and browser specs, typecheck, lint and format, all with synthetic data and simulated providers. The full suites run in CI.
 
 ## Sending safety and reliability
 

@@ -71,6 +71,7 @@ import { registerCampaignRoutes } from './campaign-routes.ts';
 import { registerWritingRoutes } from './writing-routes.ts';
 import { registerSendingActivityRoutes } from './sending-activity-routes.ts';
 import { registerOutreachResumeRoutes } from './outreach-resume-routes.ts';
+import { registerRestoreReleaseRoutes } from './restore-release-routes.ts';
 import { registerSendingRoutes } from './sending-routes.ts';
 import { registerComposeRoutes } from './compose-routes.ts';
 import { registerDeliverabilityRoutes } from './deliverability-routes.ts';
@@ -521,6 +522,11 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   registerWritingRoutes(app, { tools });
   registerSendingRoutes(app, { tools, db, outbound: mail.settings.outbound });
   registerOutreachResumeRoutes(app, { tools, outbound: mail.settings.outbound });
+  registerRestoreReleaseRoutes(app, {
+    tools,
+    outbound: mail.settings.outbound,
+    lookbackDays: mail.settings.lookbackDays,
+  });
   registerSendingActivityRoutes(app, { tools });
   registerComposeRoutes(app, { tools, outbound: mail.settings.outbound, maxLeads: config.WORKSPACE_MAX_LEADS });
   // S07: optional AI, research, labels and outcomes, and results. All AI is off unless configured.

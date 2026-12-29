@@ -499,6 +499,15 @@ export const leadDetail = z.object({
     holds: z.array(holdView),
     events: z.array(recipientEventView),
   }),
+  /** Imported note text that did not fit the Notes or an Extra Information field, oldest first. */
+  additionalNotes: z.array(
+    z.object({
+      text: z.string(),
+      sourceName: z.string().nullable(),
+      importFileName: z.string().nullable(),
+      addedAt: isoDateTime,
+    }),
+  ),
 });
 export type LeadDetail = z.infer<typeof leadDetail>;
 

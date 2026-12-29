@@ -1251,6 +1251,7 @@ export class MailSimulator {
       method: req.method ?? 'GET',
       path: `/graph${path}`,
       account: grant?.mailbox.email ?? null,
+      query: url.search,
     });
     if (!grant) {
       send(res, 401, {

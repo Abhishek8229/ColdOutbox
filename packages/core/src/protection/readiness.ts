@@ -1,6 +1,12 @@
 import type { BlocklistState } from './blocklist.ts';
 import { BLOCKLIST_TEXT } from './blocklist.ts';
-import { CHECK_LABELS, CHECK_STATUS_LABELS, type CheckStatus, type HealthCheck } from './domain-health.ts';
+import {
+  CHECK_LABELS,
+  CHECK_STATUS_LABELS,
+  type CheckResult,
+  type CheckStatus,
+  type HealthCheck,
+} from './domain-health.ts';
 import { HOLD_TEXT, type HoldReason } from './holds.ts';
 
 /**
@@ -275,16 +281,34 @@ export function mailboxReadiness(input: ReadinessInput): Readiness {
 /** Domain records older than this are shown as stale where sending is approved. */
 export const DOMAIN_CHECK_STALE_DAYS = 7;
 
+/** What `sendingDomainNotes` reads from a domain's stored health. Build it with this, so nothing is left out. */
+export function sendingDomainInput(d: {
+  domain: string;
+  healthCheckedAt: Date | null;
+  health: readonly CheckResult[] | null;
+}) {
+  return {
+    domain: d.domain,
+    checkedAt: d.healthCheckedAt,
+    statuses: Object.fromEntries((d.health ?? []).map((h) => [h.check, h.status])) as Partial<
+      Record<HealthCheck, CheckStatus>
+    >,
+    unusableDkimKey: d.health?.some((h) => h.unusableKey === true) ?? false,
+  };
+}
+
 /**
  * What to say about each sending domain where a launch is confirmed. Missing, failed, unfinished and old checks
  * are named; a domain whose SPF and DKIM are both missing or wrong is also listed as unauthenticated, which
- * stops real sending (receivers require at least one of them).
+ * stops real sending (receivers require at least one of them). An unusable DKIM key with no working key
+ * confirmed counts as wrong here, even while another selector could not be checked.
  */
 export function sendingDomainNotes(
   domains: readonly {
     domain: string;
     checkedAt: Date | null;
     statuses: Partial<Record<HealthCheck, CheckStatus>>;
+    unusableDkimKey?: boolean;
   }[],
   now: Date,
 ): { notes: string[]; unauthenticated: string[] } {
@@ -300,6 +324,8 @@ export function sendingDomainNotes(
       const s = d.statuses[c];
       const name = c.toUpperCase();
       if (bad(s)) return [`${name} ${s === 'missing' ? 'is missing' : 'is set up incorrectly'}`];
+      if (c === 'dkim' && d.unusableDkimKey)
+        return [`${name} could not be confirmed, and a key that was read is unusable`];
       return s === 'unknown' || s === undefined ? [`${name} could not be confirmed`] : [];
     });
     const stale = now.getTime() - d.checkedAt.getTime() > DOMAIN_CHECK_STALE_DAYS * DAY;
@@ -308,7 +334,7 @@ export function sendingDomainNotes(
       notes.push(
         `${d.domain}: the records were last checked more than ${String(DOMAIN_CHECK_STALE_DAYS)} days ago. Check them again under Deliverability.`,
       );
-    if (bad(d.statuses.spf) && bad(d.statuses.dkim)) unauthenticated.push(d.domain);
+    if (bad(d.statuses.spf) && (bad(d.statuses.dkim) || d.unusableDkimKey)) unauthenticated.push(d.domain);
   }
   return { notes, unauthenticated };
 }

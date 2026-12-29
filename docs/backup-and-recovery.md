@@ -66,7 +66,7 @@ A restored backup can predate a send, an opt-out, a removed access or a payment.
 
 - An installation hold pauses every outbound handoff, AI request and purchase (the API answers 503 with a plain explanation; reading, editing, imports, opt-outs, do-not-contact entries and resolving uncertain messages keep working).
 - Every workspace is stopped with the emergency stop and its schedule emptied. After the hold ends, each workspace stays stopped until its owner or operator resumes it.
-- Messages that were scheduled or being handed over become **uncertain** ("restored from a backup"). They are never resent: a person checks the mailbox's Sent folder and records "sent" or "not sent" in Sending, exactly as for any uncertain message. Follow-ups that waited for an earlier step, or were already held, are held as restored from a backup. They may have left after the backup was made, so Sent folder sync, resume and Apply approvals never put them back.
+- Messages that were scheduled or being handed over become **uncertain** ("restored from a backup"). They are never resent automatically: a person checks the mailbox's Sent folder and records "sent" or "not sent" in Sending, exactly as for any uncertain message. Follow-ups that waited for an earlier step, or were already held, are held as restored from a backup. They may have left after the backup was made, so Sent folder sync, resume and Apply approvals never put them back. Only a person can, through the review below, which also covers scheduled follow-ups that had never been handed over.
 - AI requests that were queued, running or submitted become unknown with their drafting unit and the operator's budget held, never resubmitted. Queued imports are marked failed (retry them) and queued research is closed.
 - The old job queue is emptied, and runnable work is rebuilt from the held state, not replayed.
 - Every session and pending invitation is revoked, so everyone signs in again against the current state.
@@ -76,7 +76,8 @@ A restored backup can predate a send, an opt-out, a removed access or a payment.
 
 The decisions export carries the current do-not-contact list, mailboxes and their status, workspaces with an AI key, removed writing samples, memberships and (S10) each workspace's Google Postmaster Tools authorization with whether it still works (hashes and IDs only). Applying it after a restore only ever **adds blocks and removes access**: missing do-not-contact entries are added, a mailbox that is not connected now is disconnected and its sealed credential deleted, AI keys and writing samples removed since are removed, members removed or lowered since lose that access, a Postmaster Tools authorization disconnected since is deleted with its statistics, and one that lost access since has its sealed token erased. A decisions file exported before S10 leaves Postmaster Tools as restored. It never adds a mailbox, key or member, and never changes an owner; ownership differences are counted for a person to resolve.
 
-Mail that arrived after the backup (replies, delivery reports, stop requests in replies) comes back when mailbox sync catches up from the restored position, once mailboxes are live again.
+Mail that arrived after the backup (replies, delivery reports, stop requests in replies) comes back when mailbox sync catches up from the restored position, once mailboxes are live again. A sync cycle the backup caught half-read is not resumed
+page by page: it starts again from the last completed position, so Sent mail is read anew.
 
 ### Reconcile, then release
 
@@ -85,6 +86,18 @@ Mail that arrived after the backup (replies, delivery reports, stop requests in 
 ```bash
 docker compose run --rm ops recovery:release --confirm
 ```
+
+### Release held follow-ups
+
+After `recovery:release`, connect and sync the mailboxes and resume sending. An owner or operator then opens each campaign's Sending page, **Held after a restore**. It lists held follow-ups, and uncertain ones that the backup had scheduled and never handed over. Do not record such a follow-up as "not sent" if you want to release it, because that cancels it. A follow-up can be released only when all of this holds:
+
+- the previous step is confirmed in the Sent folder with its conversation, or is a held follow-up released together with it;
+- the sending mailbox is connected, was refreshed cleanly since the restore and within the last ten minutes, and its history is complete;
+- the previous confirmed step is within `MAILBOX_LOOKBACK_DAYS`, so sync covers everything sent since;
+- the synced mail holds no other message after that step in its conversation or to that person that could be the follow-up, and no submission of the follow-up is recorded;
+- the campaign is running, sending is not stopped, and the person is still eligible: no reply, opt-out, bounce, refusal or hold, and the same sending mailbox.
+
+Anything else stays held, and the review says why. A held initial email is never released: a restored backup has no earlier conversation to check it against. A released follow-up keeps its approved text, waits its delay after the previous step and passes every worker check, including approval and limits. The release is recorded in Activity, and repeating it sends nothing twice. The review cannot see a sent message that was permanently deleted from the mailbox, so the person confirms that they checked. Shut down the old installation before releasing, or it could still send after the check.
 
 ## Restore drill
 

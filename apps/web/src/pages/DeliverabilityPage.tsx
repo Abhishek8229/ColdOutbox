@@ -465,13 +465,17 @@ function SpfLookups({ spf }: { spf: NonNullable<CheckResultView['spf']> }) {
         {spf.providers.map((p) => (
           <li key={p.provider}>
             {providerLabel(p.provider)}:{' '}
-            {!p.authorized
-              ? spf.complete
-                ? 'not authorized by this record.'
-                : 'not found in the parts that could be read.'
-              : p.min === p.max
-                ? `matched after ${plural(p.max, 'lookup', 'lookups')}.`
-                : `matched after ${n(p.min)} to ${n(p.max)} lookups.`}
+            {p.coverage === 'partial'
+              ? 'some of its sending addresses are rejected before they can pass.'
+              : p.coverage === 'unknown'
+                ? 'included, but an earlier term may reject it. This cannot be told from DNS.'
+                : !p.authorized
+                  ? spf.complete
+                    ? 'not authorized by this record.'
+                    : 'not found in the parts that could be read.'
+                  : p.min === p.max
+                    ? `matched after ${plural(p.max, 'lookup', 'lookups')}.`
+                    : `matched after ${n(p.min)} to ${n(p.max)} lookups.`}
           </li>
         ))}
       </ul>

@@ -6,6 +6,7 @@ export * from './history.ts';
 export * from './mapping.ts';
 export * from './merge.ts';
 export * from './plan.ts';
+export * from './preserved-notes.ts';
 export * from './quality.ts';
 export * from './rows.ts';
 export * from './spreadsheet.ts';

@@ -141,6 +141,13 @@ describe('reading CSV files', () => {
     );
   });
 
+  it('reads a row of many full cells, as a lead export with long imported notes produces', async () => {
+    const cells = Array.from({ length: 8 }, () => 'n'.repeat(19_999));
+    const result = await readSpreadsheet(utf8(`a,b,c,d,e,f,g,h\n${cells.join(',')}\n1,2,3,4,5,6,7,8\n`), 'x.csv');
+    expect(result.rows.map((r) => r.unreadable)).toEqual([false, false]);
+    expect(result.rows[0]?.values).toEqual(cells);
+  });
+
   it('refuses binary files, old workbooks and other types', async () => {
     expect((await rejected(readSpreadsheet(new Uint8Array([1, 0, 2, 3]), 'x.csv'))).code).toBe('binary_file');
     const ole = new Uint8Array([0xd0, 0xcf, 0x11, 0xe0, 0, 0]);

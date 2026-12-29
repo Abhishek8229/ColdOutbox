@@ -67,6 +67,11 @@ export interface CheckResult {
   recommendation: string | null;
   /** The published values that were read (bounded), for the person to compare. */
   records: string[];
+  /**
+   * DKIM only, with status "unknown": a key that was read is revoked or unusable and no working one was read, but
+   * another selector could not be checked. Real sending treats this like a broken record (sendingDomainNotes).
+   */
+  unusableKey?: boolean;
   /** SPF only: what following the record found. */
   spf?: SpfDetail;
 }
@@ -85,7 +90,18 @@ export interface SpfDetail {
   voidLookups: number;
   voidByFamily: SpfAnalysis['voidByFamily'];
   voidLimit: number;
-  providers: { provider: MailProvider; authorized: boolean; min: number; max: number }[];
+  /**
+   * `authorized`: the include is there and no earlier term rejects any of the provider's addresses.
+   * `coverage` is set when the include is there but that does not hold: 'partial' when some addresses
+   * are rejected first, 'unknown' when it cannot be told.
+   */
+  providers: {
+    provider: MailProvider;
+    authorized: boolean;
+    coverage?: 'partial' | 'unknown';
+    min: number;
+    max: number;
+  }[];
   includes: SpfAnalysis['includes'];
   problems: string[];
 }
@@ -196,10 +212,18 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
   const needed = analysis.circular
     ? 'more DNS lookups than SPF allows, because it includes itself'
     : `${analysis.complete ? '' : 'at least '}${String(lookups)} DNS lookups`;
-  const paths = providers.map((provider) => ({
-    provider,
-    path: analysis.providers.find((p) => p.provider === provider),
-  }));
+  const paths = providers.map((provider) => {
+    const found = (list: SpfAnalysis['providers']) => list.find((p) => p.provider === provider);
+    const whole = found(analysis.providers);
+    const partial = found(analysis.partial);
+    const unsettled = found(analysis.undetermined);
+    return {
+      provider,
+      path: whole ?? partial ?? unsettled,
+      authorized: whole !== undefined,
+      coverage: partial ? ('partial' as const) : unsettled ? ('unknown' as const) : undefined,
+    };
+  });
   const detail: SpfDetail = {
     confidence: 'confirmed',
     lookups,
@@ -209,9 +233,10 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
     voidLookups: analysis.voidLookups,
     voidByFamily: analysis.voidByFamily,
     voidLimit: SPF_VOID_LIMIT,
-    providers: paths.map(({ provider, path }) => ({
+    providers: paths.map(({ provider, path, authorized, coverage }) => ({
       provider,
-      authorized: path !== undefined,
+      authorized,
+      ...(coverage ? { coverage } : {}),
       min: path?.min ?? 0,
       max: path?.max ?? 0,
     })),
@@ -270,7 +295,7 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
       first.error?.fix ?? `Move the ${names} include nearer the start of the record. ${FEWER_LOOKUPS}`,
     );
   }
-  const unauthorized = paths.filter((p) => !p.path).map((p) => p.provider);
+  const unauthorized = paths.filter((p) => !p.authorized).map((p) => p.provider);
   if (unauthorized.length > 0) {
     const refused = unauthorized.filter((p) => analysis.rejected.includes(p));
     if (refused.length > 0)
@@ -278,20 +303,41 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
         'incorrect',
         'confirmed',
         `The record rejects ${labels(refused, 'and')} mail: the first term that matches it starts with "-", "~" or "?", so no later term can authorize it.`,
-        'Remove that rejecting term, or replace it with a plain include.',
+        'Remove that rejecting term, or put a plain include for the provider before it.',
       );
-    if (unread)
+    const absent = paths.filter((p) => !p.path).map((p) => p.provider);
+    if (absent.length > 0) {
+      if (unread)
+        return result(
+          'unknown',
+          'inconclusive',
+          `ColdOutbox could not follow the whole record, so it cannot say whether ${labels(absent, 'and')} mail is authorized. ${unread.message}`,
+          unread.fix,
+        );
       return result(
-        'unknown',
-        'inconclusive',
-        `ColdOutbox could not follow the whole record, so it cannot say whether ${labels(unauthorized, 'and')} mail is authorized. ${unread.message}`,
-        unread.fix,
+        'incorrect',
+        'confirmed',
+        `The record does not authorize ${labels(absent, 'or')}, where this domain's connected mailboxes send from.`,
+        `Add ${absent.map((p) => `"include:${SPF_PROVIDER[p].include}"`).join(' and ')} before the final "all" term, unless all mail goes through a different relay.`,
       );
+    }
+    const partly = paths.filter((p) => p.coverage === 'partial').map((p) => p.provider);
+    if (partly.length > 0)
+      return result(
+        'warning',
+        'potential',
+        `The record rejects some of ${labels(partly, 'and')}'s sending addresses: a term starting with "-", "~" or "?" matches them before anything lets them pass, so some mail can fail SPF.`,
+        'Remove that rejecting term, or put a plain include for the provider before it.',
+      );
+    const why = unread ?? {
+      message: 'What an earlier rejecting term matches is not known in advance.',
+      fix: 'Put the include before that term, or check with a test message that SPF passes.',
+    };
     return result(
-      'incorrect',
-      'confirmed',
-      `The record does not authorize ${labels(unauthorized, 'or')}, where this domain's connected mailboxes send from.`,
-      `Add ${unauthorized.map((p) => `"include:${SPF_PROVIDER[p].include}"`).join(' and ')} before the final "all" term, unless all mail goes through a different relay.`,
+      'unknown',
+      'inconclusive',
+      `ColdOutbox cannot say whether ${labels(unauthorized, 'and')} mail is authorized: a term ahead of the include may reject it. ${why.message}`,
+      why.fix,
     );
   }
   const [error] = errors;
@@ -442,10 +488,12 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
   const found: string[] = [];
   const revoked: string[] = [];
   const keyless: string[] = [];
+  const unread: string[] = [];
   let failed: string | null = null;
   for (const e of entries) {
     if (e.lookup.kind === 'failed') {
       failed ??= e.lookup.code;
+      unread.push(e.selector);
       continue;
     }
     if (e.lookup.kind !== 'found') continue;
@@ -465,22 +513,38 @@ export function evaluateDkim(entries: DomainDnsEvidence['dkim']): CheckResult {
       records: found.map((s) => `${s}._domainkey`),
     };
   }
-  if (revoked.length > 0) {
+  const broken =
+    revoked.length > 0
+      ? {
+          selectors: revoked,
+          summary: `The DKIM key for selector ${revoked.join(', ')} is empty (revoked), so signatures with it fail.`,
+          recommendation: 'Generate a new key in your provider’s admin console and publish it.',
+        }
+      : keyless.length > 0
+        ? {
+            selectors: keyless,
+            summary: `The DKIM record for selector ${keyless.join(', ')} has no readable public key (p=), so signatures cannot be verified with it.`,
+            recommendation: 'Publish the complete record your provider shows, including the p= value.',
+          }
+        : null;
+  if (broken) {
+    const records = broken.selectors.map((s) => `${s}._domainkey`);
+    if (failed === null)
+      return {
+        check: 'dkim',
+        status: 'incorrect',
+        summary: broken.summary,
+        recommendation: broken.recommendation,
+        records,
+      };
+    // An unread selector may hold a working key, so the domain's DKIM is not known to be broken.
     return {
       check: 'dkim',
-      status: 'incorrect',
-      summary: `The DKIM key for selector ${revoked.join(', ')} is empty (revoked), so signatures with it fail.`,
-      recommendation: 'Generate a new key in your provider’s admin console and publish it.',
-      records: revoked.map((s) => `${s}._domainkey`),
-    };
-  }
-  if (keyless.length > 0) {
-    return {
-      check: 'dkim',
-      status: 'incorrect',
-      summary: `The DKIM record for selector ${keyless.join(', ')} has no public key (p=), so signatures cannot be verified with it.`,
-      recommendation: 'Publish the complete record your provider shows, including the p= value.',
-      records: keyless.map((s) => `${s}._domainkey`),
+      status: 'unknown',
+      summary: `${broken.summary} Selector ${unread.join(', ')} could not be checked (${failed}) and may hold a working key, so this check is inconclusive.`,
+      recommendation: `Check again later. ${broken.recommendation} Until a working key is confirmed, real sending is refused if SPF is also missing or incorrect.`,
+      records,
+      unusableKey: true,
     };
   }
   // A selector that could not be read may hold the key, so "missing" is not established.

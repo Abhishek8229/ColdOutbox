@@ -117,6 +117,7 @@ import {
 import { isMailSendError, type MailProviders, type MailSender, type OutboundMessage } from '@coldoutbox/providers';
 import type { Logger, MailboxSettings } from '@coldoutbox/runtime';
 import { runMailboxSync, type MailboxSyncDeps } from './mailbox-sync.ts';
+import { senderAuthentication, senderUnauthenticated } from './sender-authentication.ts';
 
 /**
  * S06 dispatch. The worker is the only code that submits mail: campaign
@@ -149,6 +150,8 @@ export interface DispatchDeps {
   /** https origin for one-click opt-out links, or null (the reply-to-stop line is always there). */
   publicOrigin: string | null;
   sync: MailboxSyncDeps;
+  /** Whether this server runs DNS checks, so old domain evidence can be refreshed before a campaign message. */
+  domainChecks?: boolean;
   /** Tests replace the clock. */
   now?: () => number;
 }
@@ -549,6 +552,26 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
           }),
         };
       }
+      // The launch gate on the current DNS evidence: it may have changed since this was scheduled. The message
+      // stays scheduled (its follow-ups wait with it) and is looked at again.
+      if (outbound === 'live') {
+        const auth = await senderAuthentication(tx, {
+          workspaceId,
+          domain: intent.senderDomain,
+          now,
+          boss: deps.boss,
+          refresh: deps.domainChecks === true,
+        });
+        if (auth)
+          return {
+            kind: 'done',
+            outcome: await settle(tx, intent, {
+              kind: 'later',
+              at: new Date(nextSendTime(ctx.settings, auth.retryAt) ?? auth.retryAt),
+              reason: auth.reason,
+            }),
+          };
+      }
       policy = {
         workspaceDaily: state.dailyLimit,
         mailboxDaily: global.mailbox,
@@ -805,6 +828,9 @@ async function changedSinceDecision(
   if (r.sender?.id !== intent.mailboxId) return { kind: 'hold', reason: 'sender_changed' };
   if (!step || step.state !== 'approved' || step.fingerprint !== intent.fingerprint)
     return { kind: 'hold', reason: 'approval_changed' };
+  // A check that failed while this was being prepared: put it back; the next decision records the wait.
+  if (outbound === 'live' && (await senderUnauthenticated(tx, workspaceId, intent.senderDomain, now)))
+    return { kind: 'wait', reason: 'domain_unauthenticated', until: now + 1000 };
   if (intent.step === 'initial') return null;
   // A refresh that failed or stayed unfinished while this follow-up was being prepared.
   const unread = followUpSyncProblem(await mailboxSyncFreshness(tx, workspaceId, intent.mailboxId), now);

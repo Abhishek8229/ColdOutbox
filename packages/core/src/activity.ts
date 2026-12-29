@@ -92,6 +92,7 @@ export const ACTIVITY_ACTIONS = [
   'campaign.cancelled',
   'campaign.safety_paused',
   'campaign.outreach_resumed',
+  'campaign.restore_released',
   'send.uncertain',
   'send.refused',
   'send.resolved',
@@ -254,6 +255,7 @@ export const ACTIVITY_LABELS: Record<ActivityAction, string> = {
   'campaign.cancelled': 'Campaign sending cancelled',
   'campaign.safety_paused': 'Campaign paused by a safety rule',
   'campaign.outreach_resumed': 'Outreach resumed for a restored lead',
+  'campaign.restore_released': 'Follow-ups released after a restore from a backup',
   'send.uncertain': 'Uncertain send held',
   'send.refused': 'Provider refused a message',
   'send.resolved': 'Uncertain send resolved',
@@ -324,6 +326,8 @@ export const activityReason = {
     `${what} for ${count(changed)} of ${counted(selected, 'selected lead')}, after a preview of the same leads.`,
   outreachResumed: (steps: number) =>
     `${counted(steps, 'cancelled step')} of a lead restored from the Recycle Bin resumed, each chosen by hand. Nothing sent before is sent again.`,
+  restoreReleased: (steps: number) =>
+    `${counted(steps, 'follow-up')} held by a restore from a backup released after a review: the refreshed Sent folder showed no copy.`,
   exported: (n: number) => `${counted(n, 'lead')} exported to CSV with spreadsheet-safe values.`,
   doNotContact: (n: number) => `${counted(n, 'address', 'addresses')} added to the do-not-contact list.`,
   doNotContactWithdrawn: () => 'A manual do-not-contact entry was withdrawn by an owner, with a reason.',
@@ -417,7 +421,7 @@ export const activityReason = {
   campaignLaunched: (people: number, messages: number) =>
     `Launched for ${counted(people, 'eligible, approved person', 'eligible, approved people')} (${counted(messages, 'planned message')}). Every message is checked again just before it goes out.`,
   approvalsApplied: (added: number, refreshed: number) =>
-    `Approvals applied to the running campaign: ${counted(added, 'person', 'people')} added, ${counted(refreshed, 'held message')} returned to the schedule.`,
+    `Approvals applied to the running campaign: ${counted(added, 'person', 'people')} added, ${counted(refreshed, 'earlier message')} updated to the approved version.`,
   campaignPaused: () => 'Sending paused by a person. Nothing more goes out until it is resumed.',
   campaignResumed: () => 'Sending resumed by a person. Every message is checked again before it goes out.',
   campaignCancelled: (cancelled: number) =>

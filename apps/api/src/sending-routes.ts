@@ -43,6 +43,8 @@ import {
   can,
   limitNotChosenText,
   mailboxesWithoutChosenLimit,
+  insideWindow,
+  sendingDomainInput,
   sendingDomainNotes,
   cleanNote,
   domainOf,
@@ -127,6 +129,9 @@ import {
   recordHandoff,
   recordObservation,
   refreshHeldIntent,
+  replaceIntentText,
+  unsentCampaignIntents,
+  lockReservations,
   releaseClaims,
   removeTestAddress,
   replyTarget,
@@ -277,9 +282,12 @@ function toIntentRow(i: Omit<IntentSummaryRow, 'leadName'> & { leadName?: string
 
 interface LaunchPlan {
   ready: EvaluatedRecipient[];
-  /** Held steps to put back. `notBefore` is null while the previous step is not sent: the step waits. */
+  /**
+   * Held steps to put back, and unsent ones still on their way that carry a superseded version.
+   * `notBefore` is null while the previous step is not sent: the step waits.
+   */
   refreshable: {
-    intent: Awaited<ReturnType<typeof heldCampaignIntents>>[number];
+    intent: Awaited<ReturnType<typeof unsentCampaignIntents>>[number];
     sender: NonNullable<EvaluatedRecipient['sender']>;
     subject: string;
     body: string;
@@ -335,10 +343,15 @@ async function launchPlan(
     if (m.simulated !== (outbound === 'simulated')) return false;
     return !elsewhere.has(r.row.emailHash);
   });
-  // Held, unsent steps whose current version is approved now: Apply approvals puts them back.
+  // Unsent steps whose current version is approved now: Apply approvals puts held ones back and replaces the
+  // text of those still on their way with an older version, without waiting for the worker to hold them.
   const refreshable: LaunchPlan['refreshable'] = [];
   const byLead = new Map(evaluated.map((r) => [r.row.leadId, r]));
-  const parked = await heldCampaignIntents(tx, c.workspaceId, c.id);
+  const parked = (await unsentCampaignIntents(tx, c.workspaceId, c.id)).filter(
+    (i) =>
+      i.status === 'held' ||
+      byLead.get(i.leadId ?? '')?.steps.find((x) => x.step === i.step)?.fingerprint !== i.fingerprint,
+  );
   const followUps = parked.some((i) => i.step !== 'initial');
   const sentAt = new Map(
     (followUps ? await sentSteps(tx, c.workspaceId, c.id) : []).map((s) => [`${s.leadId}|${s.step}`, s.sentAt]),
@@ -364,7 +377,7 @@ async function launchPlan(
     if (s.step !== 'initial') {
       const previous = sentAt.get(`${r.row.leadId}|${s.step === 'follow_up_2' ? 'follow_up_1' : 'initial'}`);
       notBefore = previous ? followUpDueAt(ctx.settings, s.step, previous.getTime()) : null;
-      // No window left before the end date: it stays held.
+      // No window left before the end date: it stays as it is, and is never sent with the old text.
       if (previous && notBefore === null) continue;
     }
     refreshable.push({ intent: i, sender: m, subject: s.subject, body: s.body, fingerprint: s.fingerprint, notBefore });
@@ -384,14 +397,7 @@ async function launchPlan(
   ]);
   if (sendingFrom.size > 0) {
     const domains = (await listSenderDomains(tx, c.workspaceId)).filter((d) => sendingFrom.has(d.domain));
-    const auth = sendingDomainNotes(
-      domains.map((d) => ({
-        domain: d.domain,
-        checkedAt: d.healthCheckedAt,
-        statuses: Object.fromEntries((d.health ?? []).map((h) => [h.check, h.status])),
-      })),
-      new Date(),
-    );
+    const auth = sendingDomainNotes(domains.map(sendingDomainInput), new Date());
     notes.push(...auth.notes);
     if (outbound === 'live' && auth.unauthenticated.length > 0)
       blockers.push(
@@ -493,6 +499,7 @@ async function runView(
       ready: plan.ready.length,
       messages: plan.messages,
       refreshMessages: plan.refreshable.length,
+      replaceMessages: plan.refreshable.filter((x) => x.intent.status !== 'held').length,
       refreshPeople: new Set(plan.refreshable.map((x) => x.intent.leadId)).size,
       planDigest: plan.digest,
       alreadyLaunched: plan.alreadyLaunched,
@@ -824,6 +831,10 @@ export function registerSendingRoutes(
         request.params.workspaceId,
         'campaigns.launch',
         async (tx, access) => {
+          // Applying to a launched campaign rewrites unsent messages. The reservation lock comes first, in the
+          // worker's order, so no dispatch decision is half way through one of them and neither side deadlocks.
+          const { runState } = await loadCampaign(tx, access, request.params.campaignId);
+          if (runState !== 'not_launched') await lockReservations(tx, access.workspaceId);
           const campaign = await loadCampaign(tx, access, request.params.campaignId, true);
           if (campaign.revision !== input.expectedRevision)
             throw new AppError(
@@ -853,7 +864,7 @@ export function registerSendingRoutes(
           if (input.confirmPlan === undefined ? plan.refreshable.length > 0 : input.confirmPlan !== plan.digest)
             throw new AppError(
               'launch_changed',
-              `Review and confirm the exact messages: ${plan.messages.toLocaleString('en')} would be scheduled now, ${plan.refreshable.length.toLocaleString('en')} of them held earlier. Reload if the numbers look old; nothing was launched.`,
+              `Review and confirm the exact messages: ${plan.messages.toLocaleString('en')} would be scheduled now, ${plan.refreshable.length.toLocaleString('en')} of them already launched. Reload if the numbers look old; nothing was launched.`,
               409,
             );
           const steps = plannedSteps(ctx.settings);
@@ -1023,14 +1034,33 @@ export function registerSendingRoutes(
           }
           let refreshed = 0;
           for (const x of plan.refreshable) {
+            const text = {
+              workspaceId: access.workspaceId,
+              intentId: x.intent.id,
+              subject: x.subject,
+              body: x.body,
+              fingerprint: x.fingerprint,
+            };
+            const planned = x.intent.dueAt ? Date.parse(x.intent.dueAt) : null;
+            const delayKept = planned !== null && x.notBefore !== null && planned >= x.notBefore;
+            // Still on its way and not earlier than the delay allows: its time and claim stand, only the text changes.
+            const stands = x.notBefore === null || delayKept;
+            if (x.intent.status === 'waiting' || (x.intent.status === 'scheduled' && stands)) {
+              if (await replaceIntentText(tx, text)) refreshed += 1;
+              continue;
+            }
+            // A held message keeps a planned time that is still ahead and allowed; otherwise it gets a new one.
+            const keep = delayKept && planned > now && insideWindow(ctx.settings, planned);
             let due =
-              x.notBefore === null ? null : new Date(Math.max(x.notBefore, nextSendTime(ctx.settings, now) ?? now));
+              x.notBefore === null
+                ? null
+                : new Date(keep ? planned : Math.max(x.notBefore, nextSendTime(ctx.settings, now) ?? now));
             // A provider's retry time on record is never shortened.
             if (due && x.intent.preSubmitFailures > 0 && x.intent.dueAt)
               due = new Date(Math.max(due.getTime(), Date.parse(x.intent.dueAt)));
             // With a sending pattern, a message approved again joins its mailbox's day in a free place
             // instead of everyone re-approved at once leaving together.
-            if (due && ctx.settings.pacing) {
+            if (due && !keep && ctx.settings.pacing) {
               const placed = await placeMessage(tx, {
                 workspaceId: access.workspaceId,
                 campaignId: campaign.id,
@@ -1049,11 +1079,7 @@ export function registerSendingRoutes(
             }
             if (
               await refreshHeldIntent(tx, {
-                workspaceId: access.workspaceId,
-                intentId: x.intent.id,
-                subject: x.subject,
-                body: x.body,
-                fingerprint: x.fingerprint,
+                ...text,
                 status: due ? 'scheduled' : 'waiting',
                 dueAt: due,
               })
@@ -1071,8 +1097,6 @@ export function registerSendingRoutes(
               userId: access.userId,
               launch: true,
             });
-          const runningNow = first || campaign.runState === 'running';
-          if (runningNow) await armIntents(tx, access.workspaceId, toArm);
           await activity(
             tx,
             request,
@@ -1085,6 +1109,9 @@ export function registerSendingRoutes(
           );
           const fresh = await loadCampaign(tx, access, campaign.id);
           const run = await runView(tx, access, fresh, outbound);
+          // Armed last: a moved message's schedule entry already exists, and a stop that deletes it while this
+          // still has work to do would deadlock with the check below.
+          if (first || campaign.runState === 'running') await armIntents(tx, access.workspaceId, toArm);
           // A stop committed before this lock ends the launch; one that arrives after it waits only for the
           // commit and then parks everything the launch scheduled.
           await checkStop('share');

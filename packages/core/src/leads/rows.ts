@@ -16,7 +16,8 @@ import {
 import { hostFromInput } from './host.ts';
 import { parseEmail, type ParsedEmail } from './email.ts';
 import { readPriorOutreach, type PriorOutreach } from './history.ts';
-import { customFieldLabel, type ColumnMapping } from './mapping.ts';
+import { customFieldLabel, headerKey, type ColumnMapping } from './mapping.ts';
+import { ADDITIONAL_NOTE_LABEL, FULL_NOTE_LABEL, keepPreservedNote, splitAdditionalNotes } from './preserved-notes.ts';
 import { cleanLine, nameKey, presentLine, presentText, truncate, unguardCell } from './text.ts';
 import { classifySupplierResult, parseDateOnly, type SupplierClass } from './verification.ts';
 
@@ -140,7 +141,13 @@ export function readRow(
   const out: Partial<Record<LeadTextField, string>> = {};
   const history: Partial<Record<HistoryTarget, string>> = {};
   const custom: Record<string, string> = {};
-  const retained: Record<string, string> = {};
+  let retained: Record<string, string> = {};
+  // A second notes-like column (kept as Extra Information) must not lose text to that field's limit.
+  const keepLongNote = (header: string, text: string) => {
+    if (text.length > MAX_CUSTOM_VALUE && TARGETS.notes.aliases.includes(headerKey(header)))
+      retained = keepPreservedNote(retained, `${FULL_NOTE_LABEL} (${header})`, text);
+  };
+  const additionalCells: string[] = [];
   let emailRaw = '';
   let priority: Priority | null = null;
   let priorityRaw: string | null = null;
@@ -165,6 +172,7 @@ export function readRow(
           const t = truncate(v, MAX_CUSTOM_VALUE);
           if (t.truncated) warnings.push(`truncated:${header}`);
           retained[header] = t.value;
+          keepLongNote(header, v);
         }
       }
       return;
@@ -175,6 +183,7 @@ export function readRow(
       if (v && label) {
         const t = truncate(v, MAX_CUSTOM_VALUE);
         if (t.truncated) warnings.push(`truncated:custom:${label}`);
+        keepLongNote(headers[column] ?? label, v);
         // One lead's Extra Information is bounded in size; a field beyond it is reported, not kept silently.
         if (customUsed + label.length + t.value.length > MAX_CUSTOM_TOTAL) {
           if (!warnings.includes('extra_too_large')) warnings.push('extra_too_large');
@@ -190,11 +199,17 @@ export function readRow(
       emailRaw = cell;
       return;
     }
+    if (target === 'additionalNotes') {
+      // Possibly one note split over several columns, so it is cleaned only after joining.
+      additionalCells.push(cell);
+      return;
+    }
     const multiline = target === 'notes' || target === 'tags' || target === 'lists';
     const present = multiline ? presentText(cell) : presentLine(cell);
     if (present === null) return;
     const { value, truncated } = truncate(present, TARGETS[target].max);
     if (truncated) warnings.push(`truncated:${target}`);
+    if (truncated && target === 'notes') retained = keepPreservedNote(retained, FULL_NOTE_LABEL, present);
     if ((LEAD_TEXT_FIELDS as readonly string[]).includes(target)) {
       out[target as LeadTextField] = value;
     } else if (target === 'priority') {
@@ -223,6 +238,11 @@ export function readRow(
       evidenceRaw[target] = value;
     }
   });
+
+  for (const part of splitAdditionalNotes(additionalCells)) {
+    const text = presentText(part);
+    if (text) retained = keepPreservedNote(retained, ADDITIONAL_NOTE_LABEL, text);
+  }
 
   if (!out.fullName && (out.firstName || out.lastName)) {
     out.fullName = [out.firstName, out.lastName].filter(Boolean).join(' ');

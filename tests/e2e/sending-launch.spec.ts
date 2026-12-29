@@ -52,6 +52,7 @@ test('apply approvals confirms the exact messages and survives a failed refresh 
         ready: 0,
         messages: server.held,
         refreshMessages: server.held,
+        replaceMessages: 0,
         refreshPeople: server.held,
         planDigest: server.digest,
         alreadyLaunched: 3,

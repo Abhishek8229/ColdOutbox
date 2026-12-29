@@ -44,6 +44,20 @@ describe('system DNS answers', () => {
     expect(await systemResolver().address('six.test')).toEqual({ kind: 'found' });
   });
 
+  it('lists the addresses only when asked, for SPF', async () => {
+    dns.resolve4.mockResolvedValue(['192.0.2.1', '192.0.2.2']);
+    expect(await systemResolver().address('h.test', 4, true)).toEqual({
+      kind: 'found',
+      addresses: ['192.0.2.1', '192.0.2.2'],
+    });
+  });
+
+  it('lists no addresses rather than only some of them', async () => {
+    // A cut list would read as "no other address matches" when SPF compares it with a provider's ranges.
+    dns.resolve4.mockResolvedValue(Array.from({ length: 101 }, (_, i) => `192.0.2.${String(i)}`));
+    expect(await systemResolver().address('many.test', 4, true)).toEqual({ kind: 'found' });
+  });
+
   it('lists up to ten mail servers in priority order and counts them all', async () => {
     dns.resolveMx.mockResolvedValue(
       Array.from({ length: 12 }, (_, i) => ({ priority: 12 - i, exchange: `MX${String(12 - i)}.test` })),

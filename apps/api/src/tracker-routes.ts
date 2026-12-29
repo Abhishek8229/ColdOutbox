@@ -33,6 +33,8 @@ import {
   PRIORITY_LABELS,
   TARGETS,
   activityReason,
+  additionalNotesCells,
+  additionalNotesHeader,
   counted,
   cleanLine,
   cleanText,
@@ -43,6 +45,7 @@ import {
   hostFromInput,
   nameKey,
   parseEmail,
+  preservedNotes,
   splitTags,
   type LeadTextField,
   type Priority,
@@ -60,6 +63,7 @@ import {
   deleteNamed,
   deleteStage,
   exportCustomLabels,
+  exportNoteColumns,
   exportRows,
   getLeadDetail,
   listLists,
@@ -977,14 +981,16 @@ export function registerTrackerRoutes(app: ApiApp, deps: TrackerRouteDeps): void
           if (total > MAX_EXPORT)
             throw new AppError('too_many', 'Export at most 100,000 leads at once. Narrow the filter.', 422);
           const customLabels = await exportCustomLabels(tx, access.workspaceId, selection);
+          const noteColumns = await exportNoteColumns(tx, access.workspaceId, selection);
+          const noteHeaders = Array.from({ length: noteColumns }, (_, i) => additionalNotesHeader(i));
           started();
-          await write(CSV_BOM + csvLine([...EXPORT_HEADERS, ...customLabels]));
+          await write(CSV_BOM + csvLine([...EXPORT_HEADERS, ...noteHeaders, ...customLabels]));
           let written = 0;
           let after: ExportCursor | null = null;
           for (;;) {
             const rows = await exportRows(tx, access.workspaceId, selection, { after, limit: EXPORT_PAGE });
             if (rows.length === 0) break;
-            await write(rows.map((r) => exportLine(r, customLabels)).join(''));
+            await write(rows.map((r) => exportLine(r, noteColumns, customLabels)).join(''));
             written += rows.length;
             after = rows.at(-1)?.cursor ?? null;
             if (rows.length < EXPORT_PAGE) break;
@@ -1025,8 +1031,9 @@ let activeExports = 0;
 const EXPORT_PAGE = 1_000;
 const yes = (v: boolean) => (v ? 'Yes' : 'No');
 
-/** One lead as one spreadsheet-safe CSV line, in EXPORT_HEADERS order then the custom labels. */
-function exportLine(r: ExportRow, customLabels: readonly string[]): string {
+/** One lead as one spreadsheet-safe CSV line: EXPORT_HEADERS, the preserved-note cells, then the custom labels. */
+function exportLine(r: ExportRow, noteColumns: number, customLabels: readonly string[]): string {
+  const notes = additionalNotesCells(preservedNotes(r.values.notes, r.noteSources).map((n) => n.text));
   return csvLine([
     r.email,
     ...LEAD_TEXT_FIELDS.map((f) => r.values[f]),
@@ -1050,6 +1057,7 @@ function exportLine(r: ExportRow, customLabels: readonly string[]): string {
     isoText(r.domainCheckedAt),
     yes(r.archived),
     isoText(r.createdAt),
+    ...Array.from({ length: noteColumns }, (_, i) => notes[i] ?? ''),
     ...customLabels.map((l) => r.custom[l] ?? ''),
   ]);
 }

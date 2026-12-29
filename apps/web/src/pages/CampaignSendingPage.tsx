@@ -17,6 +17,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime, useDocumentTitle } from '../components/common.tsx';
 import { OkIcon, WarnIcon } from '../components/icons.ts';
 import { Badge, n, plural, type Tone } from '../components/leads.tsx';
+import { RestoreReleasePanel } from './RestoreReleasePanel.tsx';
 
 const RUN_LABEL: Record<CampaignRun['runState'], { label: string; tone: Tone }> = {
   not_launched: { label: 'Not launched', tone: 'muted' },
@@ -215,6 +216,10 @@ export function CampaignSendingPage() {
               </>
             ) : null}
           </section>
+
+          {r.can.resolve && r.reasons.some((x) => x.reason === 'restored_from_backup') ? (
+            <RestoreReleasePanel workspaceId={workspace.id} campaignId={d.id} queryKey={key} onDone={refresh} />
+          ) : null}
 
           <section className="sending-panel" aria-labelledby="list-title">
             <div className="sending-panel__head">
@@ -434,10 +439,16 @@ function LaunchCard({
           <dt>{rd.messages === 1 ? 'Planned message' : 'Planned messages'}</dt>
           <dd>{n(rd.messages)}</dd>
         </div>
-        {rd.refreshMessages > 0 ? (
+        {rd.refreshMessages > rd.replaceMessages ? (
           <div>
             <dt>Held, to put back</dt>
-            <dd>{n(rd.refreshMessages)}</dd>
+            <dd>{n(rd.refreshMessages - rd.replaceMessages)}</dd>
+          </div>
+        ) : null}
+        {rd.replaceMessages > 0 ? (
+          <div>
+            <dt>Scheduled, to update</dt>
+            <dd>{n(rd.replaceMessages)}</dd>
           </div>
         ) : null}
         {rd.alreadyLaunched > 0 ? (
@@ -517,10 +528,17 @@ function LaunchCard({
             {plural(rd.ready, 'newly eligible, approved person', 'newly eligible, approved people')}:{' '}
             {plural(rd.messages - rd.refreshMessages, 'new message')}.
           </li>
-          {rd.refreshMessages > 0 ? (
+          {rd.refreshMessages > rd.replaceMessages ? (
             <li>
-              {plural(rd.refreshMessages, 'previously held message')} to {plural(rd.refreshPeople, 'person', 'people')}{' '}
-              put back on the schedule.
+              {plural(rd.refreshMessages - rd.replaceMessages, 'previously held message')}
+              {rd.replaceMessages > 0 ? null : <> to {plural(rd.refreshPeople, 'person', 'people')}</>} put back on the
+              schedule.
+            </li>
+          ) : null}
+          {rd.replaceMessages > 0 ? (
+            <li>
+              {plural(rd.replaceMessages, 'unsent message')} still on the schedule changed to the newly approved text.
+              Applying sends nothing, and no message moves earlier.
             </li>
           ) : null}
           <li>

@@ -19,7 +19,11 @@ export type MxResult =
   | { kind: 'failed'; code: string };
 
 export type AddressResult =
-  { kind: 'found' } | { kind: 'no_records' } | { kind: 'not_found' } | { kind: 'failed'; code: string };
+  /** `addresses` is filled only when asked for and at most 100, so SPF can compare them with a provider's ranges. */
+  | { kind: 'found'; addresses?: string[] }
+  | { kind: 'no_records' }
+  | { kind: 'not_found' }
+  | { kind: 'failed'; code: string };
 
 export type TxtResult =
   { kind: 'found'; records: string[] } | { kind: 'none' } | { kind: 'not_found' } | { kind: 'failed'; code: string };
@@ -28,7 +32,7 @@ export interface DomainResolver {
   readonly mode: 'system' | 'fixture';
   mx(domain: string): Promise<MxResult>;
   /** A and AAAA together, or with `family` only one of them (SPF counts each). */
-  address(domain: string, family?: 4 | 6): Promise<AddressResult>;
+  address(domain: string, family?: 4 | 6, list?: boolean): Promise<AddressResult>;
   /** TXT records at a name (S04: SPF at the domain, DMARC at _dmarc, DKIM at <selector>._domainkey). */
   txt(name: string): Promise<TxtResult>;
 }
@@ -68,14 +72,15 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
         return { kind: 'failed', code: c };
       }
     },
-    async address(domain, family) {
+    async address(domain, family, list) {
       let last: AddressResult = { kind: 'no_records' };
       const a = () => resolver.resolve4(domain);
       const aaaa = () => resolver.resolve6(domain);
       for (const lookup of family === 4 ? [a] : family === 6 ? [aaaa] : [a, aaaa]) {
         try {
           const found = await lookup();
-          if (found.length > 0) return { kind: 'found' };
+          // A cut list would read as "no other address matches", so a longer one is not listed at all.
+          if (found.length > 0) return { kind: 'found', ...(list && found.length <= 100 ? { addresses: found } : {}) };
         } catch (error) {
           const c = code(error);
           if (NOT_FOUND.has(c)) return { kind: 'not_found' };

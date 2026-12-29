@@ -223,7 +223,8 @@ async function readCsv(buffer: Uint8Array, limits: ReadLimits, delimiterHint: st
     skip_records_with_error: true,
     info: true,
     raw: true,
-    max_record_size: limits.maxCellChars * 4,
+    // Room for many full cells: a lead export with long notes and Extra Information must read back.
+    max_record_size: limits.maxCellChars * 50,
     // Empty values add nothing to the record size, so a line of commas is capped by count instead.
     // The write loop below stops at the next slice once this is set.
     cast: (value: string, context: { index: number; lines: number }) => {
