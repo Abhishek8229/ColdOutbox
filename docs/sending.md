@@ -98,8 +98,6 @@ Every campaign message ends with a plain line: reply "stop". A reply that says s
 
 **Deliverability → Manual placement tests**: an owner authorizes test addresses (never a lead's address or personal Gmail). A person sends one plain message from a mailbox with send permission, opens the test mailbox themselves and records the folder, the test mailbox's provider, the date, and the SPF, DKIM and DMARC results shown in the message headers. Tests count against the same limits and the emergency stop. A provider acceptance is never recorded as "Inbox".
 
-Placement can be recorded as Inbox, Promotions, Spam or Not received; an unrecorded test is Pending. Scheduled tests, per-mailbox ramps and the Warm-up Inbox are described in [docs/warmup.md](warmup.md).
-
 ## Trying it locally
 
 With the mailbox simulator ([docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)) set up, add `OUTBOUND_SENDING=simulated` for the API and the worker (for example in the PowerShell session that runs `pnpm dev`: `$env:OUTBOUND_SENDING='simulated'`).
