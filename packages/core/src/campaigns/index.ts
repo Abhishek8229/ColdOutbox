@@ -19,3 +19,4 @@ export * from './problems.ts';
 export * from './global-limits.ts';
 export * from './compose.ts';
 export * from './share.ts';
+export * from './recipient-basis.ts';

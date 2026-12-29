@@ -788,6 +788,8 @@ export interface EditRow {
   /** S07: written by hand, pasted from another tool, or by the AI writer. Final revamp: filled from a structure, or imported from an external AI. */
   origin: DraftOrigin;
   aiTaskId: string | null;
+  /** Stored recipient digests of an externally written draft. Server-side only; never returned. */
+  recipientBasis: unknown;
 }
 
 /** The latest hand edit per person and step (a reverted one means "back to the template"). */
@@ -818,10 +820,11 @@ type EditDbRow = {
   created_by_name: string | null;
   origin: DraftOrigin;
   ai_task_id: string | null;
+  recipient_basis: unknown;
 };
 
 const EDIT_COLUMNS = sql`e.id, e.lead_id, e.step, e.subject, e.body, e.reverted, e.seq::text as seq,
-  e.created_at::text as created_at, u.display_name as created_by_name, e.origin, e.ai_task_id`;
+  e.created_at::text as created_at, u.display_name as created_by_name, e.origin, e.ai_task_id, e.recipient_basis`;
 
 const toEdit = (r: EditDbRow): EditRow => ({
   id: r.id,
@@ -835,6 +838,7 @@ const toEdit = (r: EditDbRow): EditRow => ({
   createdByName: r.created_by_name,
   origin: r.origin,
   aiTaskId: r.ai_task_id,
+  recipientBasis: r.recipient_basis,
 });
 
 /** Every saved version of one person's draft for one step, newest first (1.49: nothing is lost). */
@@ -870,11 +874,23 @@ export async function insertEdit(
     aiTaskId?: string | null;
   },
 ): Promise<void> {
+  const origin = input.origin ?? 'manual';
+  // Editing an externally written draft keeps what it was written from, so an edit cannot quietly drop the
+  // review a changed recipient needs. Discarding the draft, or writing it anew from current details, does.
+  const basis =
+    !input.reverted && (origin === 'manual' || origin === 'pasted')
+      ? sql`(select case when p.reverted then null else p.recipient_basis end
+               from coldoutbox.campaign_draft_edits p
+              where p.workspace_id = ${input.workspaceId} and p.campaign_id = ${input.campaignId}
+                and p.lead_id = ${input.leadId} and p.step = ${input.step}
+              order by p.seq desc, p.created_at desc limit 1)`
+      : sql`null`;
   await tx.execute(sql`
     insert into coldoutbox.campaign_draft_edits
-      (workspace_id, campaign_id, lead_id, step, subject, body, reverted, seq, created_by, origin, ai_task_id)
+      (workspace_id, campaign_id, lead_id, step, subject, body, reverted, seq, created_by, origin, ai_task_id,
+       recipient_basis)
     values (${input.workspaceId}, ${input.campaignId}, ${input.leadId}, ${input.step}, ${input.subject}, ${input.body},
-            ${input.reverted}, ${input.seq}, ${input.userId}, ${input.origin ?? 'manual'}, ${input.aiTaskId ?? null})`);
+            ${input.reverted}, ${input.seq}, ${input.userId}, ${origin}, ${input.aiTaskId ?? null}, ${basis})`);
 }
 
 export interface DecisionRow {

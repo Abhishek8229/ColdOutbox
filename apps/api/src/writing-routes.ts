@@ -53,6 +53,9 @@ import {
   planBatches,
   linksIn,
   readBatchSnapshot,
+  changedDetails,
+  isRecipientWarning,
+  recipientDetails,
   importedDraftConcerns,
   recipientRef,
   recommendedBatchSize,
@@ -62,6 +65,7 @@ import {
   sharedFingerprint,
   structureStep,
   type BatchSnapshot,
+  type RecipientBasis,
   type CampaignSettings,
   type ShareSelection,
   type SequenceStep,
@@ -84,6 +88,7 @@ import {
   listStructures,
   loadContext,
   recordActivity,
+  recipientDigests,
   recipientFactsOf,
   recordBatchImport,
   removeStructure,
@@ -187,12 +192,17 @@ const activity = (
 
 type StepState = 'none' | 'draft' | 'attention' | 'approved';
 
+/** An externally written draft whose recipient changed (or cannot be checked) and was not yet reviewed. */
+const needsRecipientReview = (s: EvaluatedRecipient['steps'][number]) =>
+  s.findings.some((f) => isRecipientWarning(f.code) && !f.acknowledged);
+
 function stepState(s: EvaluatedRecipient['steps'][number]): StepState {
   if (s.state === 'approved') return 'approved';
   if (!s.edited) return 'none';
   // A missing sending mailbox is a campaign setting, not a problem with this person's text.
   const own = s.missing.filter((m) => m !== 'sender');
-  if (own.length > 0 || s.state === 'not_allowed' || s.state === 'rejected') return 'attention';
+  if (own.length > 0 || s.state === 'not_allowed' || s.state === 'rejected' || needsRecipientReview(s))
+    return 'attention';
   return 'draft';
 }
 
@@ -353,7 +363,10 @@ export async function writingProgressFor(
         ? [{ id: v.id, number: v.number, label: v.label, pending: pending.length }]
         : [];
     });
-    notExported = incomplete.filter((r) => !assigned.has(r.row.leadId)).length;
+    // A draft waiting only for a changed-details review is written already; it needs no new batch.
+    notExported = incomplete.filter(
+      (r) => !assigned.has(r.row.leadId) && !r.steps.every((s) => !unfinished(s) || needsRecipientReview(s)),
+    ).length;
   }
   const first = incomplete[0];
   const firstStep = first?.steps.find(unfinished);
@@ -877,6 +890,13 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
     };
   };
 
+  /** Names of the recipient details that differ from a batch's digests; empty when it kept none. */
+  const changedSince = (r: EvaluatedRecipient, basis: Record<string, string> | undefined): string[] => {
+    if (!basis) return [];
+    const facts = factsOf(r.row);
+    return changedDetails(basis, recipientDigests(r.row.leadId, facts), recipientDetails(facts));
+  };
+
   const estimateFor = (
     chars: number,
     recipients: number,
@@ -937,7 +957,11 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
       if (!r || r.eligibility.status === 'blocked') return [];
       const now = shareNow(r, selection, followOnly, snapshot?.earlier === true);
       const kept = frozen.get(leadId);
-      if (kept && sharedFingerprint(kept.values, kept.initial) !== sharedFingerprint(now.values, now.initial))
+      if (
+        kept &&
+        (sharedFingerprint(kept.values, kept.initial) !== sharedFingerprint(now.values, now.initial) ||
+          changedSince(r, kept.basis).length > 0)
+      )
         changed += 1;
       // Frozen values are checked again under today's rules: a name blocked since then is never shared.
       const values = kept
@@ -1039,7 +1063,13 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
       extraFields: [...selection.extraFields],
       people: people.map((r) => {
         const now = shareNow(r, selection, followOnly, earlier);
-        return { leadId: r.row.leadId, values: now.values, initial: now.initial };
+        return {
+          leadId: r.row.leadId,
+          values: now.values,
+          initial: now.initial,
+          // Every meaningful detail, shared or not, as digests only: kept here, never in the prompt.
+          basis: recipientDigests(r.row.leadId, factsOf(r.row)),
+        };
       }),
     };
   };
@@ -1225,6 +1255,8 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
     const concerns = (r: EvaluatedRecipient, drafts: { subject: string; body: string }[]): string[] => {
       const out: string[] = [];
       const kept = frozen.get(r.row.leadId);
+      const changed = changedSince(r, kept?.basis);
+      let sharedChanged = false;
       if (snapshot && kept) {
         const now = shareNow(
           r,
@@ -1232,9 +1264,16 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
           !batch.steps.includes('initial'),
           snapshot.earlier === true,
         );
-        if (sharedFingerprint(kept.values, kept.initial) !== sharedFingerprint(now.values, now.initial))
-          out.push('Their details changed after this batch was prepared, so the answer may be out of date.');
+        sharedChanged = sharedFingerprint(kept.values, kept.initial) !== sharedFingerprint(now.values, now.initial);
       }
+      if (changed.length > 0 || sharedChanged)
+        out.push(
+          `Their details changed after this batch was prepared${changed.length > 0 ? ` (${changed.join(', ')})` : ''}, so the answer may be out of date.`,
+        );
+      if (!kept?.basis)
+        out.push(
+          'This batch was prepared before ColdOutbox recorded recipient details, so a change since then cannot be ruled out.',
+        );
       const facts = factsOf(r.row);
       const names = [r.row.firstName, r.row.lastName, r.row.fullName, nameOf(r.row)];
       const approvedLinks = linksIn(
@@ -1303,7 +1342,9 @@ export function registerWritingRoutes(app: ApiApp, deps: { tools: SessionTools }
           notes.push(`${STEP_LABELS[step]} already has a draft (${current.origin.replace('_', ' ')}); kept.`);
           continue;
         }
-        edits.push({ leadId: r.row.leadId, step, subject: t.subject, body: t.body });
+        // What the answer was written from: this batch's digests, or unverifiable for an older batch.
+        const recipientBasis: RecipientBasis = { v: 1, fields: frozen.get(r.row.leadId)?.basis ?? null };
+        edits.push({ leadId: r.row.leadId, step, subject: t.subject, body: t.body, recipientBasis });
         people.add(r.row.leadId);
         wrote += 1;
       }

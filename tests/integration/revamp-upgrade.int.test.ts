@@ -274,6 +274,17 @@ describe('upgrade from the published schema (0034) through 0039 and on to the la
         r.map((x) => x.origin),
       ),
     ).toEqual(['pasted', 'template', 'external_ai']);
+    // 0054: existing drafts have no recorded recipient details, and only an object may be recorded.
+    expect(await admin(`select distinct recipient_basis from coldoutbox.campaign_draft_edits`)).toEqual([
+      { recipient_basis: null },
+    ]);
+    await expect(
+      admin(
+        `insert into coldoutbox.campaign_draft_edits (workspace_id, campaign_id, lead_id, step, subject, body, seq, recipient_basis)
+         values ($1, $2, $3, 'initial', 'S', 'B', 9, '[1]'::jsonb)`,
+        [a, campaignA, lead?.id],
+      ),
+    ).rejects.toThrow(/campaign_draft_edits_basis_check/);
     expect(await admin(`select count(*)::int as n from coldoutbox.campaigns where deleted_at is not null`)).toEqual([
       { n: 1 },
     ]);

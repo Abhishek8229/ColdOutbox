@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import type { EmailStructure, SequenceStep, StructureCategory } from '@coldoutbox/core';
+import type { EmailStructure, RecipientBasis, SequenceStep, StructureCategory } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
 import type { DraftOrigin } from './campaigns.ts';
 
@@ -121,6 +121,8 @@ export interface NewEdit {
   step: SequenceStep;
   subject: string;
   body: string;
+  /** External AI imports only: what the answer was written from (recipient-basis.ts). */
+  recipientBasis?: RecipientBasis | null;
 }
 
 /** Insert new current versions in one statement. All share one change counter value. */
@@ -140,14 +142,15 @@ export async function insertEdits(
   const steps = input.edits.map((e) => e.step);
   const subjects = input.edits.map((e) => e.subject.slice(0, 200));
   const bodies = input.edits.map((e) => e.body.slice(0, 12_000));
+  const bases = input.edits.map((e) => (e.recipientBasis ? JSON.stringify(e.recipientBasis) : null));
   const rows = await tx.execute<{ n: number }>(sql`
     with inserted as (
       insert into coldoutbox.campaign_draft_edits
-        (workspace_id, campaign_id, lead_id, step, subject, body, reverted, seq, created_by, origin)
+        (workspace_id, campaign_id, lead_id, step, subject, body, reverted, seq, created_by, origin, recipient_basis)
       select ${input.workspaceId}, ${input.campaignId}, x.lead_id, x.step, x.subject, x.body, false, ${input.seq},
-             ${input.userId}, ${input.origin}
+             ${input.userId}, ${input.origin}, x.basis::jsonb
         from unnest(${uuidArray(leads)}, ${sql.param(steps)}::text[], ${sql.param(subjects)}::text[],
-                    ${sql.param(bodies)}::text[]) as x(lead_id, step, subject, body)
+                    ${sql.param(bodies)}::text[], ${sql.param(bases)}::text[]) as x(lead_id, step, subject, body, basis)
       returning 1)
     select count(*)::int as n from inserted`);
   return rows.rows[0]?.n ?? 0;

@@ -30,6 +30,9 @@ export const WARNING_RULES = [
   'blank_lines',
   'no_opt_out',
   'reply_style_subject',
+  // Set by the draft evaluation, not by a text rule (see recipient-basis.ts).
+  'recipient_changed',
+  'recipient_unverified',
 ] as const;
 export type WarningRule = (typeof WARNING_RULES)[number];
 
@@ -94,6 +97,16 @@ export const QUALITY_TEXT: Record<BlockingRule | WarningRule, { label: string; e
     label: 'Subject looks like a reply',
     explanation:
       'A first message starting with "Re:" or "Fwd:" suggests a conversation that never happened. Use a plain subject.',
+  },
+  recipient_changed: {
+    label: 'Recipient details changed',
+    explanation:
+      'These details changed after the text for this person was exported to an AI tool, so it may be out of date. Read it against their current details, edit it, or discard it and write it again.',
+  },
+  recipient_unverified: {
+    label: 'Recipient details not verified',
+    explanation:
+      'This text came from a batch prepared before ColdOutbox recorded recipient details, so a change cannot be ruled out. Read it against their current details before approving it.',
   },
   no_opt_out: {
     label: 'No way to opt out mentioned',

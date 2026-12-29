@@ -351,6 +351,11 @@ export function draftFingerprintSource(input: {
   body: string;
   /** Website attribution the message gets (attributionFingerprintPart), or null. Absent: the S05 fingerprint. */
   attribution?: string | null;
+  /**
+   * Set only while the recipient's details differ from what an external draft was written from
+   * (recipient-basis.ts): a digest of the current details, so earlier approvals and reviews stop counting.
+   */
+  recipientChange?: string | null;
 }): string {
   return JSON.stringify([
     'draft-v1',
@@ -361,6 +366,7 @@ export function draftFingerprintSource(input: {
     input.subject,
     input.body,
     ...(input.attribution ? [input.attribution] : []),
+    ...(input.recipientChange ? [['recipient', input.recipientChange]] : []),
   ]);
 }
 
