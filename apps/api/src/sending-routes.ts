@@ -1168,19 +1168,61 @@ export function registerSendingRoutes(
               await unfreezeGradual(tx, access.workspaceId, campaign.id);
             }
             // Held, unsent steps get every check again; anything still blocked is held again with its reason.
+            const settings = normalizeSettings(campaign.settings);
             for (const h of await heldCampaignIntents(tx, access.workspaceId, campaign.id)) {
               if (h.reason === 'approval_changed') continue;
-              const ready =
-                h.step === 'initial' ||
-                (await leadIntents(tx, access.workspaceId, campaign.id, h.leadId ?? '')).some(
-                  (i) => i.step === (h.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
-                );
+              const previous =
+                h.step === 'initial'
+                  ? undefined
+                  : (await leadIntents(tx, access.workspaceId, campaign.id, h.leadId ?? '')).find(
+                      (i) => i.step === (h.step === 'follow_up_2' ? 'follow_up_1' : 'initial') && i.status === 'sent',
+                    );
+              const ready = h.step === 'initial' || previous !== undefined;
               // A provider's retry time on record is never shortened.
               const retryAt = h.preSubmitFailures > 0 && h.dueAt ? Date.parse(h.dueAt) : 0;
+              let due = Math.max(Date.now(), retryAt);
+              let reason: string | null = null;
+              if (h.step && h.step !== 'initial' && previous?.sentAt) {
+                // A follow-up keeps its delay after the previous step's sent time, inside the sending windows.
+                const notBefore = followUpDueAt(settings, h.step, Date.parse(previous.sentAt));
+                if (notBefore === null) {
+                  await setIntentState(tx, access.workspaceId, h.id, { status: 'held', reason: 'schedule_ended' });
+                  continue;
+                }
+                // A time already planned ahead is not brought forward.
+                if (h.dueAt) due = Math.max(due, Date.parse(h.dueAt));
+                if (notBefore > due) {
+                  due = notBefore;
+                  // With a sending pattern it takes a free place from then on, as when it was first scheduled.
+                  const placed = settings.pacing
+                    ? await placeMessage(tx, {
+                        workspaceId: access.workspaceId,
+                        campaignId: campaign.id,
+                        intentId: h.id,
+                        mailboxId: h.mailboxId,
+                        settings,
+                        notBefore,
+                        campaignAllowance: gradualDailyLimit(
+                          settings,
+                          campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+                          // Resuming a safety pause has just unfrozen gradual sending.
+                          campaign.pauseReason !== 'safety' && campaign.gradualFrozenAt
+                            ? Date.parse(campaign.gradualFrozenAt)
+                            : null,
+                          notBefore,
+                        ),
+                      })
+                    : null;
+                  if (placed) {
+                    due = placed.at;
+                    if (placed.pending) reason = 'replan_pending';
+                  }
+                }
+              }
               await setIntentState(tx, access.workspaceId, h.id, {
                 status: ready ? 'scheduled' : 'waiting',
-                reason: null,
-                dueAt: ready ? new Date(Math.max(Date.now(), retryAt)) : null,
+                reason: ready ? reason : null,
+                dueAt: ready ? new Date(due) : null,
               });
             }
             if (!state.stoppedAt) await rearmScheduled(tx, access.workspaceId, campaign.id);

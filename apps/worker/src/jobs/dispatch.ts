@@ -463,6 +463,7 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
 
       const all = await leadIntents(tx, workspaceId, intent.campaignId, intent.leadId);
       const first = all.find((i) => i.step === 'initial');
+      let previousSentAt: number | null = null;
       if (intent.step !== 'initial') {
         const previous = all.find((i) => i.step === (intent.step === 'follow_up_2' ? 'follow_up_1' : 'initial'));
         if (!previous || previous.status === 'cancelled')
@@ -484,11 +485,13 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
             kind: 'done',
             outcome: await settle(tx, intent, { kind: 'cancel', reason: 'previous_step_failed' }),
           };
-        if (previous.status !== 'sent')
+        // Without a sent time the delay cannot be measured.
+        if (previous.status !== 'sent' || !previous.sentAt)
           return {
             kind: 'done',
             outcome: await settle(tx, intent, { kind: 'hold', reason: 'previous_step_unconfirmed' }),
           };
+        previousSentAt = Date.parse(previous.sentAt);
         if (!previous.providerThreadId || !previous.internetMessageId || !previous.conversationId)
           return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'no_thread' }) };
         // A failed or unfinished refresh may still hold a reply or refusal.
@@ -526,10 +529,20 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
         await safetyPause(tx, workspaceId, intent.campaignId, campaign.name, verdict, sample.reviewed);
         return { kind: 'done', outcome: 'parked' };
       }
-      if (!insideWindow(ctx.settings, now)) {
-        const next = nextSendTime(ctx.settings, now);
+      // A follow-up also waits out its delay after the previous step's sent time, whatever armed it (a resume, a
+      // release or a direct call). Null: the calendar ends before the delay does.
+      const earliest = previousSentAt === null ? now : followUpDueAt(ctx.settings, intent.step, previousSentAt);
+      const early = earliest !== null && earliest > now;
+      if (earliest === null || early || !insideWindow(ctx.settings, now)) {
+        const next = earliest === null || early ? earliest : nextSendTime(ctx.settings, now);
         if (next === null)
           return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason: 'schedule_ended' }) };
+        // A time already planned at or after the delay stands: the delay never moves a message earlier.
+        const planned = intent.dueAt ? Date.parse(intent.dueAt) : 0;
+        if (early && planned >= next) {
+          await armIntent(tx, workspaceId, intent.id, new Date(planned));
+          return { kind: 'done', outcome: 'rescheduled' };
+        }
         // With a sending pattern, a message outside the hours (the hours were changed, or it was deferred)
         // takes a free place in the next period instead of everyone waiting for the same opening minute.
         const placed = ctx.settings.pacing

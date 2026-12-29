@@ -156,6 +156,7 @@ describe('domain authentication of scheduled outreach', () => {
     // The follow-up meets the same rule.
     await world.sync(SENDER);
     const followUp = await world.intent(c.id, lead.id, 'follow_up_1');
+    await world.delayPassed(followUp.id);
     dns = 'broken';
     await checkDomains();
     expect(await dispatch(followUp.id)).toBe('rescheduled');

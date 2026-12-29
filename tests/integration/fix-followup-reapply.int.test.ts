@@ -157,6 +157,7 @@ describe('applying a re-approved follow-up', () => {
       expect(await claim(after.id)).toBeNull();
     }
     expect((await view(c.base)).readiness).toMatchObject({ messages: 0, refreshMessages: 0 });
+    await elapse(30);
     for (const p of c.people) {
       await sendFollowUp((await row(c.id, p.id)).id);
       sentOnce(p.email, 'A new follow-up text.');
@@ -241,6 +242,7 @@ describe('applying a re-approved follow-up', () => {
     const waiting = await row(c.id, p.id, 'follow_up_2');
     expect(waiting).toMatchObject({ status: 'waiting', due: null });
     expect(waiting.body).toContain('A new last note.');
+    await elapse(30);
     await sendFollowUp((await row(c.id, p.id)).id);
     sentOnce(p.email, 'Third version.');
   });

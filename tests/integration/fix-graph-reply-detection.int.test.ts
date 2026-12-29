@@ -196,6 +196,7 @@ describe('unrelated mail', () => {
     }
     const intent = await followUp('quiet');
     expect(intent.status).toBe('scheduled');
+    await world.delayPassed(intent.id);
     expect(await world.dispatchNow(intent.id)).toBe('accepted');
   });
 

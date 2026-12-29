@@ -84,7 +84,8 @@ const intentOf = async (name: string, step: string) => {
 const aDayLater = () =>
   admin(
     `set session_replication_role = replica;
-     update coldoutbox.send_intents set reserved_at = reserved_at - interval '2 days' where reserved_at is not null;`,
+     update coldoutbox.send_intents set reserved_at = reserved_at - interval '2 days' where reserved_at is not null;
+     update coldoutbox.send_intents set sent_at = sent_at - interval '2 days' where sent_at is not null;`,
   );
 
 const sync = async () => {

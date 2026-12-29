@@ -188,6 +188,7 @@ describe('release of follow-ups held after a restore', () => {
     );
     expect(events?.n).toBe(1);
 
+    await world.delayPassed(c.first);
     expect(await world.dispatchNow(c.first)).toBe('accepted');
     await world.dispatchNow(c.first);
     expect((await release(c, [c.first])).body).toEqual({ released: [], already: [c.first] });
@@ -201,6 +202,7 @@ describe('release of follow-ups held after a restore', () => {
     const gone = await accepted();
     await world.sync(ONE);
     await backupThen(gone, async () => {
+      await world.delayPassed(gone.first);
       expect(await world.dispatchNow(gone.first)).toBe('accepted');
     });
     await restored();
@@ -220,6 +222,7 @@ describe('release of follow-ups held after a restore', () => {
     expect(await reviewOf(unsent, unsent.first)).toMatchObject({ releasable: true, reasons: [] });
     expect((await release(unsent, [unsent.first])).status).toBe(200);
     expect(await state(unsent.first)).toMatchObject({ status: 'scheduled', reason: null, armed: 1 });
+    await world.delayPassed(unsent.first);
     expect(await world.dispatchNow(unsent.first)).toBe('accepted');
     expect(world.submissions(unsent.email)).toBe(2);
   });
@@ -228,6 +231,7 @@ describe('release of follow-ups held after a restore', () => {
     const c = await accepted();
     await backupThen(c, async () => {
       await world.sync(ONE);
+      await world.delayPassed(c.first);
       expect(await world.dispatchNow(c.first)).toBe('accepted');
     });
     expect((await state(c.first)).status).toBe('waiting');
@@ -257,6 +261,7 @@ describe('release of follow-ups held after a restore', () => {
     );
     await backupThen(c, async () => {
       await world.sync(MICROSOFT);
+      await world.delayPassed(c.first);
       expect(await world.dispatchNow(c.first)).toBe('accepted');
     });
     expect((await state(c.first)).status).toBe('waiting');
@@ -318,6 +323,7 @@ describe('release of follow-ups held after a restore', () => {
     const c = await accepted();
     await restored();
     await world.sync(ONE);
+    await world.delayPassed(c.first);
     const [a, b] = await Promise.all([release(c, [c.first]), release(c, [c.first]), world.dispatchNow(c.first)]);
     expect([a.status, b.status]).toEqual([200, 200]);
     expect((a.body.released as unknown[]).length + (b.body.released as unknown[]).length).toBe(1);
@@ -338,6 +344,7 @@ describe('release of follow-ups held after a restore', () => {
     expect(both.status, JSON.stringify(both.body)).toBe(200);
     expect(await state(c.first)).toMatchObject({ status: 'scheduled', armed: 1 });
     expect(await state(c.second)).toMatchObject({ status: 'waiting', armed: 0 });
+    await world.delayPassed(c.first);
     expect(await world.dispatchNow(c.first)).toBe('accepted');
     await world.sync(ONE);
     expect(await state(c.second)).toMatchObject({ status: 'scheduled', armed: 1 });

@@ -27,7 +27,11 @@ async function contacted(name: string, emails: string[]) {
   for (const email of emails) ids.push(await world.addLead(email, { firstName: 'Ann', company: `Co ${email}` }));
   const c = await world.campaign({ name, leadIds: ids });
   await world.run(c.base);
-  for (const id of ids) await world.sendInitial(c.id, id);
+  for (const id of ids) {
+    await world.sendInitial(c.id, id);
+    // Time has passed: the follow-up's delay is over, so only what a test arranges keeps it back.
+    await world.delayPassed((await world.intent(c.id, id, 'follow_up_1')).id);
+  }
   return { ...c, ids };
 }
 
