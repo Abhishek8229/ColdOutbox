@@ -1,4 +1,14 @@
 import type { MailProvider } from '../mail/sync.ts';
+import {
+  SPF_LOOKUP_LIMIT,
+  SPF_PROVIDER,
+  SPF_VOID_LIMIT,
+  isSpfError,
+  isSpfText,
+  parseSpf,
+  type SpfAnalysis,
+  type SpfIssue,
+} from './spf.ts';
 
 /**
  * Domain health for sending domains (1.03): what each domain publishes in DNS
@@ -15,7 +25,8 @@ export type TxtLookup =
   { kind: 'found'; records: string[] } | { kind: 'none' } | { kind: 'not_found' } | { kind: 'failed'; code: string };
 
 export type MxLookup =
-  | { kind: 'mx'; hosts: string[] }
+  /** `count` is the number of records found, when `hosts` lists only the first few. */
+  | { kind: 'mx'; hosts: string[]; count?: number }
   | { kind: 'null_mx' }
   | { kind: 'no_records' }
   | { kind: 'not_found' }
@@ -25,6 +36,8 @@ export interface DomainDnsEvidence {
   mx: MxLookup;
   /** TXT records at the domain itself. */
   root: TxtLookup;
+  /** The domain's SPF record followed through its includes and redirects (analyseSpf). */
+  spf: SpfAnalysis;
   /** TXT records at _dmarc.<domain>. */
   dmarc: TxtLookup;
   /** TXT records at <selector>._domainkey.<domain>, per selector checked. */
@@ -53,6 +66,26 @@ export interface CheckResult {
   recommendation: string | null;
   /** The published values that were read (bounded), for the person to compare. */
   records: string[];
+  /** SPF only: what following the record found. */
+  spf?: SpfDetail;
+}
+
+/** How far an SPF answer can be trusted. */
+export const SPF_CONFIDENCE = ['confirmed', 'potential', 'inconclusive'] as const;
+export type SpfConfidence = (typeof SPF_CONFIDENCE)[number];
+
+export interface SpfDetail {
+  confidence: SpfConfidence;
+  /** Lookups for a sender that matches nothing; a lower bound when not complete. */
+  lookups: number;
+  lookupLimit: number;
+  complete: boolean;
+  circular: boolean;
+  voidLookups: number;
+  voidLimit: number;
+  providers: { provider: MailProvider; authorized: boolean; min: number; max: number }[];
+  includes: SpfAnalysis['includes'];
+  problems: string[];
 }
 
 export const CHECK_LABELS: Record<HealthCheck, { name: string; meaning: string }> = {
@@ -71,11 +104,6 @@ export const CHECK_STATUS_LABELS: Record<CheckStatus, string> = {
   missing: 'Missing',
   incorrect: 'Incorrect',
   unknown: 'Unknown',
-};
-
-const PROVIDER_SPF: Record<MailProvider, { include: string; label: string }> = {
-  google: { include: '_spf.google.com', label: 'Google Workspace' },
-  microsoft: { include: 'spf.protection.outlook.com', label: 'Microsoft 365' },
 };
 
 /** Selectors the providers publish by default; a workspace can add its own. */
@@ -114,7 +142,19 @@ const unknown = (check: HealthCheck, code?: string): CheckResult => ({
   records: [],
 });
 
-export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[]): CheckResult {
+const labels = (providers: readonly MailProvider[], join: 'and' | 'or') =>
+  providers.map((p) => SPF_PROVIDER[p].label).join(` ${join} `);
+
+const FEWER_LOOKUPS =
+  'Remove services you no longer send through, or ask a service for its sending addresses and list those (ip4 or ip6) instead of an include. The includes listed here show where the lookups go.';
+
+/**
+ * The SPF answer for a domain: its own record, judged with what following it found. A problem a
+ * receiver meets before it can match the connected provider is confirmed for that mail. One that only
+ * other senders or some of the provider's addresses would meet is potential. Anything that could not
+ * be followed is inconclusive and never reads as healthy.
+ */
+export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[], analysis: SpfAnalysis): CheckResult {
   if (root.kind === 'failed') return unknown('spf', root.code);
   if (root.kind === 'not_found') {
     return {
@@ -125,9 +165,9 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[])
       records: [],
     };
   }
-  const spf = (root.kind === 'found' ? root.records : []).filter((r) => /^v=spf1(\s|$)/i.test(r.trim()));
+  const spf = (root.kind === 'found' ? root.records : []).filter(isSpfText);
   if (spf.length === 0) {
-    const include = providers.map((p) => `include:${PROVIDER_SPF[p].include}`).join(' ');
+    const include = providers.map((p) => `include:${SPF_PROVIDER[p].include}`).join(' ');
     return {
       check: 'spf',
       status: 'missing',
@@ -146,78 +186,159 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[])
       records,
     };
   }
-  const terms = (spf[0] ?? '').trim().toLowerCase().split(/\s+/).slice(1);
-  const all = terms.find((t) => /^[+?~-]?all$/.test(t));
-  const lookups = terms.filter((t) =>
-    /^[+?~-]?(include:|a\b|a:|a\/|mx\b|mx:|mx\/|ptr|exists:|redirect=)/.test(t),
-  ).length;
-  // Only a passing include ("+" or no qualifier) authorizes the provider; "-", "~" and "?" do not.
-  const missingProviders = providers.filter(
-    (p) => !terms.some((t) => t.replace(/^\+/, '') === `include:${PROVIDER_SPF[p].include}`),
-  );
-  const redirect = terms.some((t) => t.startsWith('redirect='));
-  if (all === 'all' || all === '+all') {
-    return {
-      check: 'spf',
-      status: 'incorrect',
-      summary: 'The SPF record ends in "+all", which allows any server in the world to send as this domain.',
-      recommendation: 'End the record with "~all" or "-all" instead.',
-      records,
-    };
-  }
-  if (lookups > 10) {
-    return {
-      check: 'spf',
-      status: 'incorrect',
-      summary: `The record needs at least ${String(lookups)} DNS lookups. SPF allows 10, so receivers report an error.`,
-      recommendation: 'Remove includes you no longer use, or replace them with the addresses they stand for.',
-      records,
-    };
-  }
-  if (missingProviders.length > 0 && redirect) {
-    return {
-      check: 'spf',
-      status: 'unknown',
-      summary:
-        'The record hands its rules to another domain with "redirect", which ColdOutbox does not follow, so it cannot say whether your mail is authorized.',
-      recommendation: 'Confirm with a test message that SPF passes, or list the provider include directly.',
-      records,
-    };
-  }
-  if (missingProviders.length > 0) {
-    return {
-      check: 'spf',
-      status: 'incorrect',
-      summary: `The record does not authorize ${missingProviders.map((p) => PROVIDER_SPF[p].label).join(' or ')}, where this domain’s connected mailboxes send from.`,
-      recommendation: `Add ${missingProviders.map((p) => `"include:${PROVIDER_SPF[p].include}"`).join(' and ')} before the final "all" term, unless all mail goes through a different relay.`,
-      records,
-    };
-  }
-  if (!all && !redirect) {
-    return {
-      check: 'spf',
-      status: 'warning',
-      summary: 'The record has no final "all" term, so it does not say what happens to other servers.',
-      recommendation: 'End the record with "~all" (soft fail) or "-all" (fail).',
-      records,
-    };
-  }
-  if (all === '?all') {
-    return {
-      check: 'spf',
-      status: 'warning',
-      summary: 'The record ends in "?all" (neutral), so receivers learn nothing about other servers.',
-      recommendation: 'End the record with "~all" or "-all" once every sending service is listed.',
-      records,
-    };
-  }
-  return {
-    check: 'spf',
-    status: 'ok',
-    summary: `One SPF record is published${all ? ` ending in "${all}"` : ' with a redirect'}${providers.length > 0 ? `, authorizing ${providers.map((p) => PROVIDER_SPF[p].label).join(' and ')}` : ''}.${lookups > 0 ? ' Lookups inside included records are not checked.' : ''}`,
-    recommendation: null,
-    records,
+
+  const record = parseSpf(spf[0] ?? '');
+  const all = record.directives.find((d) => d.mechanism === 'all');
+  const lookups = analysis.lookups;
+  const over = analysis.circular || lookups > SPF_LOOKUP_LIMIT;
+  const needed = analysis.circular
+    ? 'more DNS lookups than SPF allows, because it includes itself'
+    : `${analysis.complete ? '' : 'at least '}${String(lookups)} DNS lookups`;
+  const paths = providers.map((provider) => ({
+    provider,
+    path: analysis.providers.find((p) => p.provider === provider),
+  }));
+  const detail: SpfDetail = {
+    confidence: 'confirmed',
+    lookups,
+    lookupLimit: SPF_LOOKUP_LIMIT,
+    complete: analysis.complete,
+    circular: analysis.circular,
+    voidLookups: analysis.voidLookups,
+    voidLimit: SPF_VOID_LIMIT,
+    providers: paths.map(({ provider, path }) => ({
+      provider,
+      authorized: path !== undefined,
+      min: path?.min ?? 0,
+      max: path?.max ?? 0,
+    })),
+    includes: analysis.includes,
+    problems: analysis.issues.slice(0, 10).map((i) => i.message),
   };
+  const result = (
+    status: CheckStatus,
+    confidence: SpfConfidence,
+    summary: string,
+    recommendation: string | null,
+  ): CheckResult => ({
+    check: 'spf',
+    status,
+    summary,
+    recommendation,
+    records,
+    spf: { ...detail, confidence },
+  });
+
+  if (all?.qualifier === '+') {
+    return result(
+      'incorrect',
+      'confirmed',
+      'The SPF record ends in "+all", which allows any server in the world to send as this domain.',
+      'End the record with "~all" or "-all" instead.',
+    );
+  }
+  const errors = analysis.issues.filter(isSpfError);
+  const unread = analysis.issues.find((i) => !isSpfError(i));
+  const [rejected] = record.invalid === null ? [] : errors;
+  // A record rejected for its syntax is never evaluated, so there is no lookup usage to show.
+  if (rejected) return { ...result('incorrect', 'confirmed', rejected.message, rejected.fix), spf: undefined };
+  const open = errors.find((i) => i.code === 'permissive_include');
+  if (open) return result('incorrect', 'confirmed', open.message, open.fix);
+
+  // What a receiver meets before it can match each provider's include.
+  const broken: { provider: MailProvider; error: SpfIssue | undefined; min: number }[] = [];
+  for (const { provider, path } of paths) {
+    if (!path) continue;
+    const error = analysis.issues.slice(0, path.issuesBefore).find(isSpfError);
+    if (error || path.min > SPF_LOOKUP_LIMIT) broken.push({ provider, error, min: path.min });
+  }
+  const [first] = broken;
+  if (first) {
+    const names = labels(
+      broken.map((b) => b.provider),
+      'and',
+    );
+    return result(
+      'incorrect',
+      'confirmed',
+      first.error
+        ? `${names} mail gets an SPF error. ${first.error.message}`
+        : `${names} mail gets an SPF error: it takes ${String(first.min)} DNS lookups to reach ${first.provider === 'google' ? 'Google' : 'Microsoft'}'s include, and SPF allows ${String(SPF_LOOKUP_LIMIT)}.`,
+      first.error?.fix ?? `Move the ${names} include nearer the start of the record. ${FEWER_LOOKUPS}`,
+    );
+  }
+  const unauthorized = paths.filter((p) => !p.path).map((p) => p.provider);
+  if (unauthorized.length > 0) {
+    if (unread)
+      return result(
+        'unknown',
+        'inconclusive',
+        `ColdOutbox could not follow the whole record, so it cannot say whether ${labels(unauthorized, 'and')} mail is authorized. ${unread.message}`,
+        unread.fix,
+      );
+    return result(
+      'incorrect',
+      'confirmed',
+      `The record does not authorize ${labels(unauthorized, 'or')}, where this domain's connected mailboxes send from.`,
+      `Add ${unauthorized.map((p) => `"include:${SPF_PROVIDER[p].include}"`).join(' and ')} before the final "all" term, unless all mail goes through a different relay.`,
+    );
+  }
+  const [error] = errors;
+  if (providers.length === 0 && (error || over)) {
+    return result(
+      'incorrect',
+      'confirmed',
+      error
+        ? error.message
+        : `The record needs ${needed}. SPF allows ${String(SPF_LOOKUP_LIMIT)}, so receivers report an error.`,
+      error?.fix ?? FEWER_LOOKUPS,
+    );
+  }
+  if (error) {
+    return result(
+      'warning',
+      'potential',
+      `Part of the record is broken, and mail that reaches that part gets an SPF error. ${error.message}`,
+      error.fix,
+    );
+  }
+  if (over) {
+    const within = analysis.providers.every((p) => p.max <= SPF_LOOKUP_LIMIT);
+    return result(
+      'warning',
+      'potential',
+      `The record needs up to ${needed}, and SPF allows ${String(SPF_LOOKUP_LIMIT)}. ${
+        within
+          ? `${labels(providers, 'and')} mail is matched within the limit, but senders checked after that get an SPF error.`
+          : `Some ${labels(providers, 'or')} mail can get an SPF error, depending on which of its servers sends.`
+      }`,
+      FEWER_LOOKUPS,
+    );
+  }
+  if (unread)
+    return result('unknown', 'inconclusive', `SPF could not be checked completely. ${unread.message}`, unread.fix);
+  if (!all && record.redirect === null) {
+    return result(
+      'warning',
+      'confirmed',
+      'The record has no final "all" term, so it does not say what happens to other servers.',
+      'End the record with "~all" (soft fail) or "-all" (fail).',
+    );
+  }
+  if (all?.qualifier === '?') {
+    return result(
+      'warning',
+      'confirmed',
+      'The record ends in "?all" (neutral), so receivers learn nothing about other servers.',
+      'End the record with "~all" or "-all" once every sending service is listed.',
+    );
+  }
+  return result(
+    'ok',
+    'confirmed',
+    `One SPF record is published${all ? ` ending in "${all.qualifier}all"` : ' with a redirect'}${providers.length > 0 ? `, authorizing ${labels(providers, 'and')}` : ''}. It uses ${String(lookups)} of the ${String(SPF_LOOKUP_LIMIT)} DNS lookups SPF allows.`,
+    analysis.usesPtr ? 'Replace the "ptr" term: it is slow and receivers are advised against it.' : null,
+  );
 }
 
 function dmarcTags(record: string): Map<string, string> {
@@ -428,7 +549,7 @@ export function worstStatus(statuses: readonly CheckStatus[]): CheckStatus {
 
 export function evaluateDomainHealth(evidence: DomainDnsEvidence, providers: readonly MailProvider[]): DomainHealth {
   const checks = [
-    evaluateSpf(evidence.root, providers),
+    evaluateSpf(evidence.root, providers, evidence.spf),
     evaluateDkim(evidence.dkim),
     evaluateDmarc(evidence.dmarc),
     evaluateMx(evidence.mx, providers),

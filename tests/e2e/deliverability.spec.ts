@@ -7,7 +7,7 @@
  * Gmail Postmaster Tools connects through the local Google double, shows
  * dated statistics and disconnects. Synthetic accounts only.
  */
-import { expectAccessible } from './a11y.ts';
+import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
 import { expect, signInAs, test, openSection } from './fixtures.ts';
 import { connectThroughUi, openMailboxes, unique } from './mail-helpers.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
@@ -49,6 +49,34 @@ test.describe('deliverability', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Manual placement tests' })).toBeVisible();
     await expect(page.getByText('Sending is turned off on this server, so no test can be sent.')).toBeVisible();
     await expectAccessible(page);
+  });
+});
+
+test.describe('SPF lookups', () => {
+  test('shows the lookups used, and a record that goes over the limit for other senders', async ({ page, google }) => {
+    await signInAs(page, google, syntheticIdentity('spf'));
+    await openMailboxes(page);
+    await connectThroughUi(page, 'google', unique('spf', 'iota.test'));
+    await connectThroughUi(page, 'google', unique('spf', 'spfdeep.test'));
+    await openSection(page, 'Deliverability');
+    const card = (domain: string) => page.getByRole('list', { name: `DNS records of ${domain}` });
+
+    const simple = card('iota.test');
+    await expect(simple.getByText('DNS lookups: 2 of 10, 8 spare.')).toBeVisible({ timeout: 20_000 });
+    await expect(simple.getByText('Google Workspace: matched after 1 lookup.')).toBeVisible();
+
+    const deep = card('spfdeep.test');
+    await expect(deep.getByText('DNS lookups: 11 of 10, 1 over the limit.')).toBeVisible({ timeout: 20_000 });
+    await expect(deep.getByText('Potential problem')).toBeVisible();
+    await expect(deep.getByText('Google Workspace: matched after 1 lookup.')).toBeVisible();
+    await deep.getByText('Where the lookups go', { exact: true }).click();
+    await expect(deep.getByText('include:s10.spfdeep.test', { exact: true })).toBeVisible();
+    await expectNoHorizontalScroll(page);
+    await expectAccessible(page);
+    await page.screenshot({ path: 'test-results/deliverability/spf.png', fullPage: true });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expectAccessible(page);
+    await page.screenshot({ path: 'test-results/deliverability/spf-dark.png', fullPage: true });
   });
 });
 

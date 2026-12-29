@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   analyseMessage,
+  analyseSpf,
+  type SpfResolver,
+  type TxtLookup,
   classifyFailure,
   companyGroupKey,
   detectAutoReply,
@@ -208,19 +211,31 @@ describe('automatic replies (1.54)', () => {
     expect(analyseMessage({ ...reply, subject: 'Re: STOP' }, '')).toEqual({ kind: 'stop_request', explicit: true });
   });
 });
+// The redirect target's lookup never finishes here, so that redirect cannot be followed.
+const dns: SpfResolver = {
+  txt: (name) =>
+    Promise.resolve(
+      name === '_spf.google.com'
+        ? { kind: 'found', records: ['v=spf1 ip4:192.0.2.0/24 ~all'] }
+        : { kind: 'failed', code: 'ETIMEOUT' },
+    ),
+  mx: () => Promise.resolve({ kind: 'not_found' }),
+  address: () => Promise.resolve({ kind: 'not_found' }),
+};
+const evaluateLookup = async (root: TxtLookup, providers: ('google' | 'microsoft')[]) =>
+  evaluateSpf(root, providers, await analyseSpf('send.test', root, dns, providers));
+const evaluateRoot = (records: string[], providers: ('google' | 'microsoft')[]) =>
+  evaluateLookup({ kind: 'found', records }, providers);
+
 describe('domain health (1.03)', () => {
-  it('explains SPF problems', () => {
-    expect(evaluateSpf({ kind: 'found', records: ['v=spf1 include:_spf.google.com ~all'] }, ['google']).status).toBe(
-      'ok',
-    );
-    expect(evaluateSpf({ kind: 'found', records: ['v=spf1 -all', 'v=spf1 ~all'] }, []).status).toBe('incorrect');
-    expect(evaluateSpf({ kind: 'found', records: ['v=spf1 +all'] }, []).status).toBe('incorrect');
-    expect(evaluateSpf({ kind: 'found', records: ['v=spf1 ~all'] }, ['microsoft']).status).toBe('incorrect');
-    expect(evaluateSpf({ kind: 'found', records: ['v=spf1 include:_spf.google.com ?all'] }, ['google']).status).toBe(
-      'warning',
-    );
-    expect(evaluateSpf({ kind: 'none' }, ['google']).status).toBe('missing');
-    expect(evaluateSpf({ kind: 'failed', code: 'ETIMEOUT' }, ['google']).status).toBe('unknown');
+  it('explains SPF problems', async () => {
+    expect((await evaluateRoot(['v=spf1 include:_spf.google.com ~all'], ['google'])).status).toBe('ok');
+    expect((await evaluateRoot(['v=spf1 -all', 'v=spf1 ~all'], [])).status).toBe('incorrect');
+    expect((await evaluateRoot(['v=spf1 +all'], [])).status).toBe('incorrect');
+    expect((await evaluateRoot(['v=spf1 ~all'], ['microsoft'])).status).toBe('incorrect');
+    expect((await evaluateRoot(['v=spf1 include:_spf.google.com ?all'], ['google'])).status).toBe('warning');
+    expect((await evaluateLookup({ kind: 'none' }, ['google'])).status).toBe('missing');
+    expect((await evaluateLookup({ kind: 'failed', code: 'ETIMEOUT' }, ['google'])).status).toBe('unknown');
   });
 
   it('explains DMARC, DKIM and MX', () => {
@@ -323,12 +338,12 @@ describe('send permission in readiness', () => {
 });
 
 describe('incomplete domain evidence', () => {
-  const spf = (record: string) => evaluateSpf({ kind: 'found', records: [record] }, ['google']).status;
-  it('never calls a negative include, an unfollowed redirect or a keyless DKIM record healthy', () => {
-    expect(spf('v=spf1 -include:_spf.google.com -all')).toBe('incorrect');
-    expect(spf('v=spf1 ~include:_spf.google.com ~all')).toBe('incorrect');
-    expect(spf('v=spf1 +include:_spf.google.com -all')).toBe('ok');
-    expect(spf('v=spf1 redirect=_spf.example.net')).toBe('unknown');
+  const spf = async (record: string) => (await evaluateRoot([record], ['google'])).status;
+  it('never calls a negative include, an unfollowed redirect or a keyless DKIM record healthy', async () => {
+    expect(await spf('v=spf1 -include:_spf.google.com -all')).toBe('incorrect');
+    expect(await spf('v=spf1 ~include:_spf.google.com ~all')).toBe('incorrect');
+    expect(await spf('v=spf1 +include:_spf.google.com -all')).toBe('ok');
+    expect(await spf('v=spf1 redirect=_spf.example.net')).toBe('unknown');
     const dkim = (record: string) =>
       evaluateDkim([{ selector: 'google', lookup: { kind: 'found', records: [record] } }]).status;
     expect(dkim('v=DKIM1; k=rsa')).toBe('incorrect');

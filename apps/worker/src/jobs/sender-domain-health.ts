@@ -1,4 +1,5 @@
 import {
+  analyseSpf,
   dkimSelectorsFor,
   evaluateDomainHealth,
   isReservedDomain,
@@ -66,9 +67,12 @@ export function createSenderDomainHandler(db: Database, resolver: DomainResolver
         resolver.txt(`_dmarc.${d.domain}`),
         ...selectors.map((s) => resolver.txt(`${s}._domainkey.${d.domain}`)),
       ]);
+      // Includes and redirects are followed after the domain's own record is read (bounded in number and time).
+      const spf = await analyseSpf(d.domain, root, resolver, d.providers);
       const evidence: DomainDnsEvidence = {
         mx,
         root,
+        spf,
         dmarc,
         dkim: selectors.map((selector, i) => ({ selector, lookup: dkim[i] ?? { kind: 'failed', code: 'UNKNOWN' } })),
       };

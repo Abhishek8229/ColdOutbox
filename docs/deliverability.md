@@ -16,7 +16,22 @@ ColdOutbox checks the domains of the connected mailboxes in DNS: SPF at the doma
 | Incorrect  | Published but broken: two SPF records, `+all`, a revoked DKIM key, null MX. |
 | Unknown    | The lookup did not finish, the domain is a reserved test name, or no check. |
 
-Each result shows what was found, the published values, a next step and when it was checked. SPF is also compared with the provider the domain's mailboxes use (`include:_spf.google.com` for Google Workspace, `include:spf.protection.outlook.com` for Microsoft 365).
+Each result shows what was found, the published values, a next step and when it was checked.
+
+### SPF
+
+ColdOutbox follows the record the way a receiver does ([RFC 7208](https://www.rfc-editor.org/rfc/rfc7208)): into every `include` and into `redirect`, stopping at `all`. SPF allows 10 terms that need a DNS lookup (`include`, `a`, `mx`, `ptr`, `exists`, `redirect`) across the whole evaluation, so lookups inside included records count. A term counts every time it appears, even when its answer is already known.
+
+DNS cannot say which server will send a message. The number shown is for a server the record does not list, which is the most any message needs. For each connected provider (`include:_spf.google.com` for Google Workspace, `include:spf.protection.outlook.com` for Microsoft 365, directly or through another record) the page also shows how many lookups it takes to reach that provider's include. Each answer says how far it can be trusted:
+
+| Shown             | Meaning                                                                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Published         | Read completely: at most 10 lookups, no error, and each connected provider is authorized.                                                                                                                                             |
+| Incorrect         | Confirmed. The connected provider's mail meets an SPF error (the limit, a circular or missing include, bad syntax, two records, more than two lookups that find nothing, an `mx` with more than 10 servers), or it is not authorized. |
+| Potential problem | Only other senders, or only some of the provider's servers, would meet the error.                                                                                                                                                     |
+| Inconclusive      | A lookup failed or timed out, a term depends on the sender (a macro), or the records need more queries than the check makes. It is never shown as healthy.                                                                            |
+
+One check makes at most 40 DNS queries and stops after 20 seconds or 30 counted lookups. Address lookups for the servers an `mx` term names are not made, so those cannot count towards the lookups that find nothing. SPF results change nothing about sending except the existing rule that live sending is refused for a domain with neither SPF nor DKIM.
 
 DNS cannot list DKIM keys. ColdOutbox looks up the provider defaults (`google`, `selector1`, `selector2`) and up to ten selectors an owner adds per domain.
 
@@ -177,7 +192,7 @@ The simulator script prints the exact mailbox names. Remove the added lines from
 
 - Real delivery reports from Gmail and Microsoft 365, including their exact wording and headers. The rules use standard status codes and common phrases; unrecognised reports are held as unclear.
 - Graph returns automation headers only with a message's details, so a Microsoft delivery report is recognised by its sender and subject.
-- Real DNS lookups of real sending domains, and SPF records that rely on nested includes (only top-level lookups are counted).
+- Real DNS lookups of real sending domains. Nested includes, redirects and the SPF limits are checked only against fixed DNS answers.
 - The live HetrixTools API, its rate limits and its response for a disabled monitor.
 - Return dates in languages other than English month names.
 - Google Postmaster Tools (S10) against a real Google account and a verified domain. Checked only against the local double: Google's acceptance of the consent and scopes, whether postmaster.traffic.readonly needs app verification for public use, the exact filter syntax for error types and reasons, rate values as fractions from 0 to 1 (as in API v1), how Google encodes an explicit zero, its quotas and Retry-After behaviour, and the answer for an unverified domain.
