@@ -358,7 +358,7 @@ describe('launch and worker', () => {
     );
     expect(follow?.status).toBe('scheduled');
     const due = Date.parse(follow?.due_at ?? '');
-    expect(due).toBeGreaterThanOrEqual(Date.parse(sent?.sent_at ?? '') + 86_400_000 - 60_000);
+    expect(due).toBeGreaterThanOrEqual(Date.parse(sent?.sent_at ?? '') + 86_400_000);
     const others = await admin<{ due_at: string }>(
       `select due_at::text as due_at from coldoutbox.send_intents where mailbox_id = $1 and status = 'scheduled' and id <> $2`,
       [mailboxId, follow?.id],

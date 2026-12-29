@@ -163,8 +163,8 @@ describe('an edited follow-up after the initial email (M02)', () => {
       [c.id],
     );
     expect(row?.body).toContain('A new follow-up text.');
-    // One day after the initial email, to the minute the sending calendar works in.
-    expect(row?.hours).toBeGreaterThan(23.9);
+    // Never less than one day after the initial email.
+    expect(row?.hours).toBeGreaterThanOrEqual(24);
   });
 
   it('stays held for a person on hold', async () => {

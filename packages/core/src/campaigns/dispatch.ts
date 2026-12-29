@@ -365,7 +365,9 @@ export function followUpDueAt(settings: CampaignSettings, step: SequenceStep, pr
         : 0;
   const tz = settings.schedule.timeZone;
   const w = wallTime(tz, previousSentAt);
-  const target = localToUtc(addDays(w.date, delay), w.minutes, tz).at;
+  // Wall time is read in whole minutes (zone offsets are whole minutes too). Put the seconds and milliseconds
+  // back, or the follow-up would be due up to a minute before its delay has passed.
+  const target = localToUtc(addDays(w.date, delay), w.minutes, tz).at + (previousSentAt % 60_000);
   return nextEligibleTime(settings, target);
 }
 
