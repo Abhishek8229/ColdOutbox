@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current work:** SPF address lookups for `mx` servers on `fix/spf-mx-address-lookups`, awaiting merge. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
+- **Current work:** warm-up ramps, scheduled delivery tests and the Warm-up Inbox on `feat/mailbox-warmup`; see [Warm-up](#warm-up). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
 - **Previous work:** S10 merged through [PR #15](https://github.com/Abhishek8229/ColdOutbox/pull/15) as `45b9766`; post-merge CI run #58 on `main` passed. S09 merged through [PR #14](https://github.com/Abhishek8229/ColdOutbox/pull/14) as `15f8663`; pre-merge CI run #55 and post-merge run #56 passed. The frontend and UX revamp merged through [PR #13](https://github.com/Abhishek8229/ColdOutbox/pull/13) as `611fbc6`.
 - **Next stage:** none planned. S10 is the last stage in the build sequence; production release work needs the owner's decisions listed under S10.
 
@@ -34,6 +34,13 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | S10   | Google Postmaster Tools, last                                        | Complete (simulated)           |
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Merged (simulated)             |
+
+## Warm-up
+
+Owner decision of 29 December 2026 ([PRD](PRD.md#9-final-revamp-requirements-after-s10) 5.24 to 5.27, [guide](docs/warmup.md)). Checked with synthetic data and the local mailbox double only. No real mail was sent and nothing was deployed.
+
+- **Added.** A Warm-up page with per-mailbox ramps, consenting test recipients, scheduled tests that start only after an owner activates them, a Warm-up Inbox, results per mailbox and a sending-plan calculator. Migrations 0055 and 0056 are additive; the compatibility floor is unchanged.
+- **Limits.** A ramp only lowers a mailbox limit. Campaign timing follows the campaign's hours, not the ramp's window. Re-planned campaign messages are sized by today's allowance, so they can finish later than necessary. Replies to tests sent before this change were never kept.
 
 ## SPF lookups and recipient changes
 
