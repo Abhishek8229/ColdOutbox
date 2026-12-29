@@ -53,6 +53,61 @@ function counterpartOf(c: ConversationSummary): string {
   return c.participants[0] ?? 'Unknown';
 }
 
+/** The conversations, newest first. Also the list of the Warm-up Inbox. */
+export function ConversationList({
+  conversations,
+  selected,
+  hrefFor,
+}: {
+  conversations: ConversationSummary[];
+  selected: string | null;
+  hrefFor: (conversationId: string) => string;
+}) {
+  return (
+    <ul className="conversation-list" aria-label="Conversations">
+      {conversations.map((c) => {
+        const who = counterpartOf(c);
+        return (
+          <li key={c.id}>
+            <Link
+              className="conversation"
+              aria-current={c.id === selected ? 'true' : undefined}
+              data-unread={c.unreadCount > 0 || undefined}
+              to={hrefFor(c.id)}
+            >
+              <LeadAvatar name={who} />
+              <span className="conversation__text">
+                <span className="conversation__top">
+                  <span className="conversation__who">{who}</span>
+                  <time
+                    className="conversation__when"
+                    dateTime={c.lastMessageAt}
+                    title={formatDateTime(c.lastMessageAt)}
+                  >
+                    {ago(c.lastMessageAt)}
+                  </time>
+                </span>
+                <span className="conversation__subject">
+                  {c.unreadCount > 0 ? (
+                    <span className="conversation__unread">
+                      <span className="visually-hidden">{n(c.unreadCount)} unread: </span>
+                    </span>
+                  ) : null}
+                  <span className="conversation__subject-text">{c.subject || '(no subject)'}</span>
+                </span>
+                {c.preview ? <span className="conversation__preview">{c.preview}</span> : null}
+                <span className="conversation__meta">
+                  {c.mailbox.email}, {plural(c.messageCount, 'message')}
+                </span>
+              </span>
+            </Link>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /**
  * The unified inbox (1.51): work conversations with leads from every mailbox
  * the person may read, newest first. Read-only. Message text arrives as
@@ -392,51 +447,15 @@ export function InboxPage() {
             </p>
           </div>
         ) : (
-          <ul className="conversation-list" aria-label="Conversations">
-            {conversations.map((c) => {
-              const who = counterpartOf(c);
-              return (
-                <li key={c.id}>
-                  <Link
-                    className="conversation"
-                    aria-current={c.id === selected ? 'true' : undefined}
-                    data-unread={c.unreadCount > 0 || undefined}
-                    to={`?${(() => {
-                      const next = new URLSearchParams(params);
-                      next.set('c', c.id);
-                      return next.toString();
-                    })()}`}
-                  >
-                    <LeadAvatar name={who} />
-                    <span className="conversation__text">
-                      <span className="conversation__top">
-                        <span className="conversation__who">{who}</span>
-                        <time
-                          className="conversation__when"
-                          dateTime={c.lastMessageAt}
-                          title={formatDateTime(c.lastMessageAt)}
-                        >
-                          {ago(c.lastMessageAt)}
-                        </time>
-                      </span>
-                      <span className="conversation__subject">
-                        {c.unreadCount > 0 ? (
-                          <span className="conversation__unread">
-                            <span className="visually-hidden">{n(c.unreadCount)} unread: </span>
-                          </span>
-                        ) : null}
-                        <span className="conversation__subject-text">{c.subject || '(no subject)'}</span>
-                      </span>
-                      {c.preview ? <span className="conversation__preview">{c.preview}</span> : null}
-                      <span className="conversation__meta">
-                        {c.mailbox.email}, {plural(c.messageCount, 'message')}
-                      </span>
-                    </span>
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
+          <ConversationList
+            conversations={conversations}
+            selected={selected}
+            hrefFor={(id) => {
+              const next = new URLSearchParams(params);
+              next.set('c', id);
+              return `?${next.toString()}`;
+            }}
+          />
         )}
         {list.hasNextPage ? (
           <button
@@ -482,7 +501,7 @@ export function InboxPage() {
  * dropped at once: the open conversation, its reply details and labels, and the sender list. The server already
  * refuses new reads; this stops the screen from keeping what it read before.
  */
-function useForgetRevokedMail(
+export function useForgetRevokedMail(
   workspaceId: string,
   readableIds: string[] | undefined,
   selected: string | null,
@@ -526,21 +545,24 @@ const IDLE_ART = String.raw`  .-----------------------.
   |  \  :=+*#%@%#*+=:  /  |
   |   '-------::------'   |
   '-----------------------'`;
-function Thread({
+export function Thread({
   workspaceId,
   conversationId,
   onBack,
+  warmup = false,
 }: {
   workspaceId: string;
   conversationId: string;
   onBack: () => void;
+  /** A reply to a warm-up test: no reply labels, AI suggestions or interested handoff. */
+  warmup?: boolean;
 }) {
   const detail = useQuery({
     queryKey: [...inboxKey(workspaceId), 'conversation', conversationId],
     queryFn: () => getConversation(workspaceId, conversationId),
   });
   const titleId = useId();
-  const labels = useConversationLabels(workspaceId, conversationId);
+  const labels = useConversationLabels(workspaceId, conversationId, !warmup);
   return (
     <article className="thread" aria-labelledby={titleId}>
       <button type="button" className="btn btn--ghost btn--small thread__back" onClick={onBack}>
@@ -595,7 +617,7 @@ function Thread({
           {labels.data && labels.data.messages.length > 0 && labels.data.suggestions.reason ? (
             <p className="faint">{labels.data.suggestions.reason}</p>
           ) : null}
-          <ConversationActions workspaceId={workspaceId} conversationId={conversationId} />
+          <ConversationActions workspaceId={workspaceId} conversationId={conversationId} warmup={warmup} />
         </>
       )}
     </article>

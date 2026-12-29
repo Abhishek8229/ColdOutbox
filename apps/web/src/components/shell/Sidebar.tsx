@@ -30,6 +30,7 @@ import {
   SwitchIcon,
   TeamIcon,
   TrashIcon,
+  WarmupIcon,
 } from '../icons.ts';
 import { PopoverPanel, useIds, usePopover } from '../ui/Popover.tsx';
 import { Wordmark } from './Brand.tsx';
@@ -112,6 +113,13 @@ export const NAV: Group[] = [
         icon: MailboxIcon,
         tip: 'Connected senders',
         permission: 'mailboxes.view',
+      },
+      {
+        path: 'warmup',
+        label: 'Warm-up',
+        icon: WarmupIcon,
+        tip: 'Ramp up and test mailboxes',
+        permission: 'deliverability.view',
       },
       {
         path: 'deliverability',

@@ -282,6 +282,17 @@ export const router = createBrowserRouter([
             ),
           },
           {
+            path: 'warmup',
+            ...page(
+              async () => ({ ...(await mail()), ...(await import('./pages/WarmupPage.tsx')) }),
+              (m) => (
+                <m.MailGate permission="deliverability.view" title="Warm-up">
+                  <m.WarmupPage />
+                </m.MailGate>
+              ),
+            ),
+          },
+          {
             path: 'deliverability',
             ...page(
               async () => ({ ...(await mail()), ...(await import('./pages/DeliverabilityPage.tsx')) }),
