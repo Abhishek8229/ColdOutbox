@@ -285,6 +285,14 @@ export class OutreachWorld {
     return row;
   }
 
+  /** Arrange time only: the earlier emails to this person went two days earlier, so a follow-up's delay has passed. */
+  delayPassed = (followUpId: string) =>
+    this.arrange(
+      `update coldoutbox.send_intents p set sent_at = p.sent_at - interval '2 days' from coldoutbox.send_intents f
+        where f.id = '${followUpId}' and p.campaign_id = f.campaign_id and p.lead_id = f.lead_id
+          and p.sent_at is not null`,
+    );
+
   /** Move reservations out of the rolling windows and make an intent due, then dispatch it. */
   async dispatchNow(intentId: string): Promise<string> {
     await this.arrange(

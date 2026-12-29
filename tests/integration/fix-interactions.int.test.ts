@@ -112,6 +112,7 @@ describe('re-approved follow-up and a broken sending domain', () => {
     expect(await dispatch((await world.intent(c.id, p.id, 'initial')).id)).toBe('accepted');
     await world.sync(SENDER);
     const first = (await world.intent(c.id, p.id, 'follow_up_1')).id;
+    await world.delayPassed(first);
 
     dnsBroken = true;
     await checkDomains();
@@ -246,6 +247,7 @@ describe('re-approved follow-up, the restore hold and opt-outs', () => {
       expect((await row(p.first)).status).toBe('cancelled');
       expect(world.submissions(p.email)).toBe(1);
     }
+    await world.delayPassed(cam.first);
     expect(await world.dispatchNow(cam.first)).toBe('accepted');
     expect(world.submissions(cam.email)).toBe(2);
     expect(texts(cam.email)).toContain('Approved after the restore.');

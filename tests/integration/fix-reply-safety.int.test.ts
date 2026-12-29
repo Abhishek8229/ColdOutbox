@@ -26,6 +26,7 @@ async function contacted(email: string, sender = ONE) {
   await world.sendInitial(c.id, leadId, sender);
   const followUp = await world.intent(c.id, leadId, 'follow_up_1');
   expect(followUp.status).toBe('scheduled');
+  await world.delayPassed(followUp.id);
   const sent = world.sentTo(email).at(-1)?.message;
   if (!sent) throw new Error('nothing sent');
   return { leadId, c, followUp, sent, after: () => world.intent(c.id, leadId, 'follow_up_1') };

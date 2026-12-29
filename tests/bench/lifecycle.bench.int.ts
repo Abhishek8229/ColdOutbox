@@ -267,6 +267,10 @@ describe('12,000 contacts, 9 mailboxes, 3 domains', () => {
     await world.arrange(
       `update coldoutbox.send_intents set reserved_at = now() - interval '25 hours' where reserved_at is not null`,
     );
+    // The follow-up delay is measured from the sent time, so that moves a day back too.
+    await world.arrange(
+      `update coldoutbox.send_intents set sent_at = sent_at - interval '25 hours' where sent_at is not null`,
+    );
     const secondDay = await timed('dispatchDayTwoMs', async () => dispatch(await due('follow_up_1', 25)));
     expect(secondDay.accepted).toBeLessThanOrEqual(180);
     expect(secondDay.accepted).toBeGreaterThan(150);
