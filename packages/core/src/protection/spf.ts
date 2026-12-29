@@ -9,6 +9,9 @@ import type { MxLookup, TxtLookup } from './domain-health.ts';
  * connected provider the lookups needed before its include can match are counted separately, so a
  * record that only fails for other senders is not reported as failing that provider's mail.
  *
+ * A receiver asks for A or AAAA according to the sending server's address, which is not known in
+ * advance, so both are read and empty answers are counted for each.
+ *
  * Read-only DNS queries, bounded in number and time. An answer that is reused from memory still counts
  * against the limits, because a receiver counts the term, not the query.
  */
@@ -27,7 +30,8 @@ export type SpfAddressLookup =
 export interface SpfResolver {
   txt(name: string): Promise<TxtLookup>;
   mx(domain: string): Promise<MxLookup>;
-  address(domain: string): Promise<SpfAddressLookup>;
+  /** One record type only: A for 4, AAAA for 6. */
+  address(domain: string, family: 4 | 6): Promise<SpfAddressLookup>;
 }
 
 export const SPF_PROVIDER: Record<MailProvider, { include: string; label: string }> = {
@@ -47,7 +51,8 @@ const ERROR_CODES = [
 ] as const;
 /** Nothing is known to be wrong, but the answer is incomplete. */
 const INCONCLUSIVE_CODES = ['dns_failure', 'macro', 'budget'] as const;
-export type SpfIssueCode = (typeof ERROR_CODES)[number] | (typeof INCONCLUSIVE_CODES)[number];
+/** `void_possible` is an error for some receivers or some sending servers, not all of them. */
+export type SpfIssueCode = (typeof ERROR_CODES)[number] | (typeof INCONCLUSIVE_CODES)[number] | 'void_possible';
 
 export interface SpfIssue {
   code: SpfIssueCode;
@@ -58,6 +63,7 @@ export interface SpfIssue {
 }
 
 export const isSpfError = (i: SpfIssue): boolean => (ERROR_CODES as readonly string[]).includes(i.code);
+export const isSpfUnread = (i: SpfIssue): boolean => (INCONCLUSIVE_CODES as readonly string[]).includes(i.code);
 
 export interface SpfInclude {
   domain: string;
@@ -86,7 +92,9 @@ export interface SpfAnalysis {
   complete: boolean;
   /** A circular include: evaluation would never end, so the limit is always exceeded. */
   circular: boolean;
+  /** Empty DNS answers for the IP version that meets the most of them. */
   voidLookups: number;
+  voidByFamily: { ipv4: number; ipv6: number };
   includes: SpfInclude[];
   /** Providers the record lets pass, directly or through other records. */
   providers: SpfProviderPath[];
@@ -208,6 +216,11 @@ export function parseSpf(text: string): SpfRecord {
 // Evaluation
 // ---------------------------------------------------------------------------
 
+const FAMILIES = ['ipv4', 'ipv6'] as const;
+type Family = (typeof FAMILIES)[number];
+/** Null when the query or time budget ran out before the answer. */
+type Addresses = Record<Family, SpfAddressLookup | null>;
+
 /** DNS names and terms are untrusted text: printable characters only, bounded. */
 const shown = (v: string) => v.replace(/[^\x21-\x7e]/g, '').slice(0, 120);
 
@@ -229,6 +242,7 @@ export async function analyseSpf(
     complete: true,
     circular: false,
     voidLookups: 0,
+    voidByFamily: { ipv4: 0, ipv6: 0 },
     includes: [],
     providers: [],
     issues: [],
@@ -276,35 +290,96 @@ export async function analyseSpf(
       'Check again later. A lookup that keeps failing needs the owner of that name to fix its DNS.',
     );
   };
+
+  // RFC 7208 4.6.4 limits "terms" whose lookups find nothing; some receivers count every empty
+  // answer instead. A term that finds nothing at all is an error for both, so only that is confirmed.
+  const emptyTerms = { ipv4: 0, ipv6: 0 };
+  /** The name of the first empty answer over the limit, per IP version. */
+  const overAt: { ipv4?: string; ipv6?: string } = {};
+  const voidConfirmed = () => out.issues.some((i) => i.code === 'void_limit');
+  const emptyAnswer = (family: Family, name: string) => {
+    out.voidByFamily[family] += 1;
+    if (out.voidByFamily[family] === SPF_VOID_LIMIT + 1) overAt[family] = shown(name);
+    out.voidLookups = Math.max(out.voidByFamily.ipv4, out.voidByFamily.ipv6);
+  };
+  const emptyTerm = (family: Family, name: string) => {
+    emptyTerms[family] += 1;
+    if (voidConfirmed() || Math.min(emptyTerms.ipv4, emptyTerms.ipv6) <= SPF_VOID_LIMIT) return;
+    problem(
+      'void_limit',
+      shown(name),
+      `More than ${String(SPF_VOID_LIMIT)} lookups find nothing (the third is ${shown(name)}). Receivers then report an SPF error.`,
+      'Remove the SPF terms that point at names with no records.',
+    );
+  };
+  /** A TXT or MX answer with nothing in it is empty for every sending server. */
   const nothing = (name: string) => {
-    out.voidLookups += 1;
-    if (out.voidLookups === SPF_VOID_LIMIT + 1)
-      problem(
-        'void_limit',
-        name,
-        `More than ${String(SPF_VOID_LIMIT)} lookups find nothing (the third is ${name}). Receivers then report an SPF error.`,
-        'Remove the SPF terms that point at names with no records.',
-      );
+    for (const family of FAMILIES) {
+      emptyAnswer(family, name);
+      emptyTerm(family, name);
+    }
   };
 
+  /** A and AAAA for one name. A name that does not exist or cannot be read is not asked twice. */
+  const addresses = async (name: string): Promise<Addresses> => {
+    const v4 = await query(`a:${name}`, () => dns.address(name, 4));
+    if (v4 === null || v4.kind === 'failed' || v4.kind === 'not_found') return { ipv4: v4, ipv6: v4 };
+    return { ipv4: v4, ipv6: await query(`aaaa:${name}`, () => dns.address(name, 6)) };
+  };
+  /** Report what did not finish, count the empty answers and say for which IP versions there were any. */
+  const judge = (name: string, answers: Addresses) => {
+    const empty = { ipv4: false, ipv6: false };
+    for (const family of FAMILIES) {
+      const answer = answers[family];
+      if (answer === null) stop();
+      else if (answer.kind === 'failed') failed(shown(name), answer.code);
+      else if (answer.kind !== 'found') {
+        empty[family] = true;
+        emptyAnswer(family, name);
+      }
+    }
+    return empty;
+  };
   const addressOf = async (name: string) => {
-    const answer = await query(`a:${name}`, () => dns.address(name));
+    const empty = judge(name, await addresses(name));
+    for (const family of FAMILIES) if (empty[family]) emptyTerm(family, name);
+  };
+  /** "exists" asks for A records whichever IP version the sender uses (RFC 7208 5.7). */
+  const existenceOf = async (name: string) => {
+    const answer = await query(`a:${name}`, () => dns.address(name, 4));
     if (answer === null) stop();
-    else if (answer.kind === 'failed') failed(name, answer.code);
+    else if (answer.kind === 'failed') failed(shown(name), answer.code);
     else if (answer.kind !== 'found') nothing(name);
+  };
+  /** The address records of each server an MX answer names, read together. */
+  const serverAddresses = async (name: string, hosts: string[]) => {
+    const names = [...new Set(hosts.map((h) => h.toLowerCase().replace(/\.$/, '')).filter(Boolean))];
+    const answers = await Promise.all(names.map(addresses));
+    const allEmpty = { ipv4: names.length > 0, ipv6: names.length > 0 };
+    // Judged in MX order, so the result does not depend on which answer arrived first.
+    for (const [i, host] of names.entries()) {
+      const empty = judge(host, answers[i] ?? { ipv4: null, ipv6: null });
+      for (const family of FAMILIES) allEmpty[family] &&= empty[family];
+    }
+    for (const family of FAMILIES) if (allEmpty[family]) emptyTerm(family, name);
   };
   const mailServersOf = async (name: string) => {
     const answer = await query(`mx:${name}`, () => dns.mx(name));
     if (answer === null) stop();
     else if (answer.kind === 'failed') failed(name, answer.code);
     else if (answer.kind === 'not_found' || answer.kind === 'no_records') nothing(name);
-    else if (answer.kind === 'mx' && (answer.count ?? answer.hosts.length) > SPF_MX_LIMIT)
-      problem(
-        'mx_limit',
-        name,
-        `The "mx" term for ${name} finds ${String(answer.count)} mail servers. SPF allows ${String(SPF_MX_LIMIT)}.`,
-        'Replace the "mx" term with the sending addresses themselves (ip4 or ip6).',
-      );
+    else if (answer.kind === 'mx') {
+      const found = answer.count ?? answer.hosts.length;
+      if (found > SPF_MX_LIMIT)
+        problem(
+          'mx_limit',
+          name,
+          `The "mx" term for ${name} finds ${String(found)} mail servers. SPF allows ${String(SPF_MX_LIMIT)}.`,
+          'Replace the "mx" term with the sending addresses themselves (ip4 or ip6).',
+        );
+      // Past the lookup limit a receiver has already stopped, so no more addresses are read.
+      else if (out.lookups <= SPF_LOOKUP_LIMIT) await serverAddresses(name, answer.hosts);
+    }
   };
 
   const count = (): boolean => {
@@ -430,7 +505,10 @@ export async function analyseSpf(
         if (!count()) return true;
         // "ptr" and macros depend on the sender: they cost a lookup, but whether it finds anything is unknown.
         if (d.mechanism === 'ptr') out.usesPtr = true;
-        else if (!hasMacro(target)) await (d.mechanism === 'mx' ? mailServersOf(target) : addressOf(target));
+        else if (hasMacro(target)) continue;
+        else if (d.mechanism === 'mx') await mailServersOf(target);
+        // Past the lookup limit a receiver has already stopped, so no more addresses are read.
+        else if (out.lookups <= SPF_LOOKUP_LIMIT) await (d.mechanism === 'a' ? addressOf(target) : existenceOf(target));
       }
     }
     // "redirect" is used only when the record has no "all" anywhere.
@@ -440,5 +518,18 @@ export async function analyseSpf(
   };
 
   await evaluate(records[0] ?? '', [top], true);
+
+  const over = FAMILIES.filter((family) => out.voidByFamily[family] > SPF_VOID_LIMIT);
+  if (!voidConfirmed() && over.length > 0) {
+    const family = over[0] ?? 'ipv4';
+    const sender = over.length > 1 ? '' : ` when the sending server uses ${family === 'ipv4' ? 'IPv4' : 'IPv6'}`;
+    const name = overAt[family] ?? shown(top);
+    problem(
+      'void_possible',
+      name,
+      `Some receivers can report an SPF error${sender}: more than ${String(SPF_VOID_LIMIT)} DNS lookups find nothing (the third is ${name}). Mail not matched before then gets the error.`,
+      'Replace the "a" and "mx" terms with the sending addresses themselves (ip4 or ip6), or publish the missing A or AAAA records.',
+    );
+  }
   return out;
 }

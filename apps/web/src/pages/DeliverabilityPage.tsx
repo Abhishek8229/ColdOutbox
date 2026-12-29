@@ -477,7 +477,11 @@ function SpfLookups({ spf }: { spf: NonNullable<CheckResultView['spf']> }) {
       </ul>
       {spf.voidLookups > 0 ? (
         <p className="faint">
-          Lookups that found nothing: {n(spf.voidLookups)}. SPF allows {n(spf.voidLimit)}.
+          Lookups that found nothing:{' '}
+          {spf.voidByFamily && spf.voidByFamily.ipv4 !== spf.voidByFamily.ipv6
+            ? `${n(spf.voidByFamily.ipv4)} for a server using IPv4, ${n(spf.voidByFamily.ipv6)} for one using IPv6`
+            : n(spf.voidLookups)}
+          . SPF allows {n(spf.voidLimit)}.
         </p>
       ) : null}
       {spf.includes.length > 0 || problems.length > 0 ? (

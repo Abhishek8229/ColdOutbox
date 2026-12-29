@@ -582,6 +582,8 @@ describe('domain checks (1.19, 1.20)', () => {
     });
   });
   it('distinguishes receiving, refusing and uncertain mail routes', () => {
+    const many = Array.from({ length: 10 }, (_, i) => `mx${String(i)}.a.example`);
+    expect(classifyDomain({ kind: 'mx', hosts: many }, null).mxHosts).toEqual(many.slice(0, 5));
     expect(classifyDomain({ kind: 'mx', hosts: ['mx.a.example'] }, null)).toMatchObject({
       mailRoute: 'mx',
       ttlHours: 168,

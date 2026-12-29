@@ -58,7 +58,7 @@ export function classifyDomain(mx: MxAnswer, address: AddressAnswer | null, atte
   if (mx.kind === 'not_found')
     return { domainState: 'not_found', mailRoute: 'none', mxHosts: [], failure: null, ttlHours: 48 };
   if (mx.kind === 'mx')
-    return { domainState: 'exists', mailRoute: 'mx', mxHosts: mx.hosts, failure: null, ttlHours: 168 };
+    return { domainState: 'exists', mailRoute: 'mx', mxHosts: mx.hosts.slice(0, 5), failure: null, ttlHours: 168 };
   if (mx.kind === 'null_mx')
     return { domainState: 'exists', mailRoute: 'null_mx', mxHosts: [], failure: null, ttlHours: 168 };
   if (mx.kind === 'failed') {

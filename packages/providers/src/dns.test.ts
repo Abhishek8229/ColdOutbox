@@ -1,5 +1,60 @@
-import { describe, expect, it } from 'vitest';
-import { fixtureResolver } from './dns.ts';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fixtureResolver, systemResolver } from './dns.ts';
+
+/** Stands in for the operating system's DNS, so no query leaves the machine. */
+const dns = vi.hoisted(() => ({ resolve4: vi.fn(), resolve6: vi.fn(), resolveMx: vi.fn(), resolveTxt: vi.fn() }));
+vi.mock('node:dns/promises', () => ({
+  Resolver: class {
+    resolve4 = dns.resolve4;
+    resolve6 = dns.resolve6;
+    resolveMx = dns.resolveMx;
+    resolveTxt = dns.resolveTxt;
+  },
+}));
+
+const error = (code: string) => Object.assign(new Error(code), { code });
+
+describe('system DNS answers', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('asks only the record type requested, and keeps empty, missing and failed apart', async () => {
+    const r = systemResolver();
+    dns.resolve4.mockResolvedValue(['192.0.2.1']);
+    dns.resolve6.mockRejectedValue(error('ENODATA'));
+    expect(await r.address('h.test', 4)).toEqual({ kind: 'found' });
+    expect(dns.resolve6).not.toHaveBeenCalled();
+    dns.resolve4.mockClear();
+    expect(await r.address('h.test', 6)).toEqual({ kind: 'no_records' });
+    expect(dns.resolve4).not.toHaveBeenCalled();
+    for (const [code, expected] of [
+      ['ENOTFOUND', { kind: 'not_found' }],
+      ['ETIMEOUT', { kind: 'failed', code: 'ETIMEOUT' }],
+      ['ESERVFAIL', { kind: 'failed', code: 'ESERVFAIL' }],
+    ] as const) {
+      dns.resolve6.mockRejectedValue(error(code));
+      expect(await r.address('h.test', 6), code).toEqual(expected);
+    }
+  });
+
+  it('still answers for either address type when none is named', async () => {
+    dns.resolve4.mockRejectedValue(error('ENODATA'));
+    dns.resolve6.mockResolvedValue(['2001:db8::1']);
+    expect(await systemResolver().address('six.test')).toEqual({ kind: 'found' });
+  });
+
+  it('lists up to ten mail servers in priority order and counts them all', async () => {
+    dns.resolveMx.mockResolvedValue(
+      Array.from({ length: 12 }, (_, i) => ({ priority: 12 - i, exchange: `MX${String(12 - i)}.test` })),
+    );
+    const answer = await systemResolver().mx('many.test');
+    expect(answer).toMatchObject({ kind: 'mx', count: 12 });
+    expect(answer.kind === 'mx' ? answer.hosts : []).toEqual(
+      Array.from({ length: 10 }, (_, i) => `mx${String(i + 1)}.test`),
+    );
+  });
+});
 
 describe('fixture DNS answers for tests', () => {
   it('answers by name alone, without any network', async () => {
