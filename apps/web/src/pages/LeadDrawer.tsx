@@ -9,6 +9,7 @@ import {
   PRIOR_STATE_LABELS,
   SUPPLIER_CLASS_LABELS,
   TARGETS,
+  isPreservedNoteKey,
 } from '@coldoutbox/core';
 import {
   confirmOptOut,
@@ -267,6 +268,22 @@ export function LeadDrawer({
             </Section>
           )}
 
+          {d.additionalNotes.length > 0 ? (
+            <Section title="Additional imported notes">
+              <p className="faint">Imported text that did not fit in its field. It is included in CSV exports.</p>
+              <dl className="facts">
+                {d.additionalNotes.map((n) => (
+                  <div key={n.text}>
+                    <dt>
+                      {n.importFileName ?? n.sourceName ?? 'Import'} · {formatDateTime(n.addedAt)}
+                    </dt>
+                    <dd>{n.text}</dd>
+                  </div>
+                ))}
+              </dl>
+            </Section>
+          ) : null}
+
           <Section title="ColdOutbox checks">
             <Facts
               items={[
@@ -358,7 +375,10 @@ export function LeadDrawer({
                             ReactNode,
                           ],
                       ),
-                      ...Object.entries(s.retained).map(([k, v]) => [`Kept column: ${k}`, v] as [string, ReactNode]),
+                      // Preserved notes are shown once, in their own section above.
+                      ...Object.entries(s.retained)
+                        .filter(([k]) => !isPreservedNoteKey(k))
+                        .map(([k, v]) => [`Kept column: ${k}`, v] as [string, ReactNode]),
                     ]}
                   />
                 </li>

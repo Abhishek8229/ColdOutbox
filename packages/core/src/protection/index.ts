@@ -1,3 +1,4 @@
+export * from './absence.ts';
 export * from './blocklist.ts';
 export * from './domain-health.ts';
 export * from './holds.ts';

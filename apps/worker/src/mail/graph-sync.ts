@@ -1,5 +1,6 @@
 import {
   conversationsBySubject,
+  firstOutreachAt,
   listFolders,
   markLeftFolder,
   saveFolderPosition,
@@ -159,12 +160,14 @@ export async function syncGraph(
 }
 
 /**
- * Graph's delta results carry no reply headers. They are read for messages
- * that may be kept: with the plain-text body for messages in a known thread
- * or from a lead, and without the body for messages whose only link is a
- * matching subject or an address written to (their headers may link them to
- * a kept message). Everything else is left in the mailbox, unread by
- * ColdOutbox.
+ * Graph's delta results carry no reply headers, and internetMessageHeaders is
+ * returned only by a request for the single message. They are read for messages
+ * that may be kept: with the plain-text body for messages in a known thread or
+ * from a lead, and without the body for other incoming mail received since this
+ * mailbox first submitted outreach. A reply can come from another address, in a
+ * new conversation and under a new subject, and then only its headers link it
+ * (Gmail returns them with every message's metadata). Headers of mail that
+ * turns out to be unrelated are not stored, and its body is never requested.
  */
 async function detailsFor(
   ctx: SyncContext,
@@ -174,16 +177,16 @@ async function detailsFor(
   const first = await classify(ctx, messages);
   const bodies = new Map<string, MessageBody | null>();
   const detailed = new Map<string, NormalizedMessage>();
-  // A reply in a new conversation may be linked only by its headers: read them (never the body) for mail from
-  // an address this mailbox wrote to, or with the subject of a kept conversation (a reply from another address).
   const excluded = first.filter((c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work' && !c.report);
   const known = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, async (tx) => ({
+    since: await firstOutreachAt(tx, ctx.workspaceId, ctx.mailboxId),
     written: await writtenToByMailbox(
       tx,
       ctx.workspaceId,
       ctx.mailboxId,
       excluded.flatMap((c) => (c.meta.from ? [c.meta.from.address] : [])),
     ),
+    // A kept conversation the mailbox never submitted to (imported history) can still be answered.
     subjects: await conversationsBySubject(
       tx,
       ctx.workspaceId,
@@ -191,9 +194,13 @@ async function detailsFor(
       excluded.map((c) => subjectKey(c.meta.subject)),
     ),
   }));
+  const since = known.since;
   const answering = new Set(
     excluded.filter(
-      (c) => (c.meta.from && known.written.has(c.meta.from.address)) || known.subjects.has(subjectKey(c.meta.subject)),
+      (c) =>
+        (since !== null && c.meta.folder !== 'sent' && c.meta.receivedAt.getTime() >= since - 60_000) ||
+        (c.meta.from && known.written.has(c.meta.from.address)) ||
+        known.subjects.has(subjectKey(c.meta.subject)),
     ),
   );
   await mapLimit(

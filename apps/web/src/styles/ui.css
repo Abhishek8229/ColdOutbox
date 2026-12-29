@@ -887,6 +887,8 @@ p.badges {
 }
 .facts dt {
   color: var(--color-muted);
+  /* Terms can be imported file or column names with no break points. */
+  overflow-wrap: anywhere;
 }
 .facts dd {
   margin: 0;
@@ -1513,6 +1515,10 @@ th[aria-sort='descending'] .sort {
   display: grid;
   gap: var(--space-lg);
   padding: var(--space-lg);
+}
+/* Imported file names have no break points and must not widen the panel. */
+.drawer__body p {
+  overflow-wrap: anywhere;
 }
 .drawer__identity {
   display: flex;

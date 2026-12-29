@@ -936,6 +936,10 @@ fieldset.campaign-tools__panel {
   border: var(--rule-hair) solid var(--color-rule);
   border-radius: var(--radius-card);
 }
+/* A long address wraps instead of pushing the other columns out of view. */
+.sending-table tbody th {
+  overflow-wrap: anywhere;
+}
 .launch-panel__figures {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));

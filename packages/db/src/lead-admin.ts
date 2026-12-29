@@ -1,10 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
 import {
+  ADDITIONAL_NOTES_CELL_MAX,
   LEAD_TEXT_FIELDS,
   NO_PRIOR_OUTREACH,
+  PRESERVED_NOTE_KEY_PATTERN,
+  additionalNotesCells,
   counted,
   nameKey,
+  preservedNotes,
   type LeadTextField,
   type Priority,
 } from '@coldoutbox/core';
@@ -820,6 +824,34 @@ export interface ExportRow {
   domainCheckedAt: string | null;
   archived: boolean;
   createdAt: string;
+  /** Preserved note text from the lead's source records, oldest first. */
+  noteSources: { retained: Record<string, string> }[];
+}
+
+/** One aggregated JSON array per lead: the preserved-note values of its source rows, oldest first. */
+const preservedNoteRows = sql`
+  select jsonb_agg(jsonb_build_object('retained', p.notes) order by r.added_at, r.row_number, r.id)
+    from coldoutbox.lead_source_rows r
+   cross join lateral (select jsonb_object_agg(kv.key, kv.value) as notes from jsonb_each_text(r.retained) kv
+                        where kv.key ~ ${PRESERVED_NOTE_KEY_PATTERN}) p
+   where r.workspace_id = l.workspace_id and r.lead_id = l.id and p.notes is not null`;
+
+/**
+ * How many export columns the preserved notes of a selection need: at least one. Only leads with enough text to
+ * possibly need a second cell are read; the rest always fit the first.
+ */
+export async function exportNoteColumns(tx: Transaction, workspaceId: string, selection: Selection): Promise<number> {
+  const rows = await tx.execute<{ notes: string | null; sources: { retained: Record<string, string> }[] }>(sql`
+    select l.notes, n.sources from coldoutbox.leads l
+     cross join lateral (select (${preservedNoteRows}) as sources) n
+     where l.workspace_id = ${workspaceId} and ${selectedSql(workspaceId, selection)}
+       and octet_length(n.sources::text) > ${Math.floor(ADDITIONAL_NOTES_CELL_MAX / 2)}`);
+  let columns = 1;
+  for (const row of rows.rows) {
+    const texts = preservedNotes(row.notes, row.sources).map((n) => n.text);
+    columns = Math.max(columns, additionalNotesCells(texts).length);
+  }
+  return columns;
 }
 
 /** Custom field labels used by the leads in a selection, for the export's header. */
@@ -880,7 +912,7 @@ export async function exportRows(
            to_char(l.prior_follow_up_2_on, 'YYYY-MM-DD') as prior_follow_up_2_on,
            l.company_match, l.is_shared, l.is_disposable, d.domain_state, d.mail_route,
            d.checked_at::text as domain_checked_at, l.archived_at is not null as archived, l.created_at::text as created_at,
-           l.id as lead_id
+           l.id as lead_id, coalesce((${preservedNoteRows}), '[]') as note_sources
       from coldoutbox.leads l
       left join coldoutbox.lead_stages st on st.workspace_id = l.workspace_id and st.id = l.stage_id
       left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
@@ -915,6 +947,7 @@ export async function exportRows(
     domainCheckedAt: r.domain_checked_at as string | null,
     archived: r.archived as boolean,
     createdAt: r.created_at as string,
+    noteSources: r.note_sources as ExportRow['noteSources'],
     cursor: { createdAt: r.created_at as string, id: r.lead_id as string },
   }));
 }

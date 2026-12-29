@@ -49,8 +49,10 @@ export const HOLD_TEXT: Record<HoldReason, { label: string; explanation: string;
   },
   out_of_office: {
     label: 'Out of office',
-    explanation: 'The person sent an automatic absence reply. Reminders wait until they are back.',
-    action: 'The hold ends by itself after the return date it stated. Without a date, release it by hand.',
+    explanation:
+      'An automatic reply said this person is away, or did not make clear who is away. Reminders wait until they are back.',
+    action:
+      'The hold ends by itself after the return date it stated. Without a date, read the reply and release it by hand.',
   },
   opt_out_review: {
     label: 'Possible stop request',

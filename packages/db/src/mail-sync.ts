@@ -588,6 +588,7 @@ export async function filledMessage(
   providerThreadId: string;
   conversationId: string;
   fromAddress: string | null;
+  fromName: string | null;
   subject: string;
   receivedAt: Date;
   inReplyTo: string | null;
@@ -600,6 +601,7 @@ export async function filledMessage(
     provider_thread_id: string;
     conversation_id: string;
     from_address: string | null;
+    from_name: string | null;
     subject: string;
     received_at: string;
     in_reply_to: string | null;
@@ -607,7 +609,7 @@ export async function filledMessage(
     lead_ids: string[];
     linked_addresses: string[];
   }>(sql`
-    select m.provider_message_id, m.provider_thread_id, m.conversation_id, m.from_address, m.subject,
+    select m.provider_message_id, m.provider_thread_id, m.conversation_id, m.from_address, m.from_name, m.subject,
            m.received_at::text as received_at, m.in_reply_to, m.reference_ids,
            array(select cl.lead_id::text from coldoutbox.conversation_leads cl
                   where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id) as lead_ids,
@@ -626,6 +628,7 @@ export async function filledMessage(
         providerThreadId: r.provider_thread_id,
         conversationId: r.conversation_id,
         fromAddress: r.from_address,
+        fromName: r.from_name,
         subject: r.subject,
         receivedAt: new Date(r.received_at),
         inReplyTo: r.in_reply_to,
@@ -634,6 +637,30 @@ export async function filledMessage(
         linkedAddresses: r.linked_addresses,
       }
     : null;
+}
+
+/** The names of the leads with these addresses or IDs, for reading who an automatic reply is about. */
+export async function leadNames(
+  tx: Transaction,
+  workspaceId: string,
+  input: { addresses?: readonly string[]; leadIds?: readonly string[] },
+): Promise<{ address: string; firstName: string | null; lastName: string | null; fullName: string | null }[]> {
+  const rows = await tx.execute<{
+    email_key: string;
+    first_name: string | null;
+    last_name: string | null;
+    full_name: string | null;
+  }>(sql`
+    select email_key, first_name, last_name, full_name from coldoutbox.leads
+     where workspace_id = ${workspaceId}
+       and (email_key = any(${sql.param([...(input.addresses ?? [])])}::text[])
+         or id = any(${sql.param([...(input.leadIds ?? [])])}::uuid[]))`);
+  return rows.rows.map((r) => ({
+    address: r.email_key,
+    firstName: r.first_name,
+    lastName: r.last_name,
+    fullName: r.full_name,
+  }));
 }
 
 /** Label a kept message as automated, so it is never read as a person's reply. */
@@ -717,6 +744,35 @@ export async function saveFolderPosition(
       resets = resets + ${position.reset ? 1 : 0},
       last_synced_at = case when ${position.nextLink === null && !position.reset} then now() else last_synced_at end
      where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and folder_id = ${folderId}`);
+}
+
+/**
+ * Leads of the messages this mailbox submitted, by Message-ID. A reply can be synced before the Sent copy of the
+ * message it answers, or the copy may be gone: the send record still says whom it was written to.
+ */
+export async function leadsByOutreachMessageIds(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  messageIds: string[],
+): Promise<Map<string, string[]>> {
+  if (messageIds.length === 0) return new Map();
+  const rows = await tx.execute<{ internet_message_id: string; lead_ids: string[] }>(sql`
+    select internet_message_id, array_agg(distinct lead_id) as lead_ids from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and submitted_at is not null
+       and lead_id is not null and internet_message_id = any(${sql.param(messageIds)}::text[])
+     group by internet_message_id`);
+  return new Map(rows.rows.map((r) => [r.internet_message_id, r.lead_ids]));
+}
+
+/** When this mailbox first handed outreach to the provider, or null. Nothing received earlier can answer it. */
+export async function firstOutreachAt(tx: Transaction, workspaceId: string, mailboxId: string): Promise<number | null> {
+  const rows = await tx.execute<{ since: string | null }>(sql`
+    select min(submitted_at)::text as since from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and submitted_at is not null
+       and kind in ('campaign', 'manual', 'reply')`);
+  const since = rows.rows[0]?.since;
+  return since ? Date.parse(since) : null;
 }
 
 /**

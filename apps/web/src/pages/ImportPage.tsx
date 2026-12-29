@@ -5,6 +5,7 @@ import type { ColumnMappingInput, ImportDetail, ImportPreview } from '@coldoutbo
 import {
   IMPORT_TARGETS,
   ROW_FLAG_TEXT,
+  SHARED_TARGETS,
   ROW_OUTCOME_TEXT,
   TARGETS,
   summarizeMapping,
@@ -508,7 +509,9 @@ function ReviewImport({
   }, [detail.mappingVersion, detail.mapping, detail.retainUnmapped]);
 
   const dirty = JSON.stringify(draft) !== JSON.stringify(detail.mapping) || retain !== detail.retainUnmapped;
-  const taken = new Set(draft.map((m) => m.target).filter((t) => t !== 'ignore' && t !== 'custom'));
+  const taken = new Set(
+    draft.map((m) => m.target).filter((t) => t !== 'ignore' && t !== 'custom' && !SHARED_TARGETS.has(t)),
+  );
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [colFilter, setColFilter] = useState<'all' | 'extra' | 'discarded' | 'review'>('all');
   const summary = summarizeMapping(draft);
@@ -1259,7 +1262,8 @@ function PreviewBody({
         <div className="notice notice--warn" role="note">
           <p>
             <strong>Some information will be shortened or left out.</strong> Values over ColdOutbox’s limits are cut to
-            fit, except that notes are appended whole or not at all.
+            fit, except that notes are appended whole or not at all. A note too long for the Notes field is kept whole
+            under Additional imported notes on the lead.
           </p>
           <ul className="plain-list">
             {preview.shortened.map((s) => (
@@ -1272,7 +1276,8 @@ function PreviewBody({
                 {s.field === 'notes' ? (
                   <>
                     {s.label}: not appended for {plural(s.count, 'row')} (the lead’s notes would pass 10,000
-                    characters). The lead’s notes stay unchanged and the new note is kept with its source record.
+                    characters). The lead’s notes stay unchanged and the new note is kept under Additional imported
+                    notes.
                   </>
                 ) : (
                   <>

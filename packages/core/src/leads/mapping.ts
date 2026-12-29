@@ -61,6 +61,8 @@ for (const target of IMPORT_TARGETS) {
 function guess(header: string): { target: ImportTarget; confidence: 'exact' | 'likely' } | null {
   const key = headerKey(header);
   if (key === '') return null;
+  // "Additional imported notes (2)": a long export splits them over numbered columns.
+  if (/^additional imported notes \d+$/.test(key)) return { target: 'additionalNotes', confidence: 'exact' };
   const exact = EXACT.get(key);
   if (exact) return { target: exact, confidence: 'exact' };
   const loose = COMPACT.get(compact(key));
@@ -121,6 +123,9 @@ function uniqueLabels(labels: (string | null)[]): (string | null)[] {
   });
 }
 
+/** Targets that several columns may fill; their values are joined, not chosen between. */
+export const SHARED_TARGETS: ReadonlySet<ImportTarget> = new Set(['additionalNotes']);
+
 /**
  * Suggest a destination for every column. Each target is suggested once: when
  * two columns look like the same field, the earlier exact match wins and the
@@ -152,7 +157,7 @@ export function suggestMapping(
   const extra = uniqueLabels(
     headers.map((header, index) => {
       const g = guesses[index];
-      return !g || taken.get(g.target) !== index ? extraLabelFor(header) : null;
+      return !g || (!SHARED_TARGETS.has(g.target) && taken.get(g.target) !== index) ? extraLabelFor(header) : null;
     }),
   );
   return headers.map((header, index) => {
@@ -173,7 +178,7 @@ export function suggestMapping(
         reason: 'No standard field matches.',
       };
     }
-    if (taken.get(g.target) !== index) {
+    if (!SHARED_TARGETS.has(g.target) && taken.get(g.target) !== index) {
       const winner = headers[taken.get(g.target) ?? 0] ?? '';
       return {
         target: 'custom',
@@ -315,7 +320,7 @@ export function validateMapping(mapping: readonly ColumnMapping[], columnCount: 
   });
   if (!byTarget.has('email')) problems.push({ code: 'no_email' });
   for (const [target, columns] of byTarget) {
-    if (columns.length > 1) problems.push({ code: 'target_twice', target, columns });
+    if (columns.length > 1 && !SHARED_TARGETS.has(target)) problems.push({ code: 'target_twice', target, columns });
   }
   for (const [label, n] of labels) if (n > 1) problems.push({ code: 'custom_label_twice', label });
   if (custom > MAX_CUSTOM_FIELDS) problems.push({ code: 'too_many_custom' });

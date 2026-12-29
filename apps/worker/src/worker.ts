@@ -264,6 +264,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
                 ? (config.PUBLIC_ORIGIN ?? null)
                 : null,
             sync: mailDeps,
+            domainChecks: config.DOMAIN_CHECKS !== 'off',
           },
           config.DISPATCH_SECONDS,
         );

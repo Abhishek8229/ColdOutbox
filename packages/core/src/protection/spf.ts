@@ -1,4 +1,17 @@
 import type { MailProvider } from '../mail/sync.ts';
+import {
+  EVERYONE,
+  NONE,
+  addressesOnly,
+  block,
+  everyOf,
+  intersect,
+  isEmpty,
+  named,
+  subtract,
+  union,
+  type AddressSet,
+} from './spf-addresses.ts';
 import type { MxLookup, TxtLookup } from './domain-health.ts';
 
 /**
@@ -8,6 +21,11 @@ import type { MxLookup, TxtLookup } from './domain-health.ts';
  * nothing: every term in order, into every include, stopping at "all". No sender needs more. For each
  * connected provider the lookups needed before its include can match are counted separately, so a
  * record that only fails for other senders is not reported as failing that provider's mail.
+ *
+ * Whether a provider's mail passes is decided the way a receiver decides it: the first term that
+ * matches the sending address (RFC 7208 4.6.2). Every term is compared with the ranges the provider's
+ * own record lists, so an ip4, ip6, a, mx or exists term ahead of the include counts. A term whose
+ * addresses are not known leaves the answer open; it never counts as authorized or rejected.
  *
  * A receiver asks for A or AAAA according to the sending server's address, which is not known in
  * advance, so both are read and empty answers are counted for each.
@@ -19,19 +37,25 @@ import type { MxLookup, TxtLookup } from './domain-health.ts';
 export const SPF_LOOKUP_LIMIT = 10;
 export const SPF_VOID_LIMIT = 2;
 const SPF_MX_LIMIT = 10;
+/** ip4 and ip6 terms compared with other addresses; later ones are treated as unknown. */
+const MAX_ADDRESS_TERMS = 1_000;
 /** Counting stops here; far past the limit, more detail helps nobody. */
 const MAX_TERMS = 30;
 const MAX_QUERIES = 40;
 const DEADLINE_MS = 20_000;
 
 export type SpfAddressLookup =
-  { kind: 'found' } | { kind: 'no_records' } | { kind: 'not_found' } | { kind: 'failed'; code: string };
+  /** Without `addresses`, which senders an "a" or "mx" term matches is unknown. */
+  | { kind: 'found'; addresses?: string[] }
+  | { kind: 'no_records' }
+  | { kind: 'not_found' }
+  | { kind: 'failed'; code: string };
 
 export interface SpfResolver {
   txt(name: string): Promise<TxtLookup>;
   mx(domain: string): Promise<MxLookup>;
-  /** One record type only: A for 4, AAAA for 6. */
-  address(domain: string, family: 4 | 6): Promise<SpfAddressLookup>;
+  /** One record type only: A for 4, AAAA for 6. `list` asks for the addresses themselves. */
+  address(domain: string, family: 4 | 6, list?: boolean): Promise<SpfAddressLookup>;
 }
 
 export const SPF_PROVIDER: Record<MailProvider, { include: string; label: string }> = {
@@ -96,10 +120,14 @@ export interface SpfAnalysis {
   voidLookups: number;
   voidByFamily: { ipv4: number; ipv6: number };
   includes: SpfInclude[];
-  /** Providers the record lets pass, directly or through other records. */
+  /** Providers whose mail the record lets pass, from every address their own record lists. */
   providers: SpfProviderPath[];
-  /** Providers whose mail a "-", "~" or "?" include matches first, so nothing later can let it pass. */
+  /** Providers whose mail a "-", "~" or "?" term matches first from every one of those addresses. */
   rejected: MailProvider[];
+  /** The include is there, but such a term matches some of the provider's addresses first. */
+  partial: SpfProviderPath[];
+  /** The include is there, but whether an earlier term rejects the mail is not known. */
+  undetermined: SpfProviderPath[];
   /** In the order a receiver would meet them. */
   issues: SpfIssue[];
   usesPtr: boolean;
@@ -115,6 +143,9 @@ export interface SpfDirective {
   mechanism: Mechanism;
   /** The domain or address named, lower-cased without a trailing dot, or null for the current domain. */
   target: string | null;
+  /** Bits of an IPv4 or IPv6 address that have to match, where the term says. */
+  prefix4?: number;
+  prefix6?: number;
 }
 
 export interface SpfRecord {
@@ -164,28 +195,37 @@ function directive(term: string): SpfDirective | null {
   const qualifier = (m[1] ?? '+') as SpfDirective['qualifier'];
   const mechanism = (m[2] ?? '').toLowerCase() as Mechanism;
   const rest = m[3] ?? '';
-  const made = (target: string | null): SpfDirective => ({ qualifier, mechanism, target });
+  const made = (target: string | null, prefix4?: string, prefix6?: string): SpfDirective => ({
+    qualifier,
+    mechanism,
+    target,
+    ...(prefix4 === undefined ? {} : { prefix4: Number(prefix4) }),
+    ...(prefix6 === undefined ? {} : { prefix6: Number(prefix6) }),
+  });
   if (mechanism === 'all') return rest === '' ? made(null) : null;
   if (mechanism === 'ip4') {
     const ip = /^:([^/]+)(?:\/(\d{1,2}))?$/.exec(rest);
-    return ip && isIpv4(ip[1] ?? '') && within(ip[2], 32) ? made(ip[1] ?? '') : null;
+    return ip && isIpv4(ip[1] ?? '') && within(ip[2], 32) ? made(ip[1] ?? '', ip[2]) : null;
   }
   if (mechanism === 'ip6') {
     const ip = /^:([^/]+)(?:\/(\d{1,3}))?$/.exec(rest);
-    return ip && isIpv6(ip[1] ?? '') && within(ip[2], 128) ? made((ip[1] ?? '').toLowerCase()) : null;
+    return ip && isIpv6(ip[1] ?? '') && within(ip[2], 128) ? made((ip[1] ?? '').toLowerCase(), undefined, ip[2]) : null;
   }
   let spec = rest;
+  let prefix4: string | undefined;
+  let prefix6: string | undefined;
   if (mechanism === 'a' || mechanism === 'mx') {
     const cidr = /(?:\/(\d{1,2}))?(?:\/\/(\d{1,3}))?$/.exec(spec);
     if (cidr && cidr[0] !== '') {
       if (!within(cidr[1], 32) || !within(cidr[2], 128)) return null;
       spec = spec.slice(0, cidr.index);
+      [, prefix4, prefix6] = cidr;
     }
   }
-  if (spec === '') return mechanism === 'include' || mechanism === 'exists' ? null : made(null);
+  if (spec === '') return mechanism === 'include' || mechanism === 'exists' ? null : made(null, prefix4, prefix6);
   if (!spec.startsWith(':')) return null;
   const target = domainSpec(spec.slice(1));
-  return target === null ? null : made(target);
+  return target === null ? null : made(target, prefix4, prefix6);
 }
 
 export function parseSpf(text: string): SpfRecord {
@@ -224,10 +264,34 @@ type Family = (typeof FAMILIES)[number];
 type Addresses = Record<Family, SpfAddressLookup | null>;
 
 /**
- * What a record does with a provider's own mail: the first term that matches it decides
- * (RFC 7208 4.6.2). `path` is null when "all" was that term.
+ * The include or "all" that decides for a provider's mail, and how it was reached. `path` is null when
+ * "all" was that term. Address terms are weighed separately, in `Reach`.
  */
 type Verdicts = Map<MailProvider, { qualifier: SpfDirective['qualifier']; path: SpfProviderPath | null }>;
+
+/** The senders a record can pass, and those it can end otherwise for. An unknown one is in both. */
+interface Reach {
+  pass: AddressSet;
+  other: AddressSet;
+}
+interface Followed {
+  verdicts: Verdicts;
+  reach: Reach;
+}
+/** The senders a term certainly matches, and those it may match. */
+interface Match {
+  sure: AddressSet;
+  maybe: AddressSet;
+}
+const UNREAD: Reach = { pass: EVERYONE, other: EVERYONE };
+const NEUTRAL: Reach = { pass: NONE, other: EVERYONE };
+const exactly = (set: AddressSet): Match => ({ sure: set, maybe: set });
+const UNKNOWN_MATCH: Match = { sure: NONE, maybe: EVERYONE };
+/** A term naming addresses certainly matches those; a provider held by name, only perhaps. */
+const byAddress = (sure: AddressSet, unknown: AddressSet = NONE): Match => {
+  const maybe = union(sure, unknown);
+  return { sure, maybe: isEmpty(maybe) ? NONE : { ...maybe, named: EVERYONE.named } };
+};
 
 /** DNS names and terms are untrusted text: printable characters only, bounded. */
 const shown = (v: string) => v.replace(/[^\x21-\x7e]/g, '').slice(0, 120);
@@ -254,6 +318,8 @@ export async function analyseSpf(
     includes: [],
     providers: [],
     rejected: [],
+    partial: [],
+    undetermined: [],
     issues: [],
     usesPtr: false,
   };
@@ -331,9 +397,9 @@ export async function analyseSpf(
 
   /** A and AAAA for one name. A name that does not exist or cannot be read is not asked twice. */
   const addresses = async (name: string): Promise<Addresses> => {
-    const v4 = await query(`a:${name}`, () => dns.address(name, 4));
+    const v4 = await query(`a:${name}`, () => dns.address(name, 4, true));
     if (v4 === null || v4.kind === 'failed' || v4.kind === 'not_found') return { ipv4: v4, ipv6: v4 };
-    return { ipv4: v4, ipv6: await query(`aaaa:${name}`, () => dns.address(name, 6)) };
+    return { ipv4: v4, ipv6: await query(`aaaa:${name}`, () => dns.address(name, 6, true)) };
   };
   /** Report what did not finish, count the empty answers and say for which IP versions there were any. */
   const judge = (name: string, answers: Addresses) => {
@@ -349,19 +415,43 @@ export async function analyseSpf(
     }
     return empty;
   };
-  const addressOf = async (name: string) => {
-    const empty = judge(name, await addresses(name));
+  /** The senders inside the addresses found, at the term's prefix lengths. */
+  const matched = (found: readonly Addresses[], d: SpfDirective): Match => {
+    const sure: AddressSet[] = [];
+    const unknown: AddressSet[] = [];
+    for (const answers of found) {
+      for (const family of FAMILIES) {
+        const answer = answers[family];
+        if (answer?.kind === 'not_found' || answer?.kind === 'no_records') continue;
+        const blocks = (answer?.kind === 'found' ? (answer.addresses ?? []) : []).map((a) =>
+          block(a, a.includes(':') ? (d.prefix6 ?? 128) : (d.prefix4 ?? 32)),
+        );
+        if (blocks.length === 0 || blocks.includes(null)) unknown.push(everyOf(family));
+        else sure.push(...(blocks as AddressSet[]));
+      }
+    }
+    return byAddress(union(...sure), union(...unknown));
+  };
+  const addressOf = async (name: string, d: SpfDirective) => {
+    const answers = await addresses(name);
+    const empty = judge(name, answers);
     for (const family of FAMILIES) if (empty[family]) emptyTerm(family, name);
+    return matched([answers], d);
   };
   /** "exists" asks for A records whichever IP version the sender uses (RFC 7208 5.7). */
-  const existenceOf = async (name: string) => {
-    const answer = await query(`a:${name}`, () => dns.address(name, 4));
+  const existenceOf = async (name: string): Promise<Match> => {
+    const answer = await query(`a:${name}`, () => dns.address(name, 4, true));
     if (answer === null) stop();
     else if (answer.kind === 'failed') failed(shown(name), answer.code);
-    else if (answer.kind !== 'found') nothing(name);
+    else if (answer.kind === 'found') return exactly(EVERYONE);
+    else {
+      nothing(name);
+      return exactly(NONE);
+    }
+    return UNKNOWN_MATCH;
   };
   /** The address records of each server an MX answer names, read together. */
-  const serverAddresses = async (name: string, hosts: string[]) => {
+  const serverAddresses = async (name: string, hosts: string[], d: SpfDirective) => {
     const names = [...new Set(hosts.map((h) => h.toLowerCase().replace(/\.$/, '')).filter(Boolean))];
     const answers = await Promise.all(names.map(addresses));
     const allEmpty = { ipv4: names.length > 0, ipv6: names.length > 0 };
@@ -371,13 +461,17 @@ export async function analyseSpf(
       for (const family of FAMILIES) allEmpty[family] &&= empty[family];
     }
     for (const family of FAMILIES) if (allEmpty[family]) emptyTerm(family, name);
+    return matched(answers, d);
   };
-  const mailServersOf = async (name: string) => {
+  const mailServersOf = async (name: string, d: SpfDirective): Promise<Match> => {
     const answer = await query(`mx:${name}`, () => dns.mx(name));
     if (answer === null) stop();
     else if (answer.kind === 'failed') failed(name, answer.code);
-    else if (answer.kind === 'not_found' || answer.kind === 'no_records') nothing(name);
-    else if (answer.kind === 'mx') {
+    else if (answer.kind === 'not_found' || answer.kind === 'no_records') {
+      nothing(name);
+      return exactly(NONE);
+    } else if (answer.kind === 'null_mx') return exactly(NONE);
+    else {
       const found = answer.count ?? answer.hosts.length;
       if (found > SPF_MX_LIMIT)
         problem(
@@ -387,9 +481,22 @@ export async function analyseSpf(
           'Replace the "mx" term with the sending addresses themselves (ip4 or ip6).',
         );
       // Past the lookup limit a receiver has already stopped, so no more addresses are read.
-      else if (out.lookups <= SPF_LOOKUP_LIMIT) await serverAddresses(name, answer.hosts);
+      else if (out.lookups <= SPF_LOOKUP_LIMIT) return serverAddresses(name, answer.hosts, d);
     }
+    return UNKNOWN_MATCH;
   };
+
+  let addressTerms = 0;
+  const literal = (d: SpfDirective): Match => {
+    addressTerms += 1;
+    const set =
+      addressTerms > MAX_ADDRESS_TERMS
+        ? null
+        : block(d.target ?? '', d.mechanism === 'ip4' ? (d.prefix4 ?? 32) : (d.prefix6 ?? 128));
+    return set ? byAddress(set) : UNKNOWN_MATCH;
+  };
+  /** The addresses each provider's own record lists, and whether that record was read completely. */
+  const listed = new Map<MailProvider, { ranges: AddressSet; complete: boolean }>();
 
   const count = (): boolean => {
     if (out.lookups >= MAX_TERMS) {
@@ -406,7 +513,8 @@ export async function analyseSpf(
   };
 
   /**
-   * Follow an include or redirect and return what the record there does with each provider's mail.
+   * Follow an include or redirect and return what the record there does with each provider's mail
+   * and with sending addresses.
    * `passes`: a match inside it still passes the sender.
    */
   const follow = async (
@@ -414,12 +522,14 @@ export async function analyseSpf(
     via: SpfInclude['via'],
     stack: string[],
     passes: boolean,
-  ): Promise<Verdicts> => {
+  ): Promise<Followed> => {
     const verdicts: Verdicts = new Map();
+    /** Stays unknown unless the record there is read. */
+    const got: Followed = { verdicts, reach: UNREAD };
     const name = shown(target);
     const term = via === 'include' ? `include:${name}` : `redirect=${name}`;
     const from = shown(stack.at(-1) ?? top);
-    if (!count()) return verdicts;
+    if (!count()) return got;
     const node: SpfInclude = { domain: name, via, depth: stack.length, lookups: 1 };
     out.includes.push(node);
     const before = out.lookups;
@@ -437,7 +547,7 @@ export async function analyseSpf(
           `${term} in ${from} depends on who is sending, so it cannot be checked in advance.`,
           'Check with a test message that SPF passes.',
         );
-        return verdicts;
+        return got;
       }
       if (stack.includes(target)) {
         out.circular = true;
@@ -447,16 +557,16 @@ export async function analyseSpf(
           `${term} in ${from} leads back to a record already being read, so receivers never finish and report an error.`,
           `Remove ${term} from ${from}.`,
         );
-        return verdicts;
+        return got;
       }
       const answer = await query(`txt:${target}`, () => dns.txt(target));
       if (answer === null) {
         stop();
-        return verdicts;
+        return got;
       }
       if (answer.kind === 'failed') {
         failed(name, answer.code);
-        return verdicts;
+        return got;
       }
       const found = answer.kind === 'found' ? answer.records.filter(isSpfText) : [];
       if (answer.kind !== 'found') nothing(name);
@@ -472,7 +582,7 @@ export async function analyseSpf(
           `Remove ${term} from ${from}, or correct the name with the service it belongs to.`,
         );
         certain();
-        return verdicts;
+        return got;
       }
       if (found.length > 1) {
         problem(
@@ -482,13 +592,26 @@ export async function analyseSpf(
           `The owner of ${name} must merge them. Until then, remove ${term} from ${from}.`,
         );
         certain();
-        return verdicts;
+        return got;
       }
       const inner = await evaluate(found[0] ?? '', [...stack, target], passes);
       if (inner === null) certain();
-      else decide(verdicts, inner);
-      return verdicts;
+      else {
+        decide(verdicts, inner.verdicts);
+        got.reach = inner.reach;
+      }
+      return got;
     } finally {
+      if (provider) {
+        const { pass, other } = got.reach;
+        const before = listed.get(provider);
+        listed.set(provider, {
+          ranges: union(before?.ranges ?? NONE, addressesOnly(subtract(pass, other))),
+          complete: (before?.complete ?? true) && isEmpty(addressesOnly(intersect(pass, other))),
+        });
+        // The provider's include matches its own mail by definition.
+        got.reach = { pass: union(pass, named(provider)), other: subtract(other, named(provider)) };
+      }
       node.lookups = out.lookups - before + 1;
       if (path) {
         path.max = out.lookups;
@@ -498,7 +621,7 @@ export async function analyseSpf(
   };
 
   /** Null when the record is rejected for its syntax. */
-  const evaluate = async (text: string, stack: string[], passes: boolean): Promise<Verdicts | null> => {
+  const evaluate = async (text: string, stack: string[], passes: boolean): Promise<Followed | null> => {
     const verdicts: Verdicts = new Map();
     const here = stack.at(-1) ?? top;
     const record = parseSpf(text);
@@ -512,8 +635,22 @@ export async function analyseSpf(
       );
       return null;
     }
+    const reach: Reach = { pass: NONE, other: NONE };
+    /** Senders no term has certainly matched yet. */
+    let open = EVERYONE;
+    const apply = ({ sure, maybe }: Match, qualifier: SpfDirective['qualifier']) => {
+      const side = qualifier === '+' ? 'pass' : 'other';
+      reach[side] = union(reach[side], intersect(open, maybe));
+      open = subtract(open, sure);
+    };
+    /** What happens to the senders still open: they take the result found elsewhere. */
+    const end = (rest: Reach): Followed => {
+      reach.pass = union(reach.pass, intersect(open, rest.pass));
+      reach.other = union(reach.other, intersect(open, rest.other));
+      return { verdicts, reach };
+    };
     for (const d of record.directives) {
-      if (stopped) return verdicts;
+      if (stopped) break;
       if (d.mechanism === 'all') {
         if (d.qualifier === '+' && stack.length > 1 && passes)
           problem(
@@ -523,36 +660,63 @@ export async function analyseSpf(
             `Remove the term that leads to ${shown(here)}.`,
           );
         for (const p of providers) if (!verdicts.has(p)) verdicts.set(p, { qualifier: d.qualifier, path: null });
+        apply(exactly(EVERYONE), d.qualifier);
         // Nothing after "all" is ever read.
         break;
       }
       const target = d.target ?? here;
       if (d.mechanism === 'include') {
         // An include matches only on a pass inside it; fail, softfail and neutral there mean "no match" (5.2).
-        for (const [provider, inner] of await follow(target, 'include', stack, passes && d.qualifier === '+'))
+        const { verdicts: within, reach: there } = await follow(
+          target,
+          'include',
+          stack,
+          passes && d.qualifier === '+',
+        );
+        for (const [provider, inner] of within)
           if (inner.qualifier === '+' && !verdicts.has(provider))
             verdicts.set(provider, { qualifier: d.qualifier, path: inner.path });
+        apply({ sure: subtract(there.pass, there.other), maybe: there.pass }, d.qualifier);
       } else if (d.mechanism === 'a' || d.mechanism === 'mx' || d.mechanism === 'exists' || d.mechanism === 'ptr') {
-        if (!count()) return verdicts;
+        if (!count()) break;
         // "ptr" and macros depend on the sender: they cost a lookup, but whether it finds anything is unknown.
+        let match = UNKNOWN_MATCH;
         if (d.mechanism === 'ptr') out.usesPtr = true;
-        else if (hasMacro(target)) continue;
-        else if (d.mechanism === 'mx') await mailServersOf(target);
-        // Past the lookup limit a receiver has already stopped, so no more addresses are read.
-        else if (out.lookups <= SPF_LOOKUP_LIMIT) await (d.mechanism === 'a' ? addressOf(target) : existenceOf(target));
-      }
+        else if (!hasMacro(target)) {
+          if (d.mechanism === 'mx') match = await mailServersOf(target, d);
+          // Past the lookup limit a receiver has already stopped, so no more addresses are read.
+          else if (out.lookups <= SPF_LOOKUP_LIMIT)
+            match = await (d.mechanism === 'a' ? addressOf(target, d) : existenceOf(target));
+        }
+        apply(match, d.qualifier);
+      } else apply(literal(d), d.qualifier);
     }
+    if (stopped) return end(UNREAD);
     // "redirect" is used only when the record has no "all" anywhere.
-    if (!stopped && record.redirect !== null && !record.directives.some((d) => d.mechanism === 'all'))
-      decide(verdicts, await follow(record.redirect, 'redirect', stack, passes));
-    return verdicts;
+    if (record.redirect === null || record.directives.some((d) => d.mechanism === 'all')) return end(NEUTRAL);
+    const next = await follow(record.redirect, 'redirect', stack, passes);
+    decide(verdicts, next.verdicts);
+    return end(next.reach);
   };
 
-  for (const [provider, { qualifier, path }] of (await evaluate(records[0] ?? '', [top], true)) ?? []) {
-    if (!path) continue;
-    if (qualifier === '+') out.providers.push(path);
-    // A record that could not be read before that term might already have let the mail pass.
-    else if (!out.issues.slice(0, path.issuesBefore).some(isSpfUnread)) out.rejected.push(provider);
+  /** How much of a provider's mail the record passes. Every sender is in `pass`, `other` or both. */
+  const coverage = (provider: MailProvider, { pass, other }: Reach) => {
+    const own = listed.get(provider);
+    // Without the provider's complete ranges, its addresses are also held by name.
+    const senders =
+      own?.complete === true && !isEmpty(own.ranges) ? own.ranges : union(own?.ranges ?? NONE, named(provider));
+    if (isEmpty(intersect(senders, other))) return 'all';
+    if (isEmpty(intersect(senders, pass))) return 'none';
+    return isEmpty(intersect(senders, subtract(other, pass))) ? 'unknown' : 'some';
+  };
+
+  const result = await evaluate(records[0] ?? '', [top], true);
+  for (const [provider, { path }] of result?.verdicts ?? []) {
+    if (!path || !result) continue;
+    const covered = coverage(provider, result.reach);
+    if (covered === 'all') out.providers.push(path);
+    else if (covered === 'none') out.rejected.push(provider);
+    else (covered === 'some' ? out.partial : out.undetermined).push(path);
   }
   out.providers.sort((a, b) => a.min - b.min);
 

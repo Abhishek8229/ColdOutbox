@@ -5,6 +5,7 @@ import {
   isDeliveryReportCandidate,
   isOutbound,
   matchMessage,
+  readAbsence,
   sealingContext,
   subjectKey,
   type AutoKind,
@@ -21,7 +22,9 @@ import {
   filledMessage,
   holdSyncLease,
   knownMessages,
+  leadNames,
   leadsByAddress,
+  leadsByOutreachMessageIds,
   manualSentMatches,
   outreachEvidence,
   mailboxAddresses,
@@ -152,6 +155,7 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
         ...new Set(messages.map((m) => m.providerThreadId)),
       ]),
       conversationByMessageId: await conversationsByMessageIds(tx, ctx.workspaceId, ctx.mailboxId, refs),
+      outreachByMessageId: await leadsByOutreachMessageIds(tx, ctx.workspaceId, ctx.mailboxId, refs),
       conversationsBySubject: await conversationsBySubject(tx, ctx.workspaceId, ctx.mailboxId, [
         ...new Set(messages.map((m) => subjectKey(m.subject))),
       ]),
@@ -323,7 +327,7 @@ export async function save(
     }
     const result = await persistMessages(tx, ctx.workspaceId, ctx.mailboxId, items);
     kept = result.saved;
-    await recordSignals(ctx, tx, classified, signals, own);
+    await recordSignals(ctx, tx, classified, signals, own, bodies);
     // Subject-only possibilities, including conversations this same batch just started: held for review.
     const leftovers = classified.filter(
       (c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work' && !c.report,
@@ -385,7 +389,7 @@ function autoKindOf(signal: MessageSignal | undefined): AutoKind | null {
 type SignalSource = Pick<Classified, 'decision'> & {
   meta: Pick<
     NormalizedMessage,
-    'providerMessageId' | 'providerThreadId' | 'inReplyTo' | 'references' | 'from' | 'receivedAt'
+    'providerMessageId' | 'providerThreadId' | 'inReplyTo' | 'references' | 'from' | 'subject' | 'receivedAt'
   >;
 };
 
@@ -407,7 +411,7 @@ export async function recordFilledSignal(
     providerThreadId: stored.providerThreadId,
     inReplyTo: stored.inReplyTo,
     references: stored.references,
-    from: stored.fromAddress ? { address: stored.fromAddress, name: null } : null,
+    from: stored.fromAddress ? { address: stored.fromAddress, name: stored.fromName } : null,
     subject: stored.subject,
     receivedAt: stored.receivedAt,
     autoHeaders: fetched.autoHeaders ?? null,
@@ -435,7 +439,43 @@ export async function recordFilledSignal(
     conversationId: stored.conversationId,
     leadIds: stored.leadIds,
   };
-  await recordSignals(ctx, tx, [{ meta, decision }], new Map([[meta.providerMessageId, signal]]), own);
+  await recordSignals(
+    ctx,
+    tx,
+    [{ meta, decision }],
+    new Map([[meta.providerMessageId, signal]]),
+    own,
+    new Map([[meta.providerMessageId, { text: fetched.text ?? '' }]]),
+    stored.linkedAddresses,
+  );
+}
+
+/**
+ * The addresses written to that a message from another address is about: the leads a person linked it to, else
+ * those it answers by thread or reply headers, else those of its conversation. None when it is from one of them.
+ */
+async function writtenToAbout(
+  ctx: SyncContext,
+  tx: Transaction,
+  c: SignalSource,
+  sender: string,
+  own: ReadonlySet<string>,
+  linked: string[],
+): Promise<string[]> {
+  if (c.decision.kind !== 'include') return [];
+  let found = linked;
+  if (found.length === 0)
+    found = await recipientsAnswered(tx, ctx.workspaceId, ctx.mailboxId, {
+      threadId: c.meta.providerThreadId,
+      messageIds: [c.meta.inReplyTo, ...c.meta.references].filter((r): r is string => !!r),
+    });
+  if (found.length === 0)
+    found = (await leadNames(tx, ctx.workspaceId, { leadIds: c.decision.leadIds })).map((l) => l.address);
+  if (found.includes(sender)) return [];
+  const written = await writtenToByMailbox(tx, ctx.workspaceId, ctx.mailboxId, found);
+  // A linked conversation may have been written to from another mailbox; a person tied it to these people.
+  const about = written.size > 0 ? [...written] : linked.length > 0 ? linked : found;
+  return about.filter((r) => !own.has(r));
 }
 
 /**
@@ -449,6 +489,8 @@ async function recordSignals(
   classified: SignalSource[],
   signals: Map<string, MessageSignal>,
   own: ReadonlySet<string>,
+  bodies: ReadonlyMap<string, { text: string } | null>,
+  linked: string[] = [],
 ): Promise<void> {
   for (const c of classified) {
     const signal = signals.get(c.meta.providerMessageId);
@@ -496,13 +538,38 @@ async function recordSignals(
     }
     const sender = c.meta.from?.address;
     if (!sender || own.has(sender) || c.decision.kind !== 'include') continue;
-    if (signal.kind === 'out_of_office') {
+    if (signal.kind === 'out_of_office' || signal.kind === 'auto_reply') {
+      // An assistant's or colleague's reply may be about the person written to, who is then protected too.
+      const about = await writtenToAbout(ctx, tx, c, sender, own, linked);
+      const people = await leadNames(tx, ctx.workspaceId, { addresses: about });
+      let senderAway = signal.kind === 'out_of_office';
+      for (const address of about) {
+        const reading = readAbsence(
+          {
+            signal: signal.kind,
+            senderName: c.meta.from?.name ?? null,
+            subject: c.meta.subject,
+            body: bodies.get(c.meta.providerMessageId)?.text ?? null,
+            receivedAt: c.meta.receivedAt,
+          },
+          people.find((p) => p.address === address) ?? { address, firstName: null, lastName: null, fullName: null },
+        );
+        if (reading.recipient === 'no') continue;
+        // Without a date the hold waits for a person, which is also the review when it is unclear who is away.
+        await recordSignal(tx, ctx.workspaceId, {
+          ...base,
+          signal: { kind: 'out_of_office', recipient: address, returnOn: reading.returnOn },
+        });
+        // Their absence, not the sender's: the sender is not held with their dates.
+        if (reading.recipient === 'absent' && !reading.senderAway) senderAway = false;
+      }
       await recordSignal(tx, ctx.workspaceId, {
         ...base,
-        signal: { kind: 'out_of_office', recipient: sender, returnOn: signal.returnOn },
+        signal:
+          senderAway && signal.kind === 'out_of_office'
+            ? { kind: 'out_of_office', recipient: sender, returnOn: signal.returnOn }
+            : { kind: 'auto_reply', recipient: sender },
       });
-    } else if (signal.kind === 'auto_reply') {
-      await recordSignal(tx, ctx.workspaceId, { ...base, signal: { kind: 'auto_reply', recipient: sender } });
     } else {
       await recordSignal(tx, ctx.workspaceId, {
         ...base,

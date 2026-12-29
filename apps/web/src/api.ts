@@ -145,6 +145,8 @@ import {
   writingPage,
   outreachResumeResult,
   outreachResumeView,
+  restoreReleaseResult,
+  restoreReviewView,
   type EmailStructureInput,
 } from '@coldoutbox/contracts';
 
@@ -886,6 +888,17 @@ export const resolveMessage = (workspaceId: string, intentId: string, outcome: '
   request(`/workspaces/${workspaceId}/sending/intents/${intentId}/resolve`, queuedIntent, {
     method: 'POST',
     body: json({ outcome, note }),
+  });
+export const getRestoreReview = (workspaceId: string, campaignId: string, page: number) =>
+  request(
+    `/workspaces/${workspaceId}/campaigns/${campaignId}/sending/restore-release${page > 1 ? `?page=${String(page)}` : ''}`,
+    restoreReviewView,
+  );
+/** Release exactly these reviewed steps held after a restore; repeated requests release nothing twice. */
+export const releaseRestored = (workspaceId: string, campaignId: string, intentIds: string[]) =>
+  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/sending/restore-release`, restoreReleaseResult, {
+    method: 'POST',
+    body: json({ intentIds, confirm: true }),
   });
 export const getNotifications = (workspaceId: string, all = false) =>
   request(`/workspaces/${workspaceId}/notifications${all ? '?all=1' : ''}`, notificationList);

@@ -1368,7 +1368,48 @@ export async function heldCampaignIntents(tx: Transaction, workspaceId: string, 
   }));
 }
 
-/** Refresh an unsent, held step with the newly approved version and put it back on the schedule. */
+/**
+ * Every step of the campaign that has not been handed over, held or still on its way, with the version it
+ * carries: what applying approvals may replace.
+ */
+export async function unsentCampaignIntents(tx: Transaction, workspaceId: string, campaignId: string) {
+  const rows = await tx.execute<
+    Pick<
+      IntentDbRow,
+      'id' | 'lead_id' | 'step' | 'mailbox_id' | 'due_at' | 'pre_submit_failures' | 'status' | 'fingerprint'
+    >
+  >(sql`
+    select id, lead_id, step, mailbox_id, due_at::text as due_at, pre_submit_failures, status, fingerprint
+      from coldoutbox.send_intents
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and kind = 'campaign'
+       and status in ('waiting', 'scheduled', 'held') and submitted_at is null
+       and reason is distinct from 'restored_from_backup'`);
+  return rows.rows.map((r) => ({
+    id: r.id,
+    leadId: r.lead_id,
+    step: r.step,
+    mailboxId: r.mailbox_id,
+    dueAt: iso(r.due_at),
+    preSubmitFailures: r.pre_submit_failures,
+    status: r.status,
+    fingerprint: r.fingerprint,
+  }));
+}
+
+/** Put the newly approved version on a step that stays as it is on the schedule: only the text changes. */
+export async function replaceIntentText(
+  tx: Transaction,
+  input: { workspaceId: string; intentId: string; subject: string; body: string; fingerprint: string },
+): Promise<boolean> {
+  const res = await tx.execute(sql`
+    update coldoutbox.send_intents
+       set subject = ${input.subject}, body = ${input.body}, fingerprint = ${input.fingerprint}, updated_at = now()
+     where workspace_id = ${input.workspaceId} and id = ${input.intentId} and status in ('waiting', 'scheduled')
+       and submitted_at is null`);
+  return (res.rowCount ?? 0) > 0;
+}
+
+/** Refresh an unsent step with the newly approved version and put it (back) on the schedule. */
 export async function refreshHeldIntent(
   tx: Transaction,
   input: {
@@ -1386,7 +1427,8 @@ export async function refreshHeldIntent(
        set subject = ${input.subject}, body = ${input.body}, fingerprint = ${input.fingerprint}, status = ${input.status},
            reason = null, due_at = ${input.dueAt ? sql`${input.dueAt.toISOString()}::timestamptz` : sql`due_at`},
            updated_at = now()
-     where workspace_id = ${input.workspaceId} and id = ${input.intentId} and status = 'held' and submitted_at is null`);
+     where workspace_id = ${input.workspaceId} and id = ${input.intentId} and status in ('held', 'scheduled')
+       and submitted_at is null`);
   return (res.rowCount ?? 0) > 0;
 }
 

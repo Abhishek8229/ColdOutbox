@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ColumnMapping } from './mapping.ts';
 import { planMerge, recordFromCandidate } from './merge.ts';
-import { NOTE_NOT_APPENDED_LABEL, planImport, readStagedRows, type ExistingLead, type PlanOptions } from './plan.ts';
+import { planImport, readStagedRows, type ExistingLead, type PlanOptions } from './plan.ts';
+import { NOTE_NOT_APPENDED_LABEL } from './preserved-notes.ts';
 import { readRow } from './rows.ts';
 
 const headers = ['Email', 'Notes'];

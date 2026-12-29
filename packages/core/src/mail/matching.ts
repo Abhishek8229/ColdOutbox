@@ -17,7 +17,7 @@ import { subjectKey } from './headers.ts';
  *    records earlier contact. A lead's address alone, and anyone merely copied,
  *    says nothing about whether a message is about that outreach.
  * 3. Reply headers. In-Reply-To or References names the Message-ID of a kept
- *    message in the same mailbox (RFC 5322 threading).
+ *    message, or of outreach submitted, in the same mailbox (RFC 5322 threading).
  *
  * Subjects are never enough. When the only link is a matching subject from
  * the domain of a lead in that conversation, the message is held for a person
@@ -62,6 +62,8 @@ export interface MatchContext {
   conversationByThread: ReadonlyMap<string, KnownConversation>;
   /** Kept conversation by the Message-ID of one of its messages, in this mailbox. */
   conversationByMessageId: ReadonlyMap<string, KnownConversation>;
+  /** Lead IDs by the Message-ID of outreach this mailbox submitted, whether or not its Sent copy is kept yet. */
+  outreachByMessageId?: ReadonlyMap<string, readonly string[]>;
   /** Kept conversations by subject key, in this mailbox. */
   conversationsBySubject: ReadonlyMap<string, readonly SubjectCandidate[]>;
   /** Provider message IDs a person said were not related. */
@@ -104,12 +106,14 @@ export function matchMessage(providerMessageId: string, facts: MessageFacts, ctx
   const contacted = outreachParties(facts, ctx);
   if (contacted.length > 0) return { kind: 'include', basis: 'lead_address', conversationId: null, leadIds: contacted };
 
-  const referenced = [facts.inReplyTo, ...facts.references]
-    .filter((id): id is string => !!id)
+  const references = [facts.inReplyTo, ...facts.references].filter((id): id is string => !!id);
+  const referenced = references
     .map((id) => ctx.conversationByMessageId.get(id))
     .find((c): c is KnownConversation => c !== undefined);
-  if (referenced) {
-    return { kind: 'include', basis: 'reply_headers', conversationId: null, leadIds: [...referenced.leadIds] };
+  const written = references.map((id) => ctx.outreachByMessageId?.get(id)).find((ids) => ids !== undefined);
+  if (referenced || written) {
+    const answered = union(referenced?.leadIds ?? [], written ?? []);
+    return { kind: 'include', basis: 'reply_headers', conversationId: null, leadIds: answered };
   }
 
   const key = subjectKey(facts.subject);

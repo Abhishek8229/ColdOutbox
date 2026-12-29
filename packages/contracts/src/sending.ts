@@ -100,9 +100,14 @@ export const campaignRun = z.object({
   workspaceStopped: z.boolean(),
   readiness: z.object({
     ready: z.number().int(),
-    /** Exactly what a launch would queue: new people's steps plus the held messages it puts back. */
+    /**
+     * Exactly what a launch would queue: new people's steps plus the launched messages it updates to the newly
+     * approved version (held ones it puts back, and `replaceMessages` still on their way).
+     */
     messages: z.number().int(),
     refreshMessages: z.number().int(),
+    /** Of `refreshMessages`: not held, only their superseded content is replaced. */
+    replaceMessages: z.number().int(),
     refreshPeople: z.number().int(),
     /** Identifies that exact set; sent back as `confirmPlan`. */
     planDigest: z.string(),
@@ -132,7 +137,7 @@ export const launchRequest = z.object({
   expectedRevision: z.number().int().min(1),
   /** The number of people the person saw and confirmed. A different number refuses the launch. */
   confirmPeople: z.number().int().min(0),
-  /** The `planDigest` that was confirmed. Required when held messages would be put back. */
+  /** The `planDigest` that was confirmed. Required when launched messages would be updated or put back. */
   confirmPlan: z.string().max(64).optional(),
 });
 export const launchResult = z.object({ added: z.number().int(), refreshed: z.number().int(), run: campaignRun });
@@ -367,3 +372,46 @@ export const outreachResumeResult = z.object({
   already: z.array(z.uuid()),
 });
 export type OutreachResumeResult = z.infer<typeof outreachResumeResult>;
+
+// ---------------------------------------------------------------------------
+// Releasing follow-ups held after a restore from a backup
+// ---------------------------------------------------------------------------
+
+export const restoreHeldStep = z.object({
+  intentId: z.uuid(),
+  leadId: z.uuid(),
+  recipientEmail: z.string(),
+  senderEmail: z.string(),
+  step: z.enum(SEQUENCE_STEPS),
+  label: z.string(),
+  releasable: z.boolean(),
+  /** Why it stays held; empty when it can be released. */
+  reasons: z.array(z.string()),
+  /** The earlier held step it can only be released with. */
+  needs: z.uuid().nullable(),
+});
+export type RestoreHeldStep = z.infer<typeof restoreHeldStep>;
+
+export const restoreReviewView = z.object({
+  steps: z.array(restoreHeldStep),
+  /** People of this campaign with a step still held by a restore; the steps above are one page of them. */
+  people: z.number().int(),
+  page: z.number().int(),
+  pageCount: z.number().int(),
+});
+export type RestoreReviewView = z.infer<typeof restoreReviewView>;
+
+export const restoreReleaseRequest = z.object({
+  /** Exactly the reviewed steps to release. */
+  intentIds: z.array(z.uuid()).min(1).max(100),
+  /** The person checked the Sent folder and confirms these were not sent. */
+  confirm: z.literal(true),
+});
+export type RestoreReleaseRequest = z.infer<typeof restoreReleaseRequest>;
+
+export const restoreReleaseResult = z.object({
+  released: z.array(z.object({ intentId: z.uuid(), status: z.enum(INTENT_STATUSES), dueAt: isoDateTime.nullable() })),
+  /** Steps no longer held by a restore (a previous or concurrent request released them, or they ended). */
+  already: z.array(z.uuid()),
+});
+export type RestoreReleaseResult = z.infer<typeof restoreReleaseResult>;

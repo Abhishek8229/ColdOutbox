@@ -23,7 +23,9 @@ describe('DKIM with a selector that could not be checked', () => {
 
   it('still reports a confirmed key, a revoked key, and a fully checked absence', () => {
     expect(evaluateDkim(selectors(timeout, key)).status).toBe('ok');
-    expect(evaluateDkim(selectors(timeout, revoked)).status).toBe('incorrect');
+    // Inconclusive while a selector is unread; the unusable key is still recorded and still blocks real sending.
+    expect(evaluateDkim(selectors(timeout, revoked))).toMatchObject({ status: 'unknown', unusableKey: true });
+    expect(evaluateDkim(selectors(absent, revoked)).status).toBe('incorrect');
     expect(evaluateDkim(selectors(absent, empty)).status).toBe('missing');
   });
 });

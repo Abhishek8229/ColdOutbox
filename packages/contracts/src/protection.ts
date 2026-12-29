@@ -87,6 +87,8 @@ export const spfDetailView = z.object({
     z.object({
       provider: z.enum(['google', 'microsoft']),
       authorized: z.boolean(),
+      /** The include is there, but an earlier term rejects some addresses, or may reject the mail. */
+      coverage: z.enum(['partial', 'unknown']).optional(),
       min: z.number().int(),
       max: z.number().int(),
     }),

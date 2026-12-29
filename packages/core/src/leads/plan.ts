@@ -2,6 +2,7 @@ import type { EmailProblem } from './email.ts';
 import type { ColumnMapping } from './mapping.ts';
 import { applyMerge, planMerge, recordFromCandidate, type ConflictPolicy, type LeadRecord } from './merge.ts';
 import { priorIsRefusal, priorNeedsReview } from './history.ts';
+import { NOTE_NOT_APPENDED_LABEL, keepPreservedNote } from './preserved-notes.ts';
 import { assessQuality } from './quality.ts';
 import { readRow, type LeadCandidate } from './rows.ts';
 import { nameKey } from './text.ts';
@@ -79,7 +80,8 @@ export const ROW_FLAG_TEXT: Record<RowFlag, string> = {
   company_mismatch: 'Email domain differs from the company domain.',
   personal_address: 'Address at a public mail service.',
   supplier_invalid: 'The supplier reported this address as invalid.',
-  truncated: 'A value is longer than ColdOutbox keeps and will be shortened. The preview lists which fields.',
+  truncated:
+    'A value is longer than ColdOutbox keeps and will be shortened. The preview lists which fields. A shortened note is also kept whole under Additional imported notes.',
   priority_unrecognised:
     'Priority value not recognised. The priority stays unset; the value is kept as written with the source record.',
   history_unclear: 'Outreach history could not be read clearly. Held for review.',
@@ -93,7 +95,7 @@ export const ROW_FLAG_TEXT: Record<RowFlag, string> = {
   extra_limit:
     'The lead already has the most Extra Information it can hold (100 fields or 100,000 characters). Some new fields are left out.',
   notes_not_appended:
-    'Notes not appended: together they would pass 10,000 characters. The lead’s notes are unchanged; the new note is kept with its source record. Shorten the notes, then import again to append it.',
+    'Notes not appended: together they would pass 10,000 characters. The lead’s notes are unchanged; the new note is kept under Additional imported notes. Shorten the notes, then import again to append it.',
   deleted_lead:
     'This address belongs to a lead in the Recycle Bin. Nothing is changed or added; restore the lead first to import into it.',
 };
@@ -209,8 +211,6 @@ export interface PlanOptions {
 }
 
 const SAMPLES = 5;
-/** The kept-column name under which a source record holds a note that did not fit. */
-export const NOTE_NOT_APPENDED_LABEL = 'Note not appended';
 
 export function emptyCounts(): PlanCounts {
   return {
@@ -324,9 +324,9 @@ export function planImport(
       if (value === null) return;
       flags.add('notes_not_appended');
       skipped.set('notes', (skipped.get('notes') ?? 0) + 1);
-      let label = NOTE_NOT_APPENDED_LABEL;
-      while (label in candidate.retained) label += ' (new)';
-      kept = { ...candidate, retained: { ...candidate.retained, [label]: value } };
+      // A shortened note is already retained whole (readRow); its cut copy is not kept again.
+      if (candidate.warnings.includes('truncated:notes')) return;
+      kept = { ...candidate, retained: keepPreservedNote(candidate.retained, NOTE_NOT_APPENDED_LABEL, value) };
     };
 
     let outcome: RowOutcome;

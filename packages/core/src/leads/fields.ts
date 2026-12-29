@@ -41,6 +41,7 @@ export const IMPORT_EVIDENCE_TARGETS = [
   'supplierCheckedOn',
   'originalCreatedAt',
   'originalUpdatedAt',
+  'additionalNotes',
 ] as const;
 
 /** Outreach history from an earlier tool. Preserved as evidence; never schedules anything. */
@@ -314,6 +315,14 @@ export const TARGETS: Record<ImportTarget, TargetDefinition> = {
     group: 'evidence',
     max: 100,
     aliases: ['updated at', 'updated', 'last updated', 'modified', 'last modified', 'updated on'],
+  },
+  additionalNotes: {
+    label: 'Additional imported notes',
+    group: 'evidence',
+    // Never shortened; the file reader's cell limit bounds each column.
+    max: 20_000,
+    aliases: ['additional imported notes'],
+    hint: 'Kept whole with the source record and shown on the lead, apart from its Notes.',
   },
   'history.mailed': {
     label: 'History: initial email sent',
