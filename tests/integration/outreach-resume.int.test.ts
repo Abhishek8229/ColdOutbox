@@ -279,7 +279,7 @@ describe('reviewing what could resume', () => {
     expect(mid?.steps.map((s) => s.step)).toEqual(['follow_up_1', 'follow_up_2']);
     const m1 = mid?.steps[0];
     expect(m1).toMatchObject({ resumable: true, needs: null });
-    expect(Date.parse(m1?.earliestAt ?? '')).toBeGreaterThanOrEqual(Math.max(before - 1000, sentAt + DAY - 60_000));
+    expect(Date.parse(m1?.earliestAt ?? '')).toBeGreaterThanOrEqual(Math.max(before - 1000, sentAt + DAY));
     expect(mid?.steps[1]).toMatchObject({ needs: m1?.intentId, earliestAt: null });
   });
 
@@ -345,7 +345,7 @@ describe('resuming chosen steps', () => {
       (await rowsOf('mid')).find((r) => r.status === 'sent' && r.step === 'follow_up_1')?.sent_at ?? '',
     );
     expect(after?.steps.map((s) => s.step)).toEqual(['follow_up_2']);
-    expect(Date.parse(after?.steps[0]?.earliestAt ?? '')).toBeGreaterThanOrEqual(fu1Sent + 3 * DAY - 60_000);
+    expect(Date.parse(after?.steps[0]?.earliestAt ?? '')).toBeGreaterThanOrEqual(fu1Sent + 3 * DAY);
     expect(after?.sent).toBe(2);
   });
 

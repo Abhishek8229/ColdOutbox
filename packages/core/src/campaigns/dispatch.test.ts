@@ -104,6 +104,42 @@ describe('dispatch rules', () => {
     expect(new Date(due ?? 0).toISOString()).toBe('2027-01-11T09:00:00.000Z');
   });
 
+  it('never makes a follow-up due before its full delay, down to the millisecond', () => {
+    const due = (tz: string, sent: string, step: 'follow_up_1' | 'follow_up_2' = 'follow_up_1', delayDays = 1) => {
+      const base = defaultSettings(tz);
+      const s = normalizeSettings({
+        ...base,
+        schedule: {
+          ...base.schedule,
+          startDate: '2027-01-01',
+          days: [1, 2, 3, 4, 5, 6, 7],
+          windowStart: '09:00',
+          windowEnd: '17:00',
+        },
+      });
+      const sequence = {
+        ...s.sequence,
+        followUp1: { ...s.sequence.followUp1, delayDays },
+        followUp2: { ...s.sequence.followUp2, delayDays },
+      };
+      return new Date(followUpDueAt({ ...s, sequence }, step, Date.parse(sent)) ?? 0).toISOString();
+    };
+    expect(due('UTC', '2027-01-04T10:00:00.000Z')).toBe('2027-01-05T10:00:00.000Z');
+    expect(due('UTC', '2027-01-04T10:00:00.001Z')).toBe('2027-01-05T10:00:00.001Z');
+    expect(due('UTC', '2027-01-04T10:00:09.700Z')).toBe('2027-01-05T10:00:09.700Z');
+    expect(due('UTC', '2027-01-04T10:00:59.999Z', 'follow_up_2', 3)).toBe('2027-01-07T10:00:59.999Z');
+    // The last millisecond of the window is still inside it; the close itself waits for the next opening.
+    expect(due('UTC', '2027-01-04T16:59:59.999Z')).toBe('2027-01-05T16:59:59.999Z');
+    expect(due('UTC', '2027-01-04T17:00:00.000Z')).toBe('2027-01-06T09:00:00.000Z');
+    // Sent before the window opens: the follow-up waits for the opening, later than the delay.
+    expect(due('UTC', '2027-01-04T08:59:59.999Z')).toBe('2027-01-05T09:00:00.000Z');
+    // A zone with a half-hour offset keeps the same seconds.
+    expect(due('Asia/Kolkata', '2027-01-04T05:00:30.500Z')).toBe('2027-01-05T05:00:30.500Z');
+    // The delay is counted in local calendar days, at the same local time across a clock change (10:00 both days).
+    expect(due('Europe/London', '2027-03-27T10:00:30.500Z')).toBe('2027-03-28T09:00:30.500Z');
+    expect(due('Europe/London', '2027-10-30T09:00:30.500Z')).toBe('2027-10-31T10:00:30.500Z');
+  });
+
   it('keeps header values on one line and adds the plain stop line', () => {
     expect(headerSafe('Hello\r\nBcc: someone@example.test')).toBe('Hello Bcc: someone@example.test');
     expect(withOptOutFooter('Hi.\n\n')).toBe(

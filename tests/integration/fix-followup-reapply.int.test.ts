@@ -199,7 +199,7 @@ describe('applying a re-approved follow-up', () => {
     expect(applied.status, JSON.stringify(applied.body)).toBe(200);
     const longer = await row(c.id, p.id);
     expect(longer.status).toBe('scheduled');
-    expect(longer.hours).toBeGreaterThan(71.9);
+    expect(longer.hours).toBeGreaterThanOrEqual(72);
 
     await editAndReapprove(c.base, (seq) => {
       seq.followUp1.body = 'Planned time stands.';
@@ -295,7 +295,7 @@ describe('applying while a worker is busy with the message', () => {
     const token = await claim(id);
     expect((await apply(c.base, await view(c.base))).status).toBe(200);
     expect(await dispatchIntent(world.deps, world.owner.ws, id, token as string)).toBe('skipped');
-    expect((await row(c.id, p.id)).hours).toBeGreaterThan(71.9);
+    expect((await row(c.id, p.id)).hours).toBeGreaterThanOrEqual(72);
     expect(world.submissions(p.email)).toBe(1);
   });
 
@@ -387,5 +387,72 @@ describe('applying while a worker is busy with the message', () => {
     expect(world.submissions(p.email)).toBe(1);
     await sendFollowUp(id);
     sentOnce(p.email, 'Approved during the decision.');
+  });
+});
+
+describe('the delay after the previous email, to the second', () => {
+  // A fresh server: launching and applying are rate limited per minute.
+  beforeAll(async () => {
+    await world.stop();
+    world = newWorld();
+    await world.start('fix-reapply-delay');
+  }, 180_000);
+
+  const DAY = 86_400_000;
+
+  /** How long after the initial email the follow-up is due, in milliseconds. */
+  const delayMs = async (campaignId: string, leadId: string) =>
+    Math.round(((await row(campaignId, leadId)).hours ?? 0) * 3_600_000);
+
+  it('is kept in full when scheduled, and by both ways of applying a new approval', async () => {
+    const people: { id: string; email: string }[] = [];
+    for (const name of ['amy', 'bo', 'cy']) {
+      const email = `${name}@${name}-exact.test`;
+      people.push({ email, id: await world.addLead(email, { firstName: name }) });
+    }
+    const c = await world.campaign({ name: 'Exact delay', leadIds: people.map((p) => p.id) });
+    // No sending pattern: a follow-up is due exactly when its delay ends, not at a free place after that.
+    const d = await world.ok('GET', c.base);
+    const settings = structuredClone(d.settings);
+    delete settings.pacing;
+    // A zone where it is about noon now, so a day later is never in the closed last minute of the window.
+    const offset = 12 - new Date().getUTCHours();
+    settings.schedule.timeZone = offset === 0 ? 'UTC' : `Etc/GMT${offset > 0 ? '-' : '+'}${String(Math.abs(offset))}`;
+    await world.ok('PUT', c.base, { expectedRevision: d.revision, name: d.name, settings });
+    await world.run(c.base);
+    // The latest second of this minute: counting the delay from whole minutes would lose all of it.
+    const sentAt = Math.floor(Date.now() / 60_000) * 60_000 + 59_000;
+    for (const p of people) {
+      const initial = await world.intent(c.id, p.id, 'initial');
+      expect(await world.dispatchNow(initial.id)).toBe('accepted');
+      // The provider's time of the sent email, which the delay is counted from.
+      const [sent] = world.sentTo(p.email);
+      if (!sent) throw new Error('nothing sent');
+      sent.message.date = new Date(sentAt);
+    }
+    await world.sync(world.senders[0] as string);
+    for (const p of people) expect(await delayMs(c.id, p.id), 'as scheduled').toBe(DAY);
+
+    const [amy, bo, cy] = people as [(typeof people)[0], (typeof people)[0], (typeof people)[0]];
+    await newText(c.base, 'Exactly a day later.');
+    // Bo's old version is met early by the worker and held. Cy's time is a millisecond short of the delay, as
+    // times counted from whole minutes were.
+    expect(await world.dispatchNow((await row(c.id, bo.id)).id)).toBe('held');
+    const early = (await row(c.id, cy.id)).id;
+    await world.arrange(
+      `update coldoutbox.send_intents set due_at = due_at - interval '1 millisecond' where id = '${early}';
+       update coldoutbox.send_schedule set due_at = due_at - interval '1 millisecond' where intent_id = '${early}'`,
+    );
+    expect(await delayMs(c.id, cy.id)).toBe(DAY - 1);
+
+    const shown = await view(c.base);
+    expect(shown.readiness).toMatchObject({ messages: 3, replaceMessages: 2 });
+    expect((await apply(c.base, shown)).status).toBe(200);
+    for (const p of [amy, bo, cy]) {
+      expect(await row(c.id, p.id)).toMatchObject({ status: 'scheduled' });
+      expect(await delayMs(c.id, p.id)).toBe(DAY);
+      expect(world.submissions(p.email), 'applying sends nothing').toBe(1);
+      expect(await claim((await row(c.id, p.id)).id), 'not due yet').toBeNull();
+    }
   });
 });

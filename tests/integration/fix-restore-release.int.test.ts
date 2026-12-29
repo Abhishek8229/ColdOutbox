@@ -174,7 +174,7 @@ describe('release of follow-ups held after a restore', () => {
     expect(done.body).toMatchObject({ released: [{ intentId: c.first, status: 'scheduled' }], already: [] });
     expect(await state(c.first)).toMatchObject({ status: 'scheduled', reason: null, armed: 1 });
     const [delay] = await world.sql<{ kept: boolean }>(
-      `select f.due_at >= i.sent_at + interval '1 day' - interval '1 minute' as kept
+      `select f.due_at >= i.sent_at + interval '1 day' as kept
          from coldoutbox.send_intents f, coldoutbox.send_intents i where f.id = $1 and i.id = $2`,
       [c.first, c.initial],
     );
