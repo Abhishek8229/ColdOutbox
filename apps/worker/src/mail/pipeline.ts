@@ -22,6 +22,8 @@ import {
   knownMessages,
   leadsByAddress,
   manualSentMatches,
+  markTestConversations,
+  testSentMatches,
   outreachEvidence,
   mailboxAddresses,
   persistMessages,
@@ -168,6 +170,18 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
       messageIds: [...new Set([...refs, ...messages.map((m) => m.internetMessageId).filter((r): r is string => !!r)])],
       providerIds: messages.map((m) => m.providerMessageId),
     });
+    // Warm-up: the sent copy of a delivery test and the replies to it. Their threads are kept apart from
+    // outreach, so they are never linked to a lead.
+    const tests = await testSentMatches(tx, ctx.workspaceId, ctx.mailboxId, {
+      threadIds: [...new Set(messages.map((m) => m.providerThreadId))],
+      messageIds: [...new Set([...refs, ...messages.map((m) => m.internetMessageId).filter((r): r is string => !!r)])],
+      providerIds: messages.map((m) => m.providerMessageId),
+    });
+    const ofTest = (meta: NormalizedMessage): 'thread' | 'reply_headers' | null => {
+      if (tests.threads.has(meta.providerThreadId) || tests.providerIds.has(meta.providerMessageId)) return 'thread';
+      if (meta.internetMessageId && tests.messageIds.has(meta.internetMessageId)) return 'thread';
+      return [meta.inReplyTo, ...meta.references].some((r) => r && tests.messageIds.has(r)) ? 'reply_headers' : null;
+    };
     const ofManual = (meta: NormalizedMessage): 'thread' | 'reply_headers' | null => {
       if (manual.threads.has(meta.providerThreadId) || manual.providerIds.has(meta.providerMessageId)) return 'thread';
       if (meta.internetMessageId && manual.messageIds.has(meta.internetMessageId)) return 'thread';
@@ -175,8 +189,10 @@ export async function classify(ctx: SyncContext, metas: NormalizedMessage[]): Pr
     };
     const decide = (meta: NormalizedMessage) => {
       const decision = matchMessage(meta.providerMessageId, meta, context);
-      if (decision.kind === 'include' || (decision.kind === 'exclude' && decision.reason === 'dismissed'))
-        return decision;
+      if (decision.kind === 'exclude' && decision.reason === 'dismissed') return decision;
+      const test = ofTest(meta);
+      if (test) return { kind: 'include' as const, basis: test, conversationId: null, leadIds: [] };
+      if (decision.kind === 'include') return decision;
       const basis = ofManual(meta);
       return basis ? { kind: 'include' as const, basis, conversationId: null, leadIds: [] } : decision;
     };
@@ -317,6 +333,7 @@ export async function save(
     }
     const result = await persistMessages(tx, ctx.workspaceId, ctx.mailboxId, items);
     kept = result.saved;
+    await markTestConversations(tx, ctx.workspaceId, [...result.conversations]);
     await recordSignals(ctx, tx, classified, signals, own);
     // Subject-only possibilities, including conversations this same batch just started: held for review.
     const leftovers = classified.filter(
