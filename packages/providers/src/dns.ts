@@ -11,7 +11,7 @@ import { Resolver } from 'node:dns/promises';
  */
 
 export type MxResult =
-  /** `count` is the number of records found, when `hosts` lists only the first five. */
+  /** `count` is the number of records found, when `hosts` lists only the first ten. */
   | { kind: 'mx'; hosts: string[]; count?: number }
   | { kind: 'null_mx' }
   | { kind: 'no_records' }
@@ -27,7 +27,8 @@ export type TxtResult =
 export interface DomainResolver {
   readonly mode: 'system' | 'fixture';
   mx(domain: string): Promise<MxResult>;
-  address(domain: string): Promise<AddressResult>;
+  /** A and AAAA together, or with `family` only one of them (SPF counts each). */
+  address(domain: string, family?: 4 | 6): Promise<AddressResult>;
   /** TXT records at a name (S04: SPF at the domain, DMARC at _dmarc, DKIM at <selector>._domainkey). */
   txt(name: string): Promise<TxtResult>;
 }
@@ -58,7 +59,7 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
             .sort((a, b) => a.priority - b.priority)
             .map((r) => r.exchange.toLowerCase())
             .filter(Boolean)
-            .slice(0, 5),
+            .slice(0, 10),
         };
       } catch (error) {
         const c = code(error);
@@ -67,9 +68,11 @@ export function systemResolver(options: { timeoutMs?: number; tries?: number } =
         return { kind: 'failed', code: c };
       }
     },
-    async address(domain) {
+    async address(domain, family) {
       let last: AddressResult = { kind: 'no_records' };
-      for (const lookup of [() => resolver.resolve4(domain), () => resolver.resolve6(domain)]) {
+      const a = () => resolver.resolve4(domain);
+      const aaaa = () => resolver.resolve6(domain);
+      for (const lookup of family === 4 ? [a] : family === 6 ? [aaaa] : [a, aaaa]) {
         try {
           const found = await lookup();
           if (found.length > 0) return { kind: 'found' };

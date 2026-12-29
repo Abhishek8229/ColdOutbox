@@ -5,6 +5,7 @@ import {
   SPF_VOID_LIMIT,
   isSpfError,
   isSpfText,
+  isSpfUnread,
   parseSpf,
   type SpfAnalysis,
   type SpfIssue,
@@ -82,6 +83,7 @@ export interface SpfDetail {
   complete: boolean;
   circular: boolean;
   voidLookups: number;
+  voidByFamily: SpfAnalysis['voidByFamily'];
   voidLimit: number;
   providers: { provider: MailProvider; authorized: boolean; min: number; max: number }[];
   includes: SpfAnalysis['includes'];
@@ -205,6 +207,7 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
     complete: analysis.complete,
     circular: analysis.circular,
     voidLookups: analysis.voidLookups,
+    voidByFamily: analysis.voidByFamily,
     voidLimit: SPF_VOID_LIMIT,
     providers: paths.map(({ provider, path }) => ({
       provider,
@@ -238,7 +241,7 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
     );
   }
   const errors = analysis.issues.filter(isSpfError);
-  const unread = analysis.issues.find((i) => !isSpfError(i));
+  const unread = analysis.issues.find(isSpfUnread);
   const [rejected] = record.invalid === null ? [] : errors;
   // A record rejected for its syntax is never evaluated, so there is no lookup usage to show.
   if (rejected) return { ...result('incorrect', 'confirmed', rejected.message, rejected.fix), spf: undefined };
@@ -315,6 +318,8 @@ export function evaluateSpf(root: TxtLookup, providers: readonly MailProvider[],
       FEWER_LOOKUPS,
     );
   }
+  const possible = analysis.issues.find((i) => i.code === 'void_possible');
+  if (possible) return result('warning', 'potential', possible.message, possible.fix);
   if (unread)
     return result('unknown', 'inconclusive', `SPF could not be checked completely. ${unread.message}`, unread.fix);
   if (!all && record.redirect === null) {

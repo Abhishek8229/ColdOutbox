@@ -7,8 +7,15 @@ import type { MailProvider } from '../mail/sync.ts';
 interface Zone {
   /** TXT records per name; 'timeout' and 'servfail' are lookups that do not finish. */
   txt?: Record<string, string[] | 'timeout' | 'servfail' | 'empty'>;
+  /** Names with both an A and an AAAA record. */
   address?: string[];
-  mx?: Record<string, number>;
+  /** Names with only an A record, and only an AAAA record. */
+  ipv4?: string[];
+  ipv6?: string[];
+  /** Mail servers per name: their names, or only how many there are. */
+  mx?: Record<string, number | string[]>;
+  /** Address or MX queries that do not finish, keyed like `asked`. */
+  down?: Record<string, 'ETIMEOUT' | 'ESERVFAIL'>;
 }
 
 function zoneDns(zone: Zone) {
@@ -22,16 +29,24 @@ function zoneDns(zone: Zone) {
       if (r === 'servfail') return Promise.resolve({ kind: 'failed', code: 'ESERVFAIL' });
       return Promise.resolve(r === 'empty' ? { kind: 'none' } : { kind: 'found', records: r });
     },
-    address(name) {
-      asked.push(`a:${name}`);
-      return Promise.resolve(zone.address?.includes(name) ? { kind: 'found' } : { kind: 'not_found' });
+    address(name, family) {
+      const key = `${family === 4 ? 'a' : 'aaaa'}:${name}`;
+      asked.push(key);
+      const down = zone.down?.[key];
+      if (down) return Promise.resolve({ kind: 'failed', code: down });
+      const has = (names?: string[]) => names?.includes(name) === true;
+      if (has(zone.address) || has(family === 4 ? zone.ipv4 : zone.ipv6)) return Promise.resolve({ kind: 'found' });
+      return Promise.resolve({ kind: has(zone.ipv4) || has(zone.ipv6) ? 'no_records' : 'not_found' });
     },
     mx(name) {
-      asked.push(`mx:${name}`);
+      const key = `mx:${name}`;
+      asked.push(key);
+      const down = zone.down?.[key];
+      if (down) return Promise.resolve({ kind: 'failed', code: down });
       const n = zone.mx?.[name];
-      return Promise.resolve(
-        n === undefined ? { kind: 'not_found' } : { kind: 'mx', hosts: [`mx1.${name}`], count: n },
-      );
+      if (n === undefined) return Promise.resolve({ kind: 'not_found' });
+      const hosts = typeof n === 'number' ? [`mx1.${name}`] : n;
+      return Promise.resolve({ kind: 'mx', hosts, count: typeof n === 'number' ? n : n.length });
     },
   };
   return { dns, asked };
@@ -355,5 +370,198 @@ describe('SPF lookups (RFC 7208)', () => {
       'all',
     ]);
     expect(record.directives[2]?.target).toBe('mail.example.test');
+  });
+});
+
+/** `n` mail server names. */
+const servers = (n: number, at = 'mail.test') => Array.from({ length: n }, (_, i) => `mx${String(i + 1)}.${at}`);
+const MX_RECORD = 'v=spf1 mx include:_spf.google.com ~all';
+
+describe('SPF mail server addresses (RFC 7208 4.6.4 and 5.4)', () => {
+  it('reads A and AAAA for every mail server an "mx" term names', async () => {
+    const hosts = servers(2);
+    const { result, analysis, asked } = await check(MX_RECORD, { mx: { 'send.test': hosts }, address: hosts });
+    expect(result.status).toBe('ok');
+    expect(result.spf).toMatchObject({ complete: true, voidLookups: 0, voidByFamily: { ipv4: 0, ipv6: 0 } });
+    // Only the term itself counts towards the ten.
+    expect(analysis.lookups).toBe(2);
+    expect(asked.sort()).toEqual(
+      ['mx:send.test', ...hosts.flatMap((h) => [`a:${h}`, `aaaa:${h}`]), 'txt:_spf.google.com'].sort(),
+    );
+  });
+
+  it('counts a mail server without any address, asking a missing name once', async () => {
+    const hosts = servers(2);
+    const { result, analysis, asked } = await check(MX_RECORD, {
+      mx: { 'send.test': hosts },
+      address: [hosts[0] ?? ''],
+    });
+    expect(analysis.voidByFamily).toEqual({ ipv4: 1, ipv6: 1 });
+    expect(result.status).toBe('ok');
+    expect(asked).toContain('a:mx2.mail.test');
+    expect(asked).not.toContain('aaaa:mx2.mail.test');
+  });
+
+  it('accepts two empty answers and calls a third one inside "mx" a potential problem', async () => {
+    const two = servers(3);
+    const at = await check(MX_RECORD, { mx: { 'send.test': two }, address: [two[0] ?? ''] });
+    expect(at.result).toMatchObject({ status: 'ok', spf: { voidLookups: 2 } });
+
+    const four = servers(4);
+    const over = await check(MX_RECORD, { mx: { 'send.test': four }, address: [four[0] ?? ''] });
+    // One term, three empty answers: receivers differ, so it is not reported as certain.
+    expect(over.result).toMatchObject({ status: 'warning', spf: { confidence: 'potential', voidLookups: 3 } });
+    expect(over.result.summary).toContain('Some receivers can report an SPF error');
+    expect(over.result.summary).toContain('mx4.mail.test');
+    expect(over.result.summary).not.toContain('when the sending server uses');
+  });
+
+  it('confirms the error when more than two terms find nothing at all', async () => {
+    const { result, analysis } = await check('v=spf1 mx mx:b.test a:none.test include:_spf.google.com ~all', {
+      mx: { 'send.test': ['gone.send.test'], 'b.test': ['gone.b.test'] },
+    });
+    expect(analysis.voidByFamily).toEqual({ ipv4: 3, ipv6: 3 });
+    expect(analysis.issues.map((i) => i.code)).toEqual(['void_limit']);
+    expect(result).toMatchObject({ status: 'incorrect', spf: { confidence: 'confirmed' } });
+  });
+
+  it('counts IPv4 and IPv6 separately', async () => {
+    const hosts = servers(3);
+    const zone = { mx: { 'send.test': hosts } };
+    for (const [family, other, sender] of [
+      ['ipv4', 'ipv6', 'IPv6'],
+      ['ipv6', 'ipv4', 'IPv4'],
+    ] as const) {
+      const { result, analysis } = await check(MX_RECORD, { ...zone, [family]: hosts });
+      expect(analysis.voidByFamily, sender).toEqual({ [family]: 0, [other]: 3 });
+      expect(result, sender).toMatchObject({ status: 'warning', spf: { confidence: 'potential', voidLookups: 3 } });
+      expect(result.summary).toContain(`when the sending server uses ${sender}`);
+    }
+    // Two empty answers per IP version stay within the limit.
+    const mixed = await check(MX_RECORD, {
+      mx: { 'send.test': servers(4) },
+      ipv4: ['mx1.mail.test', 'mx2.mail.test'],
+      ipv6: ['mx3.mail.test', 'mx4.mail.test'],
+    });
+    expect(mixed.analysis.voidByFamily).toEqual({ ipv4: 2, ipv6: 2 });
+    expect(mixed.result.status).toBe('ok');
+  });
+
+  it('applies the same IP version rule to "a", and asks only A records for "exists"', async () => {
+    const names = ['h1.test', 'h2.test', 'h3.test'];
+    const a = await check(`v=spf1 ${names.map((n) => `a:${n}`).join(' ')} include:_spf.google.com ~all`, {
+      ipv4: names,
+    });
+    expect(a.analysis.voidByFamily).toEqual({ ipv4: 0, ipv6: 3 });
+    expect(a.result).toMatchObject({ status: 'warning', spf: { confidence: 'potential' } });
+
+    const exists = await check('v=spf1 include:_spf.google.com exists:six.test ~all', { ipv6: ['six.test'] });
+    expect(exists.analysis.voidByFamily).toEqual({ ipv4: 1, ipv6: 1 });
+    expect(exists.asked).toContain('a:six.test');
+    expect(exists.asked).not.toContain('aaaa:six.test');
+  });
+
+  it('refuses more than ten mail servers without reading their addresses', async () => {
+    const eleven = await check(MX_RECORD, { mx: { 'send.test': servers(11) } });
+    expect(eleven.result.status).toBe('incorrect');
+    expect(eleven.asked.filter((q) => q.startsWith('a'))).toEqual([]);
+
+    const ten = servers(10);
+    const limit = await check(MX_RECORD, { mx: { 'send.test': ten }, address: ten });
+    expect(limit.result.status).toBe('ok');
+    expect(limit.asked.filter((q) => q.startsWith('a'))).toHaveLength(20);
+  });
+
+  it('reads a repeated name once but counts it for every term', async () => {
+    const { analysis, asked } = await check('v=spf1 mx mx:b.test include:_spf.google.com ~all', {
+      mx: { 'send.test': ['gone.test', 'GONE.test.'], 'b.test': ['gone.test'] },
+    });
+    expect(analysis.voidByFamily).toEqual({ ipv4: 2, ipv6: 2 });
+    expect(asked.filter((q) => q.startsWith('a'))).toEqual(['a:gone.test']);
+  });
+
+  it('reads no addresses for terms past the lookup limit', async () => {
+    const s = services(10);
+    const { asked, analysis } = await check(`v=spf1 ${s.terms} a:late.test mx include:_spf.google.com ~all`, {
+      txt: s.txt,
+      mx: { 'send.test': servers(2) },
+    });
+    expect(analysis.lookups).toBe(13);
+    expect(asked.filter((q) => q.startsWith('a'))).toEqual([]);
+    expect(analysis.voidLookups).toBe(0);
+  });
+
+  it('is inconclusive, never healthy or broken, when a mail server lookup does not finish', async () => {
+    const hosts = servers(2);
+    const zone = { mx: { 'send.test': hosts }, address: hosts };
+    for (const [query, code] of [
+      ['mx:send.test', 'ETIMEOUT'],
+      ['a:mx1.mail.test', 'ETIMEOUT'],
+      ['aaaa:mx2.mail.test', 'ESERVFAIL'],
+    ] as const) {
+      const { result, asked } = await check(MX_RECORD, { ...zone, down: { [query]: code } });
+      expect(result, query).toMatchObject({
+        status: 'unknown',
+        spf: { confidence: 'inconclusive', complete: false, voidLookups: 0 },
+      });
+      expect(result.summary).toContain('did not finish');
+      // A name whose A lookup failed is not asked again.
+      if (query === 'a:mx1.mail.test') expect(asked).not.toContain('aaaa:mx1.mail.test');
+    }
+  });
+
+  it('keeps a confirmed error when another address lookup fails', async () => {
+    const { result } = await check('v=spf1 a:no1.test a:no2.test a:no3.test a:slow.test include:_spf.google.com ~all', {
+      down: { 'a:slow.test': 'ETIMEOUT' },
+    });
+    expect(result.status).toBe('incorrect');
+  });
+
+  it('follows "mx" terms inside included and redirected records', async () => {
+    const zone: Zone = {
+      txt: {
+        'inner.test': ['v=spf1 include:deeper.test -all'],
+        'deeper.test': ['v=spf1 mx -all'],
+      },
+      mx: { 'deeper.test': servers(3) },
+    };
+    const before = await check('v=spf1 include:inner.test include:_spf.google.com ~all', zone);
+    expect(before.asked).toContain('a:mx1.mail.test');
+    expect(before.result).toMatchObject({ status: 'warning', spf: { confidence: 'potential', voidLookups: 3 } });
+
+    const redirected = await check('v=spf1 redirect=r.test', {
+      txt: { 'r.test': ['v=spf1 mx include:_spf.google.com ~all'] },
+      mx: { 'r.test': ['m.test'] },
+      address: ['m.test'],
+    });
+    expect(redirected.result.status).toBe('ok');
+    expect(redirected.asked).toEqual(['txt:r.test', 'mx:r.test', 'a:m.test', 'aaaa:m.test', 'txt:_spf.google.com']);
+
+    // Empty terms spread over nested records add up.
+    const nested = await check('v=spf1 a:n1.test include:two.test include:_spf.google.com ~all', {
+      txt: { 'two.test': ['v=spf1 a:n2.test a:n3.test -all'] },
+    });
+    expect(nested.result.status).toBe('incorrect');
+  });
+
+  it('never asks more than 40 queries, and says when that left the check incomplete', async () => {
+    const one = servers(10, 'one.test');
+    const two = servers(10, 'two.test');
+    const { result, asked } = await check('v=spf1 mx mx:b.test include:_spf.google.com ~all', {
+      mx: { 'send.test': one, 'b.test': two },
+      address: [...one, ...two],
+    });
+    expect(asked).toHaveLength(40);
+    expect(result.status).toBe('unknown');
+  });
+
+  it('starts no further address queries after the time limit', async () => {
+    let clock = 0;
+    const { dns, asked } = zoneDns({ mx: { 'send.test': servers(10) }, address: servers(10) });
+    const root: TxtLookup = { kind: 'found', records: ['v=spf1 mx -all'] };
+    const slow = await analyseSpf('send.test', root, dns, [], { now: () => (clock += 6_000) });
+    // The start, the MX query and two address queries fit in 20 seconds.
+    expect(asked).toEqual(['mx:send.test', 'a:mx1.mail.test', 'a:mx2.mail.test']);
+    expect(slow.complete).toBe(false);
   });
 });

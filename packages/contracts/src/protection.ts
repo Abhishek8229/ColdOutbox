@@ -80,6 +80,8 @@ export const spfDetailView = z.object({
   complete: z.boolean(),
   circular: z.boolean(),
   voidLookups: z.number().int(),
+  /** Absent on results saved before address records were read per IP version. */
+  voidByFamily: z.object({ ipv4: z.number().int(), ipv6: z.number().int() }).optional(),
   voidLimit: z.number().int(),
   providers: z.array(
     z.object({
