@@ -54,6 +54,12 @@ const dueOne = (id: string, secondsAgo: number) =>
 const decisions = (passes: PassResult[]) =>
   passes.reduce((n, p) => n + Object.values(p.outcomes).reduce((a, b) => a + b, 0), 0);
 
+/** Arrange time only: all of `first` due before all of `second`, so a pass meets one campaign's backlog at a time. */
+const dueBacklog = async () => {
+  await world.due([first], 121);
+  await world.due([second], 120);
+};
+
 /** No address is ever written to twice. */
 const noDuplicates = () => {
   const to = world.sim.sent.map((m) => m.to);
@@ -81,10 +87,10 @@ describe('a large backlog on a failing sending domain', () => {
     await world.checkDomains();
     for (const round of [1, 2]) {
       await world.restCapacity();
-      await world.due([first, second], 120);
+      await dueBacklog();
       await world.due([healthy], 60, 1);
       const passes = await world.passesUntilSent(HEALTHY);
-      expect(passes.length, `round ${String(round)}`).toBeLessThanOrEqual(2);
+      expect(passes.length, `round ${String(round)}`).toBe(1);
       // One decision for each campaign's backlog, and the healthy one.
       expect(decisions(passes)).toBe(3);
       for (const campaign of [first, second]) {
@@ -145,7 +151,7 @@ describe('a large backlog on a failing sending domain', () => {
     world.broken.clear();
     await world.checkDomains();
     await world.restCapacity();
-    await world.due([first, second], 120);
+    await dueBacklog();
     await world.due([healthy], 60, 1);
     const workers = [1, 2].map(() => ({ ...world.live, workerId: randomUUID() }));
     const before = await world.submittedBy(HEALTHY);

@@ -3,9 +3,8 @@
  * tests. Real launch, dispatch and domain health job against the local provider double and a scripted DNS
  * resolver; synthetic .test addresses only, nothing real is reachable.
  */
-import { claimDueIntentToken, dueIntents, withDbContext } from '@coldoutbox/db';
 import { fixtureResolver, type DomainResolver } from '@coldoutbox/providers';
-import { dispatchIntent, type DispatchDeps, type DispatchOutcome } from '../../apps/worker/src/jobs/dispatch.ts';
+import { dispatchPass, type DispatchDeps, type DispatchOutcome } from '../../apps/worker/src/jobs/dispatch.ts';
 import { createSenderDomainHandler } from '../../apps/worker/src/jobs/sender-domain-health.ts';
 import type { ClusterInfo } from './db-harness.ts';
 import { silentLogger } from './db-harness.ts';
@@ -13,7 +12,7 @@ import { OutreachWorld } from './outreach-world.ts';
 
 export interface PassResult {
   outcomes: Partial<Record<DispatchOutcome, number>>;
-  /** Due rows the pass fetched. */
+  /** Due rows the pass read, over all its reads; 0 means nothing was due. */
   fetched: number;
   seconds?: number;
 }
@@ -141,19 +140,9 @@ export class BacklogWorld extends OutreachWorld {
     );
   }
 
-  /** One dispatcher pass, as startDispatcher makes it. */
-  async pass(deps: DispatchDeps = this.live): Promise<PassResult> {
-    const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, 25));
-    const outcomes: PassResult['outcomes'] = {};
-    for (const d of due) {
-      const claim = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
-        claimDueIntentToken(tx, d.workspaceId, d.intentId, 120),
-      );
-      if (claim === null) continue;
-      const outcome = await dispatchIntent(deps, d.workspaceId, d.intentId, claim);
-      outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
-    }
-    return { outcomes, fetched: due.length };
+  /** One dispatcher pass, the one startDispatcher runs. */
+  pass(deps: DispatchDeps = this.live): Promise<PassResult> {
+    return dispatchPass(deps);
   }
 
   /** Submissions so far from one sender. */

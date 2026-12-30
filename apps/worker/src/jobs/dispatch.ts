@@ -1494,41 +1494,66 @@ export async function afterMailboxSync(
   });
 }
 
+/** The most decisions one dispatcher pass makes, and the most due rows it reads at a time. */
+const PASS_DECISIONS = 25;
+
 /**
- * The dispatcher: every few seconds, claim due intents across workspaces
- * (IDs and times only, scheduler context) and dispatch each inside its own
- * workspace. A claim moves the due time out, so another worker skips it.
+ * One dispatcher pass: claim due intents across workspaces (IDs and times only, scheduler context) and
+ * dispatch each inside its own workspace. A claim moves the due time out, so another worker skips it.
+ * One decision can move a whole backlog off the rows just read, so a full read is topped up until the pass
+ * has made its decisions; otherwise each blocked backlog would cost everyone behind it a pass.
  */
+export async function dispatchPass(deps: DispatchDeps, running: () => boolean = () => true) {
+  const outcomes: Partial<Record<DispatchOutcome, number>> = {};
+  let fetched = 0;
+  // S09: during an upgrade or after a restore nothing is handed over; due messages wait on the schedule.
+  // Watchdogs of messages already handed over still run, so a lost send is still reported as uncertain.
+  const hold = await withDbContext(deps.db, {}, (tx) => getInstallationHold(tx));
+  const seen = new Set<string>();
+  let claimed = 0;
+  let more = true;
+  while (more && running()) {
+    const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, PASS_DECISIONS));
+    fetched += due.length;
+    const before = claimed;
+    for (const d of due) {
+      if (!running() || claimed === PASS_DECISIONS) break;
+      if (seen.has(d.intentId)) continue;
+      seen.add(d.intentId);
+      const claim = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
+        claimDueIntentToken(tx, d.workspaceId, d.intentId, 120),
+      );
+      if (claim === null) continue;
+      claimed += 1;
+      if (hold.kind !== null) {
+        const held = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
+          getIntent(tx, d.workspaceId, d.intentId),
+        );
+        if (held?.status !== 'submitting' && held?.status !== 'accepted') continue;
+      }
+      try {
+        const outcome = await dispatchIntent(deps, d.workspaceId, d.intentId, claim);
+        outcomes[outcome] = (outcomes[outcome] ?? 0) + 1;
+        deps.logger.debug({ intentId: d.intentId, outcome }, 'dispatch decision');
+      } catch (err) {
+        // A database failure before submission: the claim expires and the intent is tried again;
+        // an intent already "submitting" is never resent (its watchdog makes it uncertain).
+        deps.logger.error({ err, intentId: d.intentId }, 'dispatch failed');
+      }
+    }
+    // A hold is never topped up: what it leaves on the schedule would only be claimed to be skipped.
+    more = hold.kind === null && due.length === PASS_DECISIONS && claimed > before && claimed < PASS_DECISIONS;
+  }
+  return { outcomes, fetched };
+}
+
+/** The dispatcher: a pass every few seconds, one at a time. */
 export function startDispatcher(deps: DispatchDeps, intervalSeconds: number) {
   let running = true;
   let inFlight: Promise<void> = Promise.resolve();
   const tick = async () => {
     try {
-      // S09: during an upgrade or after a restore nothing is handed over; due messages wait on the schedule.
-      // Watchdogs of messages already handed over still run, so a lost send is still reported as uncertain.
-      const hold = await withDbContext(deps.db, {}, (tx) => getInstallationHold(tx));
-      const due = await withDbContext(deps.db, { scheduler: 'on' }, (tx) => dueIntents(tx, 25));
-      for (const d of due) {
-        if (!running) return;
-        const claim = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
-          claimDueIntentToken(tx, d.workspaceId, d.intentId, 120),
-        );
-        if (claim === null) continue;
-        if (hold.kind !== null) {
-          const held = await withDbContext(deps.db, { workspaceId: d.workspaceId }, (tx) =>
-            getIntent(tx, d.workspaceId, d.intentId),
-          );
-          if (held?.status !== 'submitting' && held?.status !== 'accepted') continue;
-        }
-        try {
-          const outcome = await dispatchIntent(deps, d.workspaceId, d.intentId, claim);
-          deps.logger.debug({ intentId: d.intentId, outcome }, 'dispatch decision');
-        } catch (err) {
-          // A database failure before submission: the claim expires and the intent is tried again;
-          // an intent already "submitting" is never resent (its watchdog makes it uncertain).
-          deps.logger.error({ err, intentId: d.intentId }, 'dispatch failed');
-        }
-      }
+      await dispatchPass(deps, () => running);
     } catch (err) {
       deps.logger.error({ err }, 'dispatcher pass failed');
     }
