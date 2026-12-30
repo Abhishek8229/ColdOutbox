@@ -35,6 +35,7 @@ import {
   saveCampaignRequest,
   senderDistribution,
   simulateRequest,
+  type PlanningCapacity,
   simulationResult,
   type CampaignChecks,
   type CampaignDetail,
@@ -156,6 +157,7 @@ import type { FastifyRequest } from 'fastify';
 import type { ApiApp } from './app.ts';
 import {
   approvalCheck,
+  isPlanning,
   evaluate,
   findingText,
   fullyApproved,
@@ -342,12 +344,13 @@ async function detailFor(
     updatedAt: iso(campaign.updatedAt),
     updatedBy: campaign.updatedByName,
     problems: [
-      ...settingsProblems(campaign.name, settings, campaign.audienceCount, todayIn(tz, Date.now())),
+      ...settingsProblems(campaign.name, settings, campaign.audienceCount, todayIn(tz, Date.now()), ctx.planning),
       ...(progress && progressText && progress.remaining > 0
         ? [{ section: 'messages' as const, field: 'drafts', message: progressText }]
         : []),
     ],
     writingProgress: progress && progressText ? { ...progress, text: progressText } : null,
+    planning: ctx.planning,
     lists,
     pendingListMembers: pending,
     mailboxes: ctx.mailboxes
@@ -515,6 +518,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
     else if (!incomplete && !notAllowed) awaiting += 1;
   }
   const realReasons: string[] = outbound === 'off' ? [sendingExplanation(outbound)] : [];
+  if (ctx.planning) realReasons.push('No mailbox is connected. An eligible mailbox is required to send.');
   const selected = ctx.senders.filter((m) => m !== null);
   if (selected.some((m) => !m.canSend))
     realReasons.push(
@@ -792,7 +796,7 @@ function planFor(
     blockers.push(
       `This campaign uses ${APPROVAL_MODE_TEXT[c.approvalMode].label.toLowerCase()}. Switch to campaign approval to approve the plan as a whole.`,
     );
-  for (const p of settingsProblems(c.name, ctx.settings, c.audienceCount)) blockers.push(p.message);
+  for (const p of settingsProblems(c.name, ctx.settings, c.audienceCount, null, ctx.planning)) blockers.push(p.message);
   const linkGap = websiteLinkGap(ctx);
   if (linkGap) blockers.push(linkGap);
   for (const step of ctx.steps) {
@@ -929,6 +933,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     },
     async (request) =>
       tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
+        const mailboxes = await senderMailboxes(tx, access.workspaceId);
         const summary = (c: CampaignRow) => {
           const s = normalizeSettings(c.settings);
           return {
@@ -941,7 +946,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             followUps: s.sequence.followUps,
             senders: s.senders.mailboxIds.length,
             startDate: s.schedule.startDate,
-            problems: settingsProblems(c.name, s, c.audienceCount).length,
+            problems: settingsProblems(c.name, s, c.audienceCount, null, isPlanning(c, s, mailboxes)).length,
             updatedAt: iso(c.updatedAt),
             updatedBy: c.updatedByName,
             runState: c.runState,
@@ -2249,7 +2254,7 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
             })),
           ),
         };
-        return simulate(ctx, evaluated, scope, outbound, limits);
+        return simulate(ctx, evaluated, scope, outbound, limits, input.planning);
       });
     },
   );
@@ -2309,24 +2314,49 @@ export function simulate(
   scope: 'eligible' | 'approved',
   outbound: OutboundMode = 'off',
   limits?: { workspaceDaily: number; globalLimits: GlobalForecastLimits },
+  assumed?: PlanningCapacity,
 ): SimulationResult {
   const usable = (r: EvaluatedRecipient) =>
     r.eligibility.status === 'eligible' &&
     r.steps.every((s) => s.state !== 'needs_details' && s.state !== 'not_allowed' && s.state !== 'rejected') &&
     (scope === 'eligible' || fullyApproved(r));
   const included = evaluated.filter(usable);
-  const mailboxes = ctx.senderIds.map((id, i) => {
-    const m = ctx.senders[i] ?? null;
-    return { id, email: m?.email ?? 'Removed mailbox', domain: m?.domain ?? 'unknown' };
-  });
+  // With no mailbox connected, people are shared between assumed mailboxes on one assumed domain. The
+  // campaign's own limits still apply: an assumption can lower the daily number, never raise it.
+  const planning = ctx.planning
+    ? (assumed ?? { mailboxes: 1, perMailboxDaily: ctx.settings.limits.mailboxDaily })
+    : null;
+  const mailboxes = planning
+    ? Array.from({ length: planning.mailboxes }, (_, i) => ({
+        id: `planning-${String(i + 1)}`,
+        email: `Assumed mailbox ${String(i + 1)}`,
+        domain: 'assumed domain',
+      }))
+    : ctx.senderIds.map((id, i) => {
+        const m = ctx.senders[i] ?? null;
+        return { id, email: m?.email ?? 'Removed mailbox', domain: m?.domain ?? 'unknown' };
+      });
   const forecast = forecastCampaign({
-    settings: ctx.settings,
-    recipients: included.map((r) => ({ mailbox: r.senderIndex, company: r.row.personal ? null : r.row.companyGroup })),
+    settings: planning
+      ? {
+          ...ctx.settings,
+          limits: {
+            ...ctx.settings.limits,
+            mailboxDaily: Math.min(ctx.settings.limits.mailboxDaily, planning.perMailboxDaily),
+          },
+        }
+      : ctx.settings,
+    recipients: included.map((r, i) => ({
+      mailbox: planning ? i % planning.mailboxes : r.senderIndex,
+      company: r.row.personal ? null : r.row.companyGroup,
+    })),
     mailboxes,
     now: Date.now(),
     ...(limits ?? {}),
   });
   const realReasons: string[] = [sendingExplanation(outbound)];
+  if (planning)
+    realReasons.push('No mailbox is connected. Connect an eligible mailbox and approve the drafts again to send.');
   if (ctx.senders.some((m) => m && !m.canSend))
     realReasons.push('Some selected mailboxes have read-only access. An owner can choose Allow sending first.');
   if (ctx.senders.some((m) => m?.simulated))
@@ -2365,6 +2395,7 @@ export function simulate(
       ready: outbound !== 'off' && ctx.senders.some((m) => m?.canSend && m.status === 'connected'),
       reasons: realReasons,
     },
+    planning,
     effects: { emailsSent: 0, jobsCreated: 0, capacityReserved: 0, aiUnitsUsed: 0, countersChanged: 0 },
   };
 }

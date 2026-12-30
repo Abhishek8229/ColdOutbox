@@ -65,6 +65,16 @@ Eligibility, approval and sending readiness are shown separately, with counts an
 
 The simulation runs in a database transaction switched to read-only before it reads the campaign, so it cannot create a job, a reservation, a counter or any record. It consumes no AI units. The response states `simulated: true` and zero effects, and the screen says the real readiness separately. The forecast for the target workload (12,000 people, nine mailboxes on three domains, two follow-ups, 36,000 messages) runs in well under a second.
 
+## Planning without a mailbox
+
+A campaign can be prepared, approved and simulated before any mailbox is connected, including on an installation with `MAILBOX_PROVIDERS=off`. Planning mode applies only while the campaign was never launched, chooses no sender and its workspace has no connected mailbox.
+
+- Choosing senders is not required to finish setup or approve. Sender placeholders show as `[Your name]`, `[Your first name]` and `[your email address]`; a fallback such as `{{sender_name|Asha}}` is used instead. `{{portfolio_link}}` still needs a mailbox.
+- Every person-level check still applies: do-not-contact, permission evidence, holds, duplicates and address problems.
+- The simulation uses assumed capacity: 1 to 10 mailboxes on one assumed domain, at 1 to 200 emails a day each. The campaign's own limits still apply, so an assumption can lower the daily number but not raise it. The screen marks the figures as hypothetical. The browser remembers them; the server does not store them.
+- Nothing can be sent. Launch still needs sending switched on, a connected mailbox with send permission and a confirmation.
+- After a mailbox is connected, choose it under Senders. Each message then has a different sender address and fingerprint, so drafts need approval again. Drafts and the campaign's settings are kept. Nothing launches by itself.
+
 ## Trying it locally
 
 With the local stack running (`pnpm dev`) and the mailbox simulator (`pnpm mail:simulator`, see [docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)):

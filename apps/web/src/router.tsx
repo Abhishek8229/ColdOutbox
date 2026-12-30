@@ -142,6 +142,20 @@ export const router = createBrowserRouter([
       },
       { path: '/sign-in', element: <SignInRoute /> },
       {
+        path: '/privacy',
+        ...page(
+          () => import('./pages/legal/PrivacyPage.tsx'),
+          (m) => <m.PrivacyPage />,
+        ),
+      },
+      {
+        path: '/terms',
+        ...page(
+          () => import('./pages/legal/TermsPage.tsx'),
+          (m) => <m.TermsPage />,
+        ),
+      },
+      {
         path: '/w/:workspaceId',
         element: (
           <SignedIn>

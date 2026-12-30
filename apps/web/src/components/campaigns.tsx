@@ -963,6 +963,14 @@ export function ForecastView({ result }: { result: SimulationResult }) {
         <strong>Simulation only.</strong> Nothing was sent, scheduled or reserved, no AI was used and no live counter
         changed. Real readiness: not ready. {result.realReadiness.reasons.join(' ')}
       </p>
+      {result.planning ? (
+        <p className="notice">
+          <strong>Hypothetical capacity.</strong>{' '}
+          {plural(result.planning.mailboxes, 'assumed mailbox', 'assumed mailboxes')} at up to{' '}
+          {plural(result.planning.perMailboxDaily, 'email', 'emails')} a day each, on one domain. These are estimates,
+          not your mailboxes or a provider allowance.
+        </p>
+      ) : null}
       <dl className="tally" aria-label="Audience in the simulation">
         <Tally label="Unique people" value={a.unique} />
         <Tally label="Eligible" value={a.eligible} tone="ok" />

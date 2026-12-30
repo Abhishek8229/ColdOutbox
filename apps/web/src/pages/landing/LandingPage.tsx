@@ -365,6 +365,8 @@ export function LandingPage() {
           </div>
           <nav className="lp-foot__links" aria-label="Footer">
             <Link to="/sign-in">Sign in</Link>
+            <Link to="/privacy">Privacy Policy</Link>
+            <Link to="/terms">Terms of Service</Link>
             <a href="https://github.com/Abhishek8229/ColdOutbox" rel="noopener noreferrer">
               Source code
             </a>

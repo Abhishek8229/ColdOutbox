@@ -35,6 +35,16 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Merged (simulated)             |
 
+## Public policy pages and planning without a mailbox
+
+`/privacy` and `/terms` for the hosted service, on `feat/web-legal-pages` from `main` commit `13bbbc8`. No migration, no new dependency and no workflow change.
+
+- **Pages:** both are public, linked from the home page footer and the sign-in page, and answer any client with 200. The text describes the hosted service with mailboxes, sending, AI and payments switched off, and marks those features as not enabled.
+- **Planning without a mailbox:** campaigns can be prepared, approved and simulated with assumed capacity while no mailbox is connected ([docs/campaigns.md](docs/campaigns.md#planning-without-a-mailbox)). Launch is unchanged and still refuses without sending, a mailbox and a confirmation. Choosing a mailbox later requires approval again.
+- **Sign-in page:** states that signing in accepts the Terms, and names the Google account identifier among the stored values.
+- **Keep accurate:** update both pages before switching on any optional feature, or when retention, backups, logging or hosting change.
+- **Known limits:** no self-service account or workspace deletion, so deletion requests are handled by hand. Resuming a previously launched campaign is still allowed while sending is off, as before. The pages have had no legal review.
+
 ## Pre-deployment readiness assessment
 
 Repository and operational readiness pass on `fix/pre-deployment-readiness` from `main` commit `fef6d5b` (after main CI #92 passed). No migration, no new dependency, no workflow change and no AWS deployment.

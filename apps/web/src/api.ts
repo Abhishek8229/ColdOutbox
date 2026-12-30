@@ -134,6 +134,7 @@ import {
   type AnalyticsConnectRequest,
   type AttributionRequest,
   type AudienceSourceInput,
+  type PlanningCapacity,
   aiProgress,
   applyStructureResult,
   externalBatchDetail,
@@ -792,10 +793,15 @@ export const withdrawPermission = (workspaceId: string, campaignId: string, lead
     method: 'POST',
     body: json({ note }),
   });
-export const simulateCampaign = (workspaceId: string, campaignId: string, scope: 'eligible' | 'approved') =>
+export const simulateCampaign = (
+  workspaceId: string,
+  campaignId: string,
+  scope: 'eligible' | 'approved',
+  planning?: PlanningCapacity,
+) =>
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/simulate`, simulationResult, {
     method: 'POST',
-    body: json({ scope }),
+    body: json({ scope, planning }),
   });
 /** What the schedule preview plans from (eligible people by mailbox, other campaigns' work). Reads only. */
 export const getScheduleLoad = (workspaceId: string, campaignId: string, timeZone: string) =>
