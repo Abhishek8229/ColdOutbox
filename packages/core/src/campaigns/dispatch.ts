@@ -80,6 +80,8 @@ export const DISPATCH_HOLD_REASONS = [
   'previous_step_unconfirmed',
   'no_thread',
   'recipient_hold',
+  // A scheduled message waiting out a confirmed absence: it stays scheduled and is checked again after the date.
+  'waiting_for_return',
   'safety_pause',
   'send_unavailable',
   'mailbox_mode_mismatch',
@@ -133,10 +135,14 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
     'The sending domain has neither SPF nor DKIM. Fix the records; the message goes once a check confirms one of them.',
   waiting_for_domain_check: 'Waiting for a fresh check of the sending domain’s SPF and DKIM.',
   sync_unavailable: 'The mailbox could not be refreshed before this follow-up, so replies may be missing.',
-  sync_incomplete: 'The mailbox has not finished its first sync. Follow-ups need complete reply history.',
+  sync_incomplete:
+    'The mailbox has not finished its first sync, or a message could not be read. Follow-ups need complete reply history.',
   previous_step_unconfirmed: 'The previous step is not confirmed in the Sent folder yet.',
   no_thread: 'The original conversation could not be found, so the follow-up cannot stay in the same thread.',
-  recipient_hold: 'The person is on hold (an absence reply, a delayed delivery or a possible stop request).',
+  recipient_hold:
+    'The person is on hold (an absence reply, a delayed delivery or a possible stop request). A held campaign message goes back with Apply approvals once the hold is resolved.',
+  waiting_for_return:
+    'The person is away and their reply stated a return date. It goes out after that date if every check still passes; nothing needs approving again unless the message changed.',
   company_hold: 'Their company is on hold. No one there is contacted while the hold lasts.',
   no_permission: 'No permission to contact this person is recorded. Open it in Compose, say why, and confirm it again.',
   limits_not_set:
@@ -354,7 +360,8 @@ export function insideWindow(settings: CampaignSettings, now: number): boolean {
 /**
  * When a follow-up becomes due: its delay in calendar days after the previous
  * step was sent, counted in the campaign's time zone, at the same local time
- * of day (or the next sending window after that).
+ * of day, and never before 24 elapsed hours per day of delay (a day the clocks
+ * go forward is shorter); or the next sending window after that.
  */
 export function followUpDueAt(settings: CampaignSettings, step: SequenceStep, previousSentAt: number): number | null {
   const delay =
@@ -368,7 +375,7 @@ export function followUpDueAt(settings: CampaignSettings, step: SequenceStep, pr
   // Wall time is read in whole minutes (zone offsets are whole minutes too). Put the seconds and milliseconds
   // back, or the follow-up would be due up to a minute before its delay has passed.
   const target = localToUtc(addDays(w.date, delay), w.minutes, tz).at + (previousSentAt % 60_000);
-  return nextEligibleTime(settings, target);
+  return nextEligibleTime(settings, Math.max(target, previousSentAt + delay * 86_400_000));
 }
 
 // ---------------------------------------------------------------------------

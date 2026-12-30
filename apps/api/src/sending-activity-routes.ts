@@ -46,6 +46,7 @@ import {
   sendingIdentities,
   setReportingTimeZone,
   upcomingSummary,
+  followUpTimes,
   type ActivityFilter,
   type GlobalLimitsConfig,
   type RollingScopeUsage,
@@ -262,6 +263,7 @@ function breakdown(
       failed: r?.failed ?? 0,
       uncertain: r?.uncertain ?? 0,
       nextPlannedAt: r?.nextPlannedAt ?? null,
+      nextPlannedEstimated: r?.nextPlannedEstimated ?? false,
       allowance: ctx.mailboxAllowance(email),
     };
   }
@@ -425,12 +427,14 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
         const ctx = await limitsContext(tx, access.workspaceId);
         const now = Date.now();
         const day = reportingDay(ctx.zone, now);
+        const times = await followUpTimes(tx, access.workspaceId);
         // Remaining work counts from the day's start, so a message overdue by a few minutes is still "today".
         const all = await activityByMailbox(tx, access.workspaceId, {
           from: day.from,
           to: day.to,
           scheduledFrom: day.from,
           filter: {},
+          times,
         });
         const scoped =
           filter.domain || filter.mailbox || filter.type || filter.campaignId
@@ -439,6 +443,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
                 to: day.to,
                 scheduledFrom: day.from,
                 filter,
+                times,
               })
             : all;
         const state = await currentStateCounts(tx, access.workspaceId, filter);
@@ -449,6 +454,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
           timeZone: ctx.zone,
           bucket: 'hour',
           filter,
+          times,
         });
         const remaining = scoped.rows.reduce((s, r) => s + r.scheduled, 0);
         return {
@@ -521,7 +527,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
             ...d,
             mailboxes: mailboxes
               .filter((m) => m.sent + m.failed + m.uncertain > 0)
-              .map(({ allowance: _b, nextPlannedAt: _c, scheduled: _d, ...m }) => m),
+              .map(({ allowance: _b, nextPlannedAt: _c, nextPlannedEstimated: _e, scheduled: _d, ...m }) => m),
           }))
           .filter((d) => d.sent + d.failed + d.uncertain > 0);
         return {
@@ -561,6 +567,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
           to: range.end,
           timeZone: ctx.zone,
           filter,
+          times: await followUpTimes(tx, access.workspaceId),
         });
         const state = await currentStateCounts(tx, access.workspaceId, filter);
         const sum = (t: Record<string, number>) => Object.values(t).reduce((a, b) => a + b, 0);
@@ -652,6 +659,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
           order: q.status === 'scheduled' || from > today ? 'soonest' : 'newest',
           limit: PAGE_SIZE,
           offset: (page - 1) * PAGE_SIZE,
+          times: await followUpTimes(tx, access.workspaceId),
         });
         return {
           total: res.total,
@@ -660,6 +668,7 @@ export function registerSendingActivityRoutes(app: ApiApp, deps: { tools: Sessio
           rows: res.rows.map((r) => ({
             id: r.id,
             at: r.at,
+            atEstimated: r.atEstimated,
             mailbox: r.mailbox,
             domain: r.domain,
             campaignId: r.campaignDeleted ? null : r.campaignId,

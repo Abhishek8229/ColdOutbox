@@ -184,9 +184,46 @@ export async function releaseHold(
     update coldoutbox.protection_holds
        set released_at = now(), released_by = ${input.userId}, release_note = ${input.note}
      where workspace_id = ${input.workspaceId} and id = ${input.holdId}`);
+  await endAbsenceWaits(tx, input.workspaceId, input.holdId);
   const [hold] = await listHolds(tx, input.workspaceId, { ids: [input.holdId], limit: 1 });
   if (!hold) return { kind: 'not_found' };
   return { kind: 'released', hold };
+}
+
+/**
+ * Messages waiting for a return date are looked at now once a person releases that absence. Dispatch still applies
+ * every check, so another active hold keeps them back.
+ */
+async function endAbsenceWaits(tx: Transaction, workspaceId: string, holdId: string): Promise<void> {
+  await tx.execute(sql`
+    with freed as (
+      update coldoutbox.send_intents i set due_at = now(), reason = null, updated_at = now()
+        from coldoutbox.protection_holds h
+       where h.workspace_id = ${workspaceId} and h.id = ${holdId} and h.scope = 'lead' and h.reason = 'out_of_office'
+         and i.workspace_id = h.workspace_id and i.email_hash = h.target_key and i.status = 'scheduled'
+         and i.reason = 'waiting_for_return'
+      returning i.id)
+    update coldoutbox.send_schedule s set due_at = now() from freed
+     where s.workspace_id = ${workspaceId} and s.intent_id = freed.id`);
+}
+
+/**
+ * When a person's confirmed absence ends: the first moment after the stated return date. Null unless every active
+ * hold on them is an absence with a date, so undated absences and all other holds wait for a person.
+ */
+export async function confirmedAbsenceEnd(
+  tx: Transaction,
+  workspaceId: string,
+  emailHash: string,
+): Promise<Date | null> {
+  const rows = await tx.execute<{ ends_at: string | null }>(sql`
+    select case when bool_and(reason = 'out_of_office' and until_on is not null)
+                then max((until_on + 1)::timestamptz)::text end as ends_at
+      from coldoutbox.protection_holds
+     where workspace_id = ${workspaceId} and scope = 'lead' and target_key = ${emailHash} and released_at is null
+       and (reason <> 'out_of_office' or until_on is null or until_on >= current_date)`);
+  const endsAt = rows.rows[0]?.ends_at;
+  return endsAt ? new Date(endsAt) : null;
 }
 
 export async function getHold(tx: Transaction, workspaceId: string, holdId: string): Promise<HoldRow | null> {

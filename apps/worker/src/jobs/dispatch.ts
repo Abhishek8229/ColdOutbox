@@ -44,6 +44,7 @@ import {
   claimDueIntentToken,
   claimStillHeld,
   completeIfDone,
+  deferDueMailboxMessages,
   dueIntents,
   getInstallationHold,
   getOperationState,
@@ -116,6 +117,7 @@ import {
 } from '@coldoutbox/db';
 import { isMailSendError, type MailProviders, type MailSender, type OutboundMessage } from '@coldoutbox/providers';
 import type { Logger, MailboxSettings } from '@coldoutbox/runtime';
+import { absenceEnd, absenceWait } from './absence-wait.ts';
 import { runMailboxSync, type MailboxSyncDeps } from './mailbox-sync.ts';
 import { senderAuthentication, senderUnauthenticated } from './sender-authentication.ts';
 
@@ -265,6 +267,30 @@ async function settle(
       reason: reasonOf(how.reason),
     });
   return 'cancelled';
+}
+
+/**
+ * A wait that belongs to the mailbox, not the person: the campaign's other due messages from it wait with this
+ * one, so a backlog does not take up the dispatcher while other mail could go.
+ */
+async function waitWithMailbox(
+  tx: Transaction,
+  intent: IntentRow,
+  wait: { at: Date; reason: string; now: number; pacing: boolean },
+): Promise<DispatchOutcome> {
+  const outcome = await settle(tx, intent, { kind: 'later', at: wait.at, reason: wait.reason });
+  if (intent.kind === 'campaign' && intent.campaignId)
+    await deferDueMailboxMessages(tx, {
+      workspaceId: intent.workspaceId,
+      campaignId: intent.campaignId,
+      mailboxId: intent.mailboxId,
+      simulated: intent.simulated,
+      now: new Date(wait.now),
+      until: wait.at,
+      reason: wait.reason,
+      replanBefore: wait.pacing ? new Date(wait.now - RECOVERY_LATE_MS) : null,
+    });
+  return outcome;
 }
 
 /** Step 2: every check, then either nothing or a committed "submitting". */
@@ -441,6 +467,15 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
         };
       const left = stepBlockingReasons(r.eligibility.reasons, intent.step);
       if (left.length > 0) {
+        // A dated absence ends by itself: the message waits for the return date instead of needing a person.
+        const wait = await absenceWait(tx, {
+          intent,
+          reasons: left,
+          settings: ctx.settings,
+          campaignAllowance: allowanceToday,
+          now,
+        });
+        if (wait) return { kind: 'done', outcome: await settle(tx, intent, wait) };
         const first = left[0];
         const reason = (first ? HOLD_FOR[first] : undefined) ?? 'not_eligible';
         return { kind: 'done', outcome: await settle(tx, intent, { kind: 'hold', reason }) };
@@ -578,10 +613,11 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
         if (auth)
           return {
             kind: 'done',
-            outcome: await settle(tx, intent, {
-              kind: 'later',
+            outcome: await waitWithMailbox(tx, intent, {
               at: new Date(nextSendTime(ctx.settings, auth.retryAt) ?? auth.retryAt),
               reason: auth.reason,
+              now,
+              pacing: Boolean(ctx.settings.pacing),
             }),
           };
       }
@@ -698,9 +734,14 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
         if (frees !== null) later = Math.max(now + 1000, frees + 1000);
       }
       const at = calendar ? (nextSendTime(calendar, later) ?? later) : later;
+      const wait = { at: new Date(at), reason: `limit_${limited}`, now, pacing: Boolean(calendar?.pacing) };
       return {
         kind: 'done',
-        outcome: await settle(tx, intent, { kind: 'later', at: new Date(at), reason: `limit_${limited}` }),
+        // A company's or a person's limit holds only that recipient back.
+        outcome:
+          limited === 'company' || limited === 'contact'
+            ? await settle(tx, intent, { kind: 'later', at: wait.at, reason: wait.reason })
+            : await waitWithMailbox(tx, intent, wait),
       };
     }
     const sharedFree = spacing > 0 && counts.lastMailboxAt ? counts.lastMailboxAt.getTime() + minutes(spacing) : 0;
@@ -710,7 +751,12 @@ async function decide(deps: DispatchDeps, workspaceId: string, intentId: string,
       const at = Math.max(sharedFree, ownFree);
       return {
         kind: 'done',
-        outcome: await settle(tx, intent, { kind: 'later', at: new Date(at), reason: 'spacing' }),
+        outcome: await waitWithMailbox(tx, intent, {
+          at: new Date(at),
+          reason: 'spacing',
+          now,
+          pacing: Boolean(calendar?.pacing),
+        }),
       };
     }
 
@@ -835,7 +881,11 @@ async function changedSinceDecision(
   const [r] = await evaluate(tx, await loadContext(tx, campaign), { leadIds: [intent.leadId], only: true });
   if (!r) return { kind: 'cancel', reason: 'removed_from_campaign' };
   if (r.eligibility.status === 'blocked') return { kind: 'cancel', reason: 'blocked', allSteps: true };
-  const [reason] = stepBlockingReasons(r.eligibility.reasons, intent.step);
+  const blocking = stepBlockingReasons(r.eligibility.reasons, intent.step);
+  const [reason] = blocking;
+  // A dated absence that arrived meanwhile: put it back; the next decision plans it after the return date.
+  if (reason && (await absenceEnd(tx, intent, blocking)))
+    return { kind: 'wait', reason: 'waiting_for_return', until: now + 1000 };
   if (reason) return { kind: 'hold', reason: HOLD_FOR[reason] ?? 'not_eligible' };
   const step = r.steps.find((s) => s.step === intent.step);
   if (r.sender?.id !== intent.mailboxId) return { kind: 'hold', reason: 'sender_changed' };

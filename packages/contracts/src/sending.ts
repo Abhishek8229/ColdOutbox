@@ -119,6 +119,8 @@ export const campaignRun = z.object({
   counts,
   reasons: z.array(reasonRow),
   nextDueAt: isoDateTime.nullable(),
+  /** `nextDueAt` is the earliest a follow-up may go, not a time on record. */
+  nextDueEstimated: z.boolean(),
   footer: z.string(),
   can: z.object({
     launch: z.boolean(),
@@ -157,6 +159,8 @@ export const intentRow = z.object({
   sender: z.string(),
   subject: z.string(),
   dueAt: isoDateTime.nullable(),
+  /** `dueAt` is the earliest a follow-up may go, not a time on record. */
+  dueEstimated: z.boolean(),
   submittedAt: isoDateTime.nullable(),
   acceptedAt: isoDateTime.nullable(),
   sentAt: isoDateTime.nullable(),

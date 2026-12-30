@@ -215,7 +215,9 @@ async function review(
       // The previous step decides when a follow-up may go: Follow-up 2 never before Follow-up 1.
       let needs: string | null = null;
       let waits = false;
-      let notBefore: number | null = options.now;
+      // An initial email is never planned before the time it had been planned for.
+      let notBefore: number | null =
+        original.step === 'initial' && original.dueAt ? Math.max(options.now, Date.parse(original.dueAt)) : options.now;
       let earliestText = '';
       const prevStep = previousOf(original.step);
       if (prevStep) {

@@ -423,6 +423,27 @@ export function openGraphSession(client: MicrosoftClient, endpoints: MicrosoftEn
       if (!nextLink && !deltaLink) throw new MailProviderError('unexpected');
       return { messages, removed, nextLink, deltaLink };
     },
+    async message(id, folders) {
+      let item: GraphMessage;
+      try {
+        item = await get<GraphMessage>(
+          `/me/messages/${encodeURIComponent(id)}?$select=${MESSAGE_FIELDS}`,
+          'IdType="ImmutableId"',
+        );
+      } catch (error) {
+        if (error instanceof MailProviderError && error.kind === 'not_found') return null;
+        throw error;
+      }
+      const folder = folders.find((f) => f.id === item.parentFolderId) ?? {
+        id: item.parentFolderId ?? '',
+        name: 'Folder',
+        wellKnown: null,
+      };
+      const normalized = normalizeGraphMessage(item, folder);
+      // An incomplete answer is a failed read, never a message that is gone.
+      if (!normalized) throw new MailProviderError('unexpected');
+      return normalized;
+    },
     async details(id, options) {
       try {
         const m = await get<{

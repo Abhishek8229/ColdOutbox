@@ -82,6 +82,7 @@ import {
   readableMailboxIds,
   recentContactReservation,
   recipientHistory,
+  followUpTimes,
   recipientRestriction,
   recordActivity,
   recordPermissions,
@@ -295,19 +296,36 @@ async function viewerOf(tx: Transaction, access: WorkspaceAccess): Promise<Viewe
   };
 }
 
-function contactView(c: RecipientContact, viewer: Viewer) {
+function contactView(c: RecipientContact & { atEstimated?: boolean }, viewer: Viewer) {
   return {
     kind: c.kind,
     label: contactLabel(c),
     status: c.status,
     statusText: INTENT_STATUS_TEXT[c.status],
     at: c.at,
+    atEstimated: c.atEstimated ?? false,
     sender: c.senderEmail,
     campaignId: viewer.can.campaigns ? c.campaignId : null,
     campaignName: c.campaignName,
     conversationId: viewer.can.inbox && viewer.readable.has(c.mailboxId) ? c.conversationId : null,
     composeId: c.composeId,
   };
+}
+
+/**
+ * Planned messages with the time each may be shown with, soonest first. A held or waiting step has none, and a
+ * follow-up stored before its delay has passed shows the earliest it may go instead.
+ */
+async function plannedTimes(tx: Transaction, workspaceId: string, planned: RecipientContact[]) {
+  const times = await followUpTimes(tx, workspaceId, { intentIds: planned.map((c) => c.intentId) });
+  const order = (at: string | null) => (at ? Date.parse(at) : Number.MAX_SAFE_INTEGER);
+  return planned
+    .map((c) => {
+      const corrected = times.get(c.intentId);
+      const at = c.status !== 'scheduled' ? null : corrected === undefined ? c.at : corrected;
+      return { ...c, at, atEstimated: c.status === 'scheduled' && typeof corrected === 'string' };
+    })
+    .sort((a, b) => order(a.at) - order(b.at));
 }
 
 const SUPPRESSION_TEXT: Record<string, string> = {
@@ -360,7 +378,11 @@ async function checkRecipient(
   const all = [...h.contacted, ...h.planned].filter((c) => c.intentId !== excludeIntentId);
   const otherContact = all.some((c) => !mine(c)) || (h.replied !== null && !mine(h.replied));
   const contacted = h.contacted.filter((c) => c.intentId !== excludeIntentId && mine(c));
-  const planned = h.planned.filter((c) => c.intentId !== excludeIntentId && mine(c));
+  const planned = await plannedTimes(
+    tx,
+    access.workspaceId,
+    h.planned.filter((c) => c.intentId !== excludeIntentId && mine(c)),
+  );
   const replied = h.replied && mine(h.replied) ? h.replied : null;
   const last = contacted[0];
   const restrictionText =
@@ -503,7 +525,7 @@ async function prepare(
       warnings.push({
         code: 'planned',
         tone: 'warn',
-        text: `Another email to them is already planned${next.at ? ` for ${whenText(Date.parse(next.at), zone)}` : ''} (${next.campaignName ? `campaign “${next.campaignName}”` : next.label.toLowerCase()}).`,
+        text: `Another email to them is already planned${next.at ? ` ${next.atEstimated ? 'no earlier than' : 'for'} ${whenText(Date.parse(next.at), zone)}` : ''} (${next.campaignName ? `campaign “${next.campaignName}”` : next.label.toLowerCase()}).`,
       });
     if (check.lead?.priorStateText && !check.restriction)
       warnings.push({

@@ -95,6 +95,8 @@ const contact = z.object({
   status: intentStatus,
   statusText: z.string(),
   at: isoDateTime.nullable(),
+  /** `at` is the earliest a follow-up may go, not a time on record. */
+  atEstimated: z.boolean(),
   sender: z.string(),
   campaignId: z.uuid().nullable(),
   campaignName: z.string().nullable(),

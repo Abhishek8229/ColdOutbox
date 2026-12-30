@@ -29,6 +29,8 @@ export interface DeletedStep {
   experimentId: string | null;
   variant: 'a' | 'b' | null;
   cancelledAt: string;
+  /** The time it had been planned for when it was cancelled. */
+  dueAt: string | null;
 }
 
 export interface CampaignContact {
@@ -84,10 +86,12 @@ export async function deletedSteps(
     experiment_id: string | null;
     variant: 'a' | 'b' | null;
     updated_at: string;
+    due_at: string | null;
   }>(sql`
     select i.id, i.campaign_id, i.step, i.mailbox_id, i.sender_email, i.sender_domain, i.recipient_email, i.email_hash,
            i.company_key, i.fingerprint, i.conversation_id, i.provider_thread_id, i.in_reply_to, i.reference_ids,
-           i.simulated, i.experiment_id, i.variant, i.updated_at::text as updated_at
+           i.simulated, i.experiment_id, i.variant, i.updated_at::text as updated_at,
+           i.due_at::text as due_at
       from coldoutbox.send_intents i
      where i.workspace_id = ${workspaceId} and i.kind = 'campaign' and i.lead_id = ${leadId}
        and i.status = 'cancelled' and i.reason = 'lead_deleted'
@@ -117,6 +121,7 @@ export async function deletedSteps(
     experimentId: r.experiment_id,
     variant: r.variant,
     cancelledAt: r.updated_at,
+    dueAt: r.due_at,
   }));
 }
 

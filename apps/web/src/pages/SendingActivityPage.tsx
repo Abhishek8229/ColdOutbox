@@ -299,7 +299,10 @@ function DomainTable({ data, zone }: { data: ActivityToday; zone: string }) {
                       <td className="num">
                         {n(m.allowance.remaining)} <CapacityBadge state={m.allowance.state} />
                       </td>
-                      <td className="num">{m.nextPlannedAt ? dateIn(zone, m.nextPlannedAt) : '–'}</td>
+                      <td className="num">
+                        {m.nextPlannedEstimated ? 'Not before ' : ''}
+                        {m.nextPlannedAt ? dateIn(zone, m.nextPlannedAt) : '–'}
+                      </td>
                     </tr>
                   ))
                 : null}
@@ -401,7 +404,10 @@ function Records({
             <tbody>
               {list.data.rows.map((r) => (
                 <tr key={r.id}>
-                  <td className="num">{r.at ? dateIn(zone, r.at) : 'Pending'}</td>
+                  <td className="num">
+                    {r.atEstimated ? 'Not before ' : ''}
+                    {r.at ? dateIn(zone, r.at) : 'Pending'}
+                  </td>
                   <td>{r.mailbox}</td>
                   <td>
                     {r.campaignId ? (

@@ -288,6 +288,8 @@ test.describe('Extra Information, AI fields and deletion', () => {
     await expect(page.getByText(/2 leads moved to the Recycle Bin/)).toBeVisible();
 
     // 11–12. The Recycle Bin, and restoring.
+    // The notice shows while the lead list is still being read again; loading another address now would cancel that.
+    await settle(page);
     await page.goto(`/w/${ws}/recycle-bin`);
     await expect(page.getByRole('heading', { level: 1, name: 'Recycle Bin' })).toBeVisible();
     await expect(page.getByRole('region', { name: 'Deleted leads' })).toContainText('ada@acme.example');
