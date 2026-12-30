@@ -105,7 +105,9 @@ import {
   launchedLeadIds,
   listIntents,
   listIntentSummaries,
-  nextScheduledDueAt,
+  followUpTimes,
+  nextPlannedDue,
+  type FollowUpTimes,
   type IntentSummaryRow,
   listSenderDomains,
   hasChosenLimit,
@@ -253,7 +255,8 @@ const activity = (
     correlationId: request.id,
   });
 
-function toIntentRow(i: Omit<IntentSummaryRow, 'leadName'> & { leadName?: string | null }) {
+function toIntentRow(i: Omit<IntentSummaryRow, 'leadName'> & { leadName?: string | null }, times: FollowUpTimes) {
+  const corrected = times.get(i.id);
   return {
     id: i.id,
     kind: i.kind,
@@ -267,7 +270,8 @@ function toIntentRow(i: Omit<IntentSummaryRow, 'leadName'> & { leadName?: string
     leadName: i.leadName ?? null,
     sender: i.senderEmail,
     subject: i.subject,
-    dueAt: i.status === 'scheduled' ? i.dueAt : null,
+    dueAt: i.status !== 'scheduled' ? null : corrected === undefined ? i.dueAt : corrected,
+    dueEstimated: i.status === 'scheduled' && typeof corrected === 'string',
     submittedAt: i.submittedAt,
     acceptedAt: i.acceptedAt,
     sentAt: i.sentAt,
@@ -463,7 +467,7 @@ async function runView(
   const plan = poll ? null : await launchPlan(tx, await loadContext(tx, campaign), outbound, state.stoppedAt !== null);
   const counts = await intentCounts(tx, access.workspaceId, { campaignId: campaign.id });
   const reasons = await reasonCounts(tx, access.workspaceId, campaign.id);
-  const nextDueAt = await nextScheduledDueAt(tx, access.workspaceId, campaign.id);
+  const nextDue = await nextPlannedDue(tx, access.workspaceId, campaign.id);
   const safety = campaign.safetyEvidence as { rule?: string; failures?: number; sample?: number; at?: string } | null;
   const canLaunch = can(access.role, 'campaigns.launch');
   const r = campaign.runState;
@@ -514,7 +518,8 @@ async function runView(
       label: reasonText(x.reason) ?? x.reason,
       count: x.n,
     })),
-    nextDueAt,
+    nextDueAt: nextDue.at,
+    nextDueEstimated: nextDue.estimated,
     footer: OPT_OUT_FOOTER,
     can: {
       launch:
@@ -1169,7 +1174,14 @@ export function registerSendingRoutes(
             }
             // Held, unsent steps get every check again; anything still blocked is held again with its reason.
             const settings = normalizeSettings(campaign.settings);
-            for (const h of await heldCampaignIntents(tx, access.workspaceId, campaign.id)) {
+            // Initial emails keeping a time still ahead go back first, then the oldest, so passed ones are
+            // placed around them.
+            const ahead = (h: { step: string | null; dueAt: string | null }) =>
+              Number(h.step === 'initial' && h.dueAt !== null && Date.parse(h.dueAt) > Date.now());
+            const held = (await heldCampaignIntents(tx, access.workspaceId, campaign.id)).sort(
+              (a, b) => ahead(b) - ahead(a) || Date.parse(a.dueAt ?? '9999') - Date.parse(b.dueAt ?? '9999'),
+            );
+            for (const h of held) {
               if (h.reason === 'approval_changed') continue;
               const previous =
                 h.step === 'initial'
@@ -1182,7 +1194,20 @@ export function registerSendingRoutes(
               const retryAt = h.preSubmitFailures > 0 && h.dueAt ? Date.parse(h.dueAt) : 0;
               let due = Math.max(Date.now(), retryAt);
               let reason: string | null = null;
-              if (h.step && h.step !== 'initial' && previous?.sentAt) {
+              // The instant from which a sending pattern finds the message a free place; null leaves `due` as it is.
+              let placeFrom: number | null = null;
+              if (h.step === 'initial') {
+                // A planned time still ahead is kept. A passed one, or one the hours or dates no longer allow,
+                // moves to the next time they do, never earlier.
+                const planned = h.dueAt ? Date.parse(h.dueAt) : 0;
+                const open = nextSendTime(settings, Math.max(due, planned));
+                if (open === null) {
+                  await setIntentState(tx, access.workspaceId, h.id, { status: 'held', reason: 'schedule_ended' });
+                  continue;
+                }
+                due = open;
+                if (open !== planned) placeFrom = open;
+              } else if (h.step && previous?.sentAt) {
                 // A follow-up keeps its delay after the previous step's sent time, inside the sending windows.
                 const notBefore = followUpDueAt(settings, h.step, Date.parse(previous.sentAt));
                 if (notBefore === null) {
@@ -1193,30 +1218,31 @@ export function registerSendingRoutes(
                 if (h.dueAt) due = Math.max(due, Date.parse(h.dueAt));
                 if (notBefore > due) {
                   due = notBefore;
-                  // With a sending pattern it takes a free place from then on, as when it was first scheduled.
-                  const placed = settings.pacing
-                    ? await placeMessage(tx, {
-                        workspaceId: access.workspaceId,
-                        campaignId: campaign.id,
-                        intentId: h.id,
-                        mailboxId: h.mailboxId,
-                        settings,
-                        notBefore,
-                        campaignAllowance: gradualDailyLimit(
-                          settings,
-                          campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
-                          // Resuming a safety pause has just unfrozen gradual sending.
-                          campaign.pauseReason !== 'safety' && campaign.gradualFrozenAt
-                            ? Date.parse(campaign.gradualFrozenAt)
-                            : null,
-                          notBefore,
-                        ),
-                      })
-                    : null;
-                  if (placed) {
-                    due = placed.at;
-                    if (placed.pending) reason = 'replan_pending';
-                  }
+                  placeFrom = notBefore;
+                }
+              }
+              // With a sending pattern it takes a free place from then on, as when it was first scheduled.
+              if (placeFrom !== null && settings.pacing) {
+                const placed = await placeMessage(tx, {
+                  workspaceId: access.workspaceId,
+                  campaignId: campaign.id,
+                  intentId: h.id,
+                  mailboxId: h.mailboxId,
+                  settings,
+                  notBefore: placeFrom,
+                  campaignAllowance: gradualDailyLimit(
+                    settings,
+                    campaign.launchedAt ? Date.parse(campaign.launchedAt) : null,
+                    // Resuming a safety pause has just unfrozen gradual sending.
+                    campaign.pauseReason !== 'safety' && campaign.gradualFrozenAt
+                      ? Date.parse(campaign.gradualFrozenAt)
+                      : null,
+                    placeFrom,
+                  ),
+                });
+                if (placed) {
+                  due = placed.at;
+                  if (placed.pending) reason = 'replan_pending';
                 }
               }
               await setIntentState(tx, access.workspaceId, h.id, {
@@ -1300,8 +1326,9 @@ export function registerSendingRoutes(
           limit: PAGE_SIZE,
           offset: (page - 1) * PAGE_SIZE,
         });
+        const times = await followUpTimes(tx, access.workspaceId, { intentIds: list.rows.map((r) => r.id) });
         return {
-          rows: list.rows.map(toIntentRow),
+          rows: list.rows.map((r) => toIntentRow(r, times)),
           total: list.total,
           page,
           pageSize: PAGE_SIZE,

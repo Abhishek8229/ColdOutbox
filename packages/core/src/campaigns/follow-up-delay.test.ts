@@ -4,7 +4,6 @@ import { followUpDueAt, insideWindow, nextSendTime } from './dispatch.ts';
 import { defaultSettings, normalizeSettings, type CampaignSettings } from './settings.ts';
 
 const DAY = 86_400_000;
-const HOUR = 3_600_000;
 
 function settings(tz: string, over: Partial<CampaignSettings['schedule']> = {}, delayDays = 1): CampaignSettings {
   const base = defaultSettings(tz);
@@ -42,11 +41,11 @@ describe('follow-up delay', () => {
     );
   });
 
-  it('counts calendar days across the spring gap and moves a skipped wall time forward', () => {
+  it('waits the full 24 hours across the spring gap', () => {
     // New York skips 02:00-03:00 on 14 March 2027; London skips 01:00-02:00 on 28 March 2027.
-    expect(due(settings('America/New_York'), '2027-03-13T15:00:30.500Z')).toBe('2027-03-14T14:00:30.500Z');
-    expect(due(settings('America/New_York'), '2027-03-13T07:30:15.250Z')).toBe('2027-03-14T07:00:15.250Z');
-    expect(due(settings('Europe/London'), '2027-03-27T01:30:00.001Z')).toBe('2027-03-28T01:00:00.001Z');
+    expect(due(settings('America/New_York'), '2027-03-13T15:00:30.500Z')).toBe('2027-03-14T15:00:30.500Z');
+    expect(due(settings('America/New_York'), '2027-03-13T07:30:15.250Z')).toBe('2027-03-14T07:30:15.250Z');
+    expect(due(settings('Europe/London'), '2027-03-27T01:30:00.001Z')).toBe('2027-03-28T01:30:00.001Z');
   });
 
   it('counts calendar days around the repeated autumn hour', () => {
@@ -78,8 +77,8 @@ describe('follow-up delay', () => {
         const d = wallTime(tz, at);
         const target = addDays(w.date, 1);
         expect(d.date > target || (d.date === target && d.minutes >= w.minutes), `${tz} ${iso(sent)}`).toBe(true);
-        // A calendar day is 23 to 25 hours; only a spring change may shorten it.
-        expect(at - sent, `${tz} ${iso(sent)}`).toBeGreaterThanOrEqual(23 * HOUR);
+        // A calendar day is 23 to 25 hours; a short one still waits the full 24.
+        expect(at - sent, `${tz} ${iso(sent)}`).toBeGreaterThanOrEqual(DAY);
       }
     }
   });

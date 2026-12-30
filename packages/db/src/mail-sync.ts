@@ -281,21 +281,28 @@ export async function knownMessages(
   workspaceId: string,
   mailboxId: string,
   providerMessageIds: string[],
-): Promise<Map<string, { version: number; bodyState: string; conversationId: string | null }>> {
+): Promise<Map<string, { version: number; bodyState: string; conversationId: string | null; removed: boolean }>> {
   if (providerMessageIds.length === 0) return new Map();
   const rows = await tx.execute<{
     provider_message_id: string;
     provider_version: string;
     body_state: string;
     conversation_id: string | null;
+    removed: boolean;
   }>(sql`
-    select provider_message_id, provider_version, body_state, conversation_id from coldoutbox.mail_messages
+    select provider_message_id, provider_version, body_state, conversation_id, removed_at is not null as removed
+      from coldoutbox.mail_messages
      where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId}
        and provider_message_id = any(${sql.param(providerMessageIds)}::text[])`);
   return new Map(
     rows.rows.map((r) => [
       r.provider_message_id,
-      { version: Number(r.provider_version), bodyState: r.body_state, conversationId: r.conversation_id },
+      {
+        version: Number(r.provider_version),
+        bodyState: r.body_state,
+        conversationId: r.conversation_id,
+        removed: r.removed,
+      },
     ]),
   );
 }
@@ -525,17 +532,58 @@ export async function markLeftFolder(
   return rows.rows.length;
 }
 
+/**
+ * Graph: stored messages that arrived in a folder but whose headers could not be read again. Only where they are
+ * now is recorded, so what was read before stays.
+ */
+export async function markArrived(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  messages: Pick<StoredMessageInput, 'providerMessageId' | 'version' | 'unread' | 'folder' | 'providerFolderId'>[],
+): Promise<void> {
+  const touched: string[] = [];
+  for (const m of messages) {
+    const rows = await tx.execute<{ conversation_id: string | null }>(sql`
+      update coldoutbox.mail_messages set removed_at = null, folder = ${m.folder},
+             provider_folder_id = ${m.providerFolderId}, unread = ${m.unread}, provider_version = ${m.version},
+             updated_at = now()
+       where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId}
+         and provider_message_id = ${m.providerMessageId} and provider_version <= ${m.version}
+      returning conversation_id`);
+    for (const row of rows.rows) if (row.conversation_id) touched.push(row.conversation_id);
+  }
+  await refreshConversations(tx, workspaceId, touched);
+}
+
+/** Stop waiting for the text of messages that could not be read; a later successful read still stores it. */
+export async function abandonBodies(
+  tx: Transaction,
+  workspaceId: string,
+  mailboxId: string,
+  providerMessageIds: string[],
+): Promise<void> {
+  if (providerMessageIds.length === 0) return;
+  await tx.execute(sql`
+    update coldoutbox.mail_messages set body_state = 'not_kept', updated_at = now()
+     where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and body_state = 'pending'
+       and provider_message_id = any(${sql.param(providerMessageIds)}::text[])`);
+}
+
 /** Messages in kept conversations whose body still has to be fetched. */
 export async function pendingBodies(
   tx: Transaction,
   workspaceId: string,
   mailboxId: string,
   limit: number,
+  /** Provider message IDs not to try now. */
+  except: string[] = [],
 ): Promise<{ id: string; providerMessageId: string }[]> {
   const rows = await tx.execute<{ id: string; provider_message_id: string }>(sql`
     select id, provider_message_id from coldoutbox.mail_messages
      where workspace_id = ${workspaceId} and mailbox_id = ${mailboxId} and body_state = 'pending'
        and conversation_id is not null and removed_at is null
+       and not (provider_message_id = any(${sql.param(except)}::text[]))
      order by received_at desc limit ${limit}`);
   return rows.rows.map((r) => ({ id: r.id, providerMessageId: r.provider_message_id }));
 }

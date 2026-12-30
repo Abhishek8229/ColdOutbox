@@ -180,6 +180,8 @@ export interface GraphSession extends CredentialHolder {
   folders(): Promise<GraphFolder[]>;
   /** One page of a folder's changes: from `link` (a saved next or delta link) or a new round since `since`. */
   delta(folder: GraphFolder, link: string | null, since: Date): Promise<GraphDeltaPage>;
+  /** One message as a delta page lists it, to try it again, or null when it no longer exists. */
+  message(id: string, folders: GraphFolder[]): Promise<NormalizedMessage | null>;
   /** Reply headers, and the plain-text body when asked for, or null when the message no longer exists. */
   details(
     id: string,

@@ -2,7 +2,7 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current work:** follow-up delay enforcement on `fix/followup-delay-enforcement`, awaiting merge. See [Follow-up delay enforcement](#follow-up-delay-enforcement). The follow-up delay precision fix merged through [PR #26](https://github.com/Abhishek8229/ColdOutbox/pull/26) as `9b5db76`; CI passed on `main`. Deliverability checks and follow-up recovery merged through [PR #25](https://github.com/Abhishek8229/ColdOutbox/pull/25) as `8fdf57b`; CI passed on the pull request, and on `main` one integration test then found the delay defect. See [Deliverability and follow-up recovery](#deliverability-and-follow-up-recovery). The sending safety and campaign reliability fixes merged through [PR #24](https://github.com/Abhishek8229/ColdOutbox/pull/24) as `c2ab0c4`; CI passed on the pull request and `main`. See [Sending safety and reliability](#sending-safety-and-reliability). The warm-up removal merged through [PR #22](https://github.com/Abhishek8229/ColdOutbox/pull/22) as `414dfe6`; see [Warm-up removal](#warm-up-removal). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
+- **Current work:** scheduling and reliability fixes on `fix/scheduling-and-sync-reliability`, awaiting merge. See [Scheduling and reliability fixes](#scheduling-and-reliability-fixes). Follow-up delay enforcement merged through [PR #27](https://github.com/Abhishek8229/ColdOutbox/pull/27) as `1d6a48e`; CI passed on `main`. See [Follow-up delay enforcement](#follow-up-delay-enforcement). The follow-up delay precision fix merged through [PR #26](https://github.com/Abhishek8229/ColdOutbox/pull/26) as `9b5db76`; CI passed on `main`. Deliverability checks and follow-up recovery merged through [PR #25](https://github.com/Abhishek8229/ColdOutbox/pull/25) as `8fdf57b`; CI passed on the pull request, and on `main` one integration test then found the delay defect. See [Deliverability and follow-up recovery](#deliverability-and-follow-up-recovery). The sending safety and campaign reliability fixes merged through [PR #24](https://github.com/Abhishek8229/ColdOutbox/pull/24) as `c2ab0c4`; CI passed on the pull request and `main`. See [Sending safety and reliability](#sending-safety-and-reliability). The warm-up removal merged through [PR #22](https://github.com/Abhishek8229/ColdOutbox/pull/22) as `414dfe6`; see [Warm-up removal](#warm-up-removal). SPF address lookups for `mx` servers merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`. SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; CI passed on the pull request and `main`. See [SPF lookups and recipient changes](#spf-lookups-and-recipient-changes). The reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`; CI passed on the branch, the pull request and `main`. Nothing is deployed.
 - **Previous work:** S10 merged through [PR #15](https://github.com/Abhishek8229/ColdOutbox/pull/15) as `45b9766`; post-merge CI run #58 on `main` passed. S09 merged through [PR #14](https://github.com/Abhishek8229/ColdOutbox/pull/14) as `15f8663`; pre-merge CI run #55 and post-merge run #56 passed. The frontend and UX revamp merged through [PR #13](https://github.com/Abhishek8229/ColdOutbox/pull/13) as `611fbc6`.
 - **Next stage:** none planned. S10 is the last stage in the build sequence; production release work needs the owner's decisions listed under S10.
 
@@ -34,6 +34,28 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | S10   | Google Postmaster Tools, last                                        | Complete (simulated)           |
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Merged (simulated)             |
+
+## Scheduling and reliability fixes
+
+Six defects left after the follow-up delay work, on `fix/scheduling-and-sync-reliability`. No migration and no new dependency.
+
+- **Resume:** a held first email keeps a planned time that is still ahead. A passed or disallowed one moves to the next allowed time, never earlier.
+- **Clock changes:** a follow-up waits at least `delayDays` times 24 hours, and a skipped local time that crosses midnight no longer reads as UTC. A follow-up sent before a spring-forward now goes up to an hour later than before.
+- **Microsoft sync:** one unreadable message is set aside and retried a limited number of times while the rest of the page is saved. Follow-ups wait while it could be a reply. Absences and bounces are recorded only from a full read.
+- **Backlogs:** a wait that belongs to the mailbox moves all of its due messages of that campaign in one statement. With 5,000 blocked messages a healthy one now goes on the second dispatcher pass instead of the 201st.
+- **Out of office:** a follow-up that falls due during a dated absence stays scheduled for after the return date and passes every check again.
+- **Scheduled times:** pages show the earliest eligible time, marked as such, instead of a premature stored one. Nothing stored is rewritten.
+
+Known limits:
+
+- Follow-ups already held for an absence before this change still need **Apply approvals**.
+- A message that can never be read keeps that mailbox's follow-ups held until it can be read or is removed. The app does not name the message.
+- An automatic reply recognisable only by its headers, whose first read failed, counts as a reply and stops the follow-ups.
+- Forecasts and the schedule load preview still use calendar days and stored times.
+- Behaviour is checked against simulated providers only.
+- **Apply approvals** still re-plans from now when the planned time is no longer inside the sending hours, as before.
+
+Local checks: 450 unit tests of the changed packages and 179 integration tests in 22 related files passed, with typecheck, lint and formatting. The two browser specs for the changed pages passed (5 tests). The full suite was not run.
 
 ## Deliverability and follow-up recovery
 

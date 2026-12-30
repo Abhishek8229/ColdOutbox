@@ -525,11 +525,16 @@ export function RecipientPanel({ check, workspaceId }: { check: RecipientCheck; 
       tone: 'warn',
       node: (
         <>
-          Another email is {planned.status === 'waiting' ? 'planned as a follow-up' : 'scheduled'}
+          Another email is{' '}
+          {planned.status === 'waiting'
+            ? 'planned as a follow-up'
+            : planned.status === 'held'
+              ? 'on hold'
+              : 'scheduled'}
           {planned.at ? (
             <>
               {' '}
-              for <strong>{zonedText(planned.at, browserZone())}</strong>
+              {planned.atEstimated ? 'no earlier than' : 'for'} <strong>{zonedText(planned.at, browserZone())}</strong>
             </>
           ) : null}{' '}
           ({planned.campaignName ? `campaign “${planned.campaignName}”` : planned.label.toLowerCase()})
@@ -605,7 +610,10 @@ export function RecipientPanel({ check, workspaceId }: { check: RecipientCheck; 
         <ul id={ids.history} className="rp__detail" aria-label="Contact history">
           {history.map((x, i) => (
             <li key={`${x.at ?? ''}-${String(i)}`}>
-              <span className="num faint">{x.at ? zonedText(x.at, browserZone()) : 'Not timed yet'}</span>
+              <span className="num faint">
+                {x.atEstimated ? 'Not before ' : ''}
+                {x.at ? zonedText(x.at, browserZone()) : 'Not timed yet'}
+              </span>
               <span>{contactLine(x)}</span>
             </li>
           ))}

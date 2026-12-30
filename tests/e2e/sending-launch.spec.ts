@@ -4,7 +4,8 @@
  * so the run does not depend on the server's sending mode. The server's own checks are covered by the
  * integration tests; nothing is launched or sent here.
  */
-import type { CampaignRun } from '@coldoutbox/contracts';
+import { randomUUID } from 'node:crypto';
+import type { CampaignRun, IntentRowView } from '@coldoutbox/contracts';
 import type { Page } from '@playwright/test';
 import { createDraft, expect, openSection, signInAs, test } from './fixtures.ts';
 import { syntheticIdentity } from '../support/fake-google.ts';
@@ -120,4 +121,46 @@ test('apply approvals confirms the exact messages and survives a failed refresh 
   await page.getByRole('alert').getByRole('button', { name: 'Try again' }).click();
   await expect(page.getByRole('alert')).toHaveCount(0);
   await expect(card.getByRole('button', { name: 'Apply approvals' })).toBeEnabled();
+});
+
+test('a follow-up time that is only the earliest possible is labelled as such', async ({ page, google }) => {
+  await signInAs(page, google, syntheticIdentity('sending-times'));
+  await createCampaign(page);
+
+  const at = '2027-06-11T18:30:00.000Z';
+  await page.route(SENDING, async (route) => {
+    const real = (await (await route.fetch()).json()) as CampaignRun;
+    await route.fulfill({ json: { ...real, runState: 'running', nextDueAt: at, nextDueEstimated: true } });
+  });
+  const row = (name: string, dueAt: string | null, dueEstimated: boolean): IntentRowView => ({
+    id: randomUUID(),
+    kind: 'campaign',
+    step: 'follow_up_1',
+    status: 'scheduled',
+    statusLabel: 'Scheduled',
+    reason: null,
+    reasonText: null,
+    recipient: `${name.toLowerCase()}@times.test`,
+    leadId: null,
+    leadName: name,
+    sender: 'sender@times.test',
+    subject: 'Following up',
+    dueAt,
+    dueEstimated,
+    submittedAt: null,
+    acceptedAt: null,
+    sentAt: null,
+    attempts: 0,
+    simulated: true,
+  });
+  const rows = [row('Estimated', at, true), row('Planned', at, false), row('Unknown', null, false)];
+  await page.route(/\/sending\/messages(\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { rows, total: rows.length, page: 1, pageSize: 50, pageCount: 1 } });
+  });
+
+  await page.goto(`${page.url().split('?')[0] ?? ''}/sending`);
+  await expect(page.getByText(/Next message due no earlier than /)).toBeVisible();
+  await expect(page.getByRole('row', { name: /Estimated/ })).toContainText('Not before ');
+  await expect(page.getByRole('row', { name: /Planned/ })).not.toContainText('Not before');
+  await expect(page.getByRole('row', { name: /Unknown/ })).toContainText('No confirmed time');
 });

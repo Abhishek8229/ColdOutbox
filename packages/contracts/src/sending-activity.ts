@@ -98,6 +98,8 @@ const breakdownMailbox = z.object({
   failed: z.number().int(),
   uncertain: z.number().int(),
   nextPlannedAt: isoDateTime.nullable(),
+  /** `nextPlannedAt` is the earliest a follow-up may go, not a time on record. */
+  nextPlannedEstimated: z.boolean(),
   allowance,
 });
 const breakdownDomain = z.object({
@@ -157,9 +159,11 @@ export const activityHistory = z.object({
   }),
   days: z.array(timelineBucket),
   domains: z.array(
-    breakdownDomain
-      .omit({ allowance: true, mailboxes: true })
-      .extend({ mailboxes: z.array(breakdownMailbox.omit({ allowance: true, nextPlannedAt: true, scheduled: true })) }),
+    breakdownDomain.omit({ allowance: true, mailboxes: true }).extend({
+      mailboxes: z.array(
+        breakdownMailbox.omit({ allowance: true, nextPlannedAt: true, nextPlannedEstimated: true, scheduled: true }),
+      ),
+    }),
   ),
   campaigns: z.array(z.object({ id: z.uuid(), name: z.string(), deleted: z.boolean() })),
 });
@@ -224,6 +228,8 @@ export const activityRecords = z.object({
     z.object({
       id: z.uuid(),
       at: isoDateTime.nullable(),
+      /** `at` is the earliest a follow-up may go, not a time on record. */
+      atEstimated: z.boolean(),
       mailbox: z.string(),
       domain: z.string(),
       campaignId: z.uuid().nullable(),

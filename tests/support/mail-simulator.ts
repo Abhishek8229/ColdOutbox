@@ -483,6 +483,11 @@ export class MailSimulator {
     this.faults.push({ provider, pattern, status, remaining: times, retryAfter, body });
   }
 
+  /** Forget the failures arranged with `fail`. */
+  clearFaults(): void {
+    this.faults = [];
+  }
+
   /** Hold the next `times` requests matching `pattern` until `release()` is called. */
   hold(provider: SimProvider, pattern: RegExp, times = 1): { reached: Promise<void>; release: () => void } {
     let release: () => void = () => undefined;
@@ -1352,6 +1357,23 @@ export class MailSimulator {
               toRecipients: m.to.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
               ccRecipients: m.cc.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
               internetMessageId: m.messageIdHeader,
+            }
+          : {}),
+        // The message's own fields, when a request selects them (a retry reads one message again).
+        ...(select.includes('conversationId')
+          ? {
+              conversationId: m.threadId,
+              internetMessageId: m.messageIdHeader,
+              subject: m.subject,
+              from: { emailAddress: { name: m.from.name ?? '', address: m.from.address } },
+              toRecipients: m.to.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
+              ccRecipients: m.cc.map((a) => ({ emailAddress: { name: a.name ?? '', address: a.address } })),
+              receivedDateTime: m.date.toISOString(),
+              sentDateTime: m.date.toISOString(),
+              isRead: !m.unread,
+              isDraft: m.draft,
+              lastModifiedDateTime: new Date(m.version).toISOString(),
+              parentFolderId: m.folderId,
             }
           : {}),
         ...(select.includes('body')

@@ -296,6 +296,8 @@ export async function save(
   bodies: Map<string, MessageBody | null>,
   position: Parameters<typeof saveSyncPosition>[3],
   extra?: (tx: Transaction) => Promise<void>,
+  /** Messages whose details could not be read yet: what they call for is decided by the full read. */
+  unread: ReadonlySet<string> = new Set(),
 ): Promise<{ kept: number }> {
   let kept = 0;
   await commit(ctx, async (tx) => {
@@ -327,7 +329,12 @@ export async function save(
     }
     const result = await persistMessages(tx, ctx.workspaceId, ctx.mailboxId, items);
     kept = result.saved;
-    await recordSignals(ctx, tx, classified, signals, own, bodies);
+    // A partial copy can misread an absence or a bounce, and the first event recorded for a message is the one
+    // kept. Only a request to stop, which can only block, is taken from it.
+    const settled = classified.filter(
+      (c) => !unread.has(c.meta.providerMessageId) || signals.get(c.meta.providerMessageId)?.kind === 'stop_request',
+    );
+    await recordSignals(ctx, tx, settled, signals, own, bodies);
     // Subject-only possibilities, including conversations this same batch just started: held for review.
     const leftovers = classified.filter(
       (c) => c.decision.kind === 'exclude' && c.decision.reason === 'not_work' && !c.report,

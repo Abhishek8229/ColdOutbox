@@ -31,7 +31,8 @@ import {
 } from '@coldoutbox/providers';
 import { SealError, type Logger, type MailboxSettings } from '@coldoutbox/runtime';
 import { syncGmail } from '../mail/gmail-sync.ts';
-import { syncGraph } from '../mail/graph-sync.ts';
+import { DeferredReads } from '../mail/deferred-reads.ts';
+import { recordDeferred, syncGraph } from '../mail/graph-sync.ts';
 import {
   LEASE_SECONDS,
   SyncStopped,
@@ -83,20 +84,28 @@ function syncErrorOf(error: unknown): SyncError {
  */
 async function fillBodies(
   ctx: SyncContext,
+  /** Null when this message could not be read now; it stays pending. */
   fetch: (id: string) => Promise<{
     body: { text: string; truncated: boolean } | null;
     headers: RefreshedHeaders | null;
     autoHeaders: AutoHeaders | null;
-  }>,
+  } | null>,
+  reads: DeferredReads | null,
 ): Promise<boolean> {
+  const unreadable: string[] = [];
   for (;;) {
     const waiting = await withDbContext(ctx.db, { workspaceId: ctx.workspaceId }, (tx) =>
-      pendingBodies(tx, ctx.workspaceId, ctx.mailboxId, BODY_BATCH),
+      pendingBodies(tx, ctx.workspaceId, ctx.mailboxId, BODY_BATCH, [...(reads?.blocked() ?? []), ...unreadable]),
     );
     if (waiting.length === 0) return false;
     const bodies = await mapLimit(waiting, 4, async (w) => ({ w, got: await fetch(w.providerMessageId) }));
     await commit(ctx, async (tx) => {
       for (const { w, got } of bodies) {
+        if (!got) {
+          unreadable.push(w.providerMessageId);
+          continue;
+        }
+        reads?.resolve(w.providerMessageId);
         const sealed = seal(ctx, w.providerMessageId, got.body);
         await saveBody(tx, ctx.workspaceId, w.id, sealed === 'none' || sealed === null ? null : sealed, got.headers);
         await recordFilledSignal(ctx, tx, w.id, { text: got.body?.text ?? null, autoHeaders: got.autoHeaders });
@@ -203,45 +212,58 @@ export async function runMailboxSync(
     baselineMaxMessages: settings.baselineMaxMessages,
   };
 
+  const reads =
+    mailbox.provider === 'google' ? null : new DeferredReads(state.cursor['deferred'], state.consecutiveFailures, log);
   try {
-    const unread =
-      mailbox.provider === 'google'
-        ? await syncGmail(ctx, session as GmailSession, state)
-        : await syncGraph(ctx, session as GraphSession, state);
-    const unfilled = await fillBodies(ctx, async (id) => {
-      if (mailbox.provider === 'google') {
-        const gmail = session as GmailSession;
-        const meta = await gmail.getMetadata(id);
+    const graph = reads ? await syncGraph(ctx, session as GraphSession, state, reads) : null;
+    const unread = graph ? graph.more : await syncGmail(ctx, session as GmailSession, state);
+    const unfilled = await fillBodies(
+      ctx,
+      async (id) => {
+        if (mailbox.provider === 'google') {
+          const gmail = session as GmailSession;
+          const meta = await gmail.getMetadata(id);
+          return {
+            body: meta ? await gmail.getBody(id) : null,
+            autoHeaders: meta?.autoHeaders ?? null,
+            headers: meta
+              ? {
+                  to: meta.to.map((a) => a.address),
+                  cc: meta.cc.map((a) => a.address),
+                  internetMessageId: meta.internetMessageId,
+                  inReplyTo: meta.inReplyTo,
+                  references: meta.references,
+                }
+              : null,
+          };
+        }
+        const got = await reads?.read(id, () => (session as GraphSession).details(id, { body: true }));
+        if (!got) return null;
+        const d = got.value;
         return {
-          body: meta ? await gmail.getBody(id) : null,
-          autoHeaders: meta?.autoHeaders ?? null,
-          headers: meta
-            ? {
-                to: meta.to.map((a) => a.address),
-                cc: meta.cc.map((a) => a.address),
-                internetMessageId: meta.internetMessageId,
-                inReplyTo: meta.inReplyTo,
-                references: meta.references,
-              }
-            : null,
+          body: d?.body ?? null,
+          headers: d?.headers ? { ...d.headers, inReplyTo: d.inReplyTo, references: d.references } : null,
+          autoHeaders: d?.autoHeaders ?? null,
         };
-      }
-      const d = await (session as GraphSession).details(id, { body: true });
-      return {
-        body: d?.body ?? null,
-        headers: d?.headers ? { ...d.headers, inReplyTo: d.inReplyTo, references: d.references } : null,
-        autoHeaders: d?.autoHeaders ?? null,
-      };
-    });
+      },
+      reads,
+    );
+    if (graph && reads) await recordDeferred(ctx, reads, graph);
     const more = unread || unfilled;
+    // While messages still wait for a retry the mailbox does not count as refreshed, so its follow-ups wait.
+    const retryAt = more ? null : (reads?.nextRetryAt() ?? null);
+    const retryIn =
+      retryAt === null
+        ? null
+        : Math.min(settings.syncMinutes * 60, Math.max(30, Math.ceil((retryAt - Date.now()) / 1000)));
     await withDbContext(db, { workspaceId }, async (tx) => {
       await finishSyncRun(
         tx,
         workspaceId,
         mailboxId,
         leaseId,
-        { ok: true, more },
-        more ? 0 : settings.syncMinutes * 60,
+        retryIn === null ? { ok: true, more } : { ok: false, error: 'partial_coverage' },
+        retryIn ?? (more ? 0 : settings.syncMinutes * 60),
       );
       if (more) await enqueueMailboxSync(tx, deps.boss, workspaceId, mailboxId, { startAfterSeconds: 1 });
     });
@@ -252,6 +274,7 @@ export async function runMailboxSync(
         log.error({ err }, 'processing after mailbox sync failed; it runs again after the next sync');
       }
     }
+    if (retryIn !== null) return 'retry_later';
     return more ? 'more' : 'synced';
   } catch (error) {
     if (error instanceof SyncStopped) {

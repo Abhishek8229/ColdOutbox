@@ -61,7 +61,7 @@ export const SYNC_ERROR_TEXT: Record<SyncError, string> = {
   unexpected: 'Sync stopped with an unexpected problem. ColdOutbox tries again automatically.',
   history_expired:
     'The provider no longer had the change history ColdOutbox needed, so recent mail is being checked again from the start.',
-  partial_coverage: 'Some folders or older mail could not be checked yet.',
+  partial_coverage: 'Some folders, messages or older mail could not be checked yet.',
 };
 
 export const SYNC_PHASES = ['initial', 'incremental', 'rebuilding'] as const;

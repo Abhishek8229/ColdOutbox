@@ -1333,15 +1333,17 @@ export async function launchedLeadIds(tx: Transaction, workspaceId: string, camp
   return new Set(rows.rows.map((r) => r.lead_id));
 }
 
-/** When the campaign's next scheduled message is due. */
+/** When the campaign's next scheduled message is due, leaving out messages whose stored time is not to be used. */
 export async function nextScheduledDueAt(
   tx: Transaction,
   workspaceId: string,
   campaignId: string,
+  except: string[] = [],
 ): Promise<string | null> {
   const rows = await tx.execute<{ due_at: string | null }>(sql`
     select min(due_at)::text as due_at from coldoutbox.send_intents
-     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'scheduled'`);
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'scheduled'
+       and not (id = any(${sql.param(except)}::uuid[]))`);
   return iso(rows.rows[0]?.due_at ?? null);
 }
 

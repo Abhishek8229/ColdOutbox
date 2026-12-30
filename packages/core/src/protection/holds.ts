@@ -52,7 +52,7 @@ export const HOLD_TEXT: Record<HoldReason, { label: string; explanation: string;
     explanation:
       'An automatic reply said this person is away, or did not make clear who is away. Reminders wait until they are back.',
     action:
-      'The hold ends by itself after the return date it stated. Without a date, read the reply and release it by hand.',
+      'The hold ends by itself after the return date it stated, and approved follow-ups then continue. Without a date, read the reply, release it by hand, then choose Apply approvals on the campaign’s Sending page to put held messages back.',
   },
   opt_out_review: {
     label: 'Possible stop request',

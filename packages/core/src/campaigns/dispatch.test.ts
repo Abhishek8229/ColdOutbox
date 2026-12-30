@@ -135,8 +135,8 @@ describe('dispatch rules', () => {
     expect(due('UTC', '2027-01-04T08:59:59.999Z')).toBe('2027-01-05T09:00:00.000Z');
     // A zone with a half-hour offset keeps the same seconds.
     expect(due('Asia/Kolkata', '2027-01-04T05:00:30.500Z')).toBe('2027-01-05T05:00:30.500Z');
-    // The delay is counted in local calendar days, at the same local time across a clock change (10:00 both days).
-    expect(due('Europe/London', '2027-03-27T10:00:30.500Z')).toBe('2027-03-28T09:00:30.500Z');
+    // Local calendar days at the same local time (10:00 both days in autumn), never under 24 hours in spring.
+    expect(due('Europe/London', '2027-03-27T10:00:30.500Z')).toBe('2027-03-28T10:00:30.500Z');
     expect(due('Europe/London', '2027-10-30T09:00:30.500Z')).toBe('2027-10-31T10:00:30.500Z');
   });
 

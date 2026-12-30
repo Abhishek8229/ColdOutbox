@@ -148,7 +148,9 @@ export function CampaignSendingPage() {
             </div>
             <p className="tool-head__lead">
               {r.launchedAt ? `Launched ${formatDateTime(r.launchedAt)}. ` : 'Not launched yet. '}
-              {r.nextDueAt && r.runState === 'running' ? `Next message due ${formatDateTime(r.nextDueAt)}.` : ''}
+              {r.nextDueAt && r.runState === 'running'
+                ? `Next message due ${r.nextDueEstimated ? 'no earlier than ' : ''}${formatDateTime(r.nextDueAt)}.`
+                : ''}
             </p>
           </div>
           <RunControls workspaceId={workspace.id} campaignId={d.id} run={r} onDone={refresh} />
@@ -699,7 +701,13 @@ function MessageRow({
         <Badge tone={STATUS_TONE[m.status]}>{m.statusLabel}</Badge>
         {m.reasonText ? <span className="cell-sub">{m.reasonText}</span> : null}
       </td>
-      <td>{when ? formatDateTime(when) : <span className="faint">After the previous step</span>}</td>
+      <td>
+        {when ? (
+          `${m.dueEstimated && when === m.dueAt ? 'Not before ' : ''}${formatDateTime(when)}`
+        ) : (
+          <span className="faint">{m.status === 'scheduled' ? 'No confirmed time' : 'After the previous step'}</span>
+        )}
+      </td>
       <td>
         {m.sender}
         {m.simulated ? <span className="cell-sub">Simulated</span> : null}

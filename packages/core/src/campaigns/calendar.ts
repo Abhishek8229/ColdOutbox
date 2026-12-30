@@ -62,7 +62,7 @@ export interface LocalInstant {
   at: number;
   /** 'gap': the wall time did not exist and moved forward; 'repeated': it happened twice and the first was used. */
   adjusted: 'gap' | 'repeated' | null;
-  /** The wall time actually used, in minutes after midnight. */
+  /** The wall time actually used, in minutes after midnight (of the next date when the gap runs to midnight). */
   minutes: number;
 }
 
@@ -87,11 +87,15 @@ function candidates(date: string, minutes: number, tz: string): number[] {
 export function localToUtc(date: string, minutes: number, tz: string): LocalInstant {
   const found = candidates(date, minutes, tz);
   if (found[0] !== undefined) return { at: found[0], adjusted: found.length > 1 ? 'repeated' : null, minutes };
-  for (let k = 1; k <= 180 && minutes + k < 24 * 60; k += 1) {
-    const next = candidates(date, minutes + k, tz);
-    if (next[0] !== undefined) return { at: next[0], adjusted: 'gap', minutes: minutes + k };
+  // The gap may run to midnight (Nuuk skips from 23:00 to 00:00), so the search goes on into the next date.
+  // An impossible date such as 30 February has no such minute and keeps the plain instant below.
+  const real = addDays(date, 0) === date;
+  for (let k = 1; real && k <= 24 * 60; k += 1) {
+    const total = minutes + k;
+    const m = total % (24 * 60);
+    const next = candidates(total < 24 * 60 ? date : addDays(date, 1), m, tz);
+    if (next[0] !== undefined) return { at: next[0], adjusted: 'gap', minutes: m };
   }
-  // No valid time later that day (a zone that skips midnight): fall back to the naive instant.
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
   return { at: Date.UTC(y, m - 1, d, 0, minutes), adjusted: 'gap', minutes };
 }

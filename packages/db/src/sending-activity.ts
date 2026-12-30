@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
+import type { FollowUpTimes } from './follow-up-times.ts';
 
 /**
  * Sending Activity: read-only reporting over send intents. Calendar-day figures use the workspace's
@@ -46,6 +47,20 @@ function filters(workspaceId: string, f: ActivityFilter): SQL {
 const between = (expr: SQL, from: number, to: number) =>
   sql`${expr} >= ${iso(from)}::timestamptz and ${expr} < ${iso(to)}::timestamptz`;
 
+/**
+ * The planned time every report uses: the stored one, or the corrected one of a follow-up stored too early.
+ * Without corrections (the usual case) it is the plain column, so the time indexes still apply.
+ */
+function plannedTime(times: FollowUpTimes | undefined): { join: SQL; at: SQL; corrected: SQL } {
+  if (!times || times.size === 0) return { join: sql``, at: sql`i.due_at`, corrected: sql`false` };
+  const rows = JSON.stringify([...times].map(([id, at]) => ({ id, at })));
+  return {
+    join: sql`left join jsonb_to_recordset(${rows}::jsonb) as fx(id uuid, at timestamptz) on fx.id = i.id`,
+    at: sql`(case when fx.id is null then i.due_at else fx.at end)`,
+    corrected: sql`fx.id is not null`,
+  };
+}
+
 /** Confirmed sends in [from, to): the header counter. One range scan of the sent-time index. */
 export async function sentCount(tx: Transaction, workspaceId: string, from: number, to: number): Promise<number> {
   const rows = await tx.execute<{ n: number }>(sql`
@@ -71,6 +86,8 @@ export interface ActivityGroupRow {
   /** Scheduled for the rest of the range, of running campaigns, replies and tests. */
   scheduled: number;
   nextPlannedAt: string | null;
+  /** `nextPlannedAt` is the earliest a follow-up may go, not a time on record. */
+  nextPlannedEstimated: boolean;
 }
 
 /**
@@ -80,9 +97,10 @@ export interface ActivityGroupRow {
 export async function activityByMailbox(
   tx: Transaction,
   workspaceId: string,
-  input: { from: number; to: number; scheduledFrom: number; filter: ActivityFilter },
+  input: { from: number; to: number; scheduledFrom: number; filter: ActivityFilter; times?: FollowUpTimes },
 ): Promise<{ totals: ActivityTotals; rows: ActivityGroupRow[] }> {
   const where = filters(workspaceId, input.filter);
+  const due = plannedTime(input.times);
   const sentIn = sql`i.status in ('accepted', 'sent') and ${between(SENT_AT, input.from, input.to)}`;
   const rows = await tx.execute<{
     domain: string;
@@ -94,6 +112,7 @@ export async function activityByMailbox(
     uncertain: number;
     scheduled: number;
     next_at: string | null;
+    next_stored_at: string | null;
   }>(sql`
     select lower(i.sender_domain) as domain, lower(i.sender_email) as mailbox,
            (array_agg(i.mailbox_id::text order by i.created_at desc))[1] as mailbox_id, ${TYPE} as type,
@@ -101,14 +120,17 @@ export async function activityByMailbox(
            count(*) filter (where i.status = 'failed' and ${between(SUBMITTED_AT, input.from, input.to)})::int as failed,
            count(*) filter (where i.status = 'unknown' and ${between(SUBMITTED_AT, input.from, input.to)})::int as uncertain,
            count(*) filter (where i.status = 'scheduled' and ${ACTIVE}
-                              and ${between(sql`i.due_at`, input.scheduledFrom, input.to)})::int as scheduled,
-           min(i.due_at) filter (where i.status = 'scheduled' and ${ACTIVE} and i.due_at >= now())::text as next_at
+                              and ${between(due.at, input.scheduledFrom, input.to)})::int as scheduled,
+           min(${due.at}) filter (where i.status = 'scheduled' and ${ACTIVE} and ${due.at} >= now())::text as next_at,
+           min(${due.at}) filter (where i.status = 'scheduled' and ${ACTIVE} and ${due.at} >= now()
+                                    and not (${due.corrected}))::text as next_stored_at
       from coldoutbox.send_intents i
       left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
+      ${due.join}
      where ${where}
        and ((i.status in ('accepted', 'sent') and ${between(SENT_AT, input.from, input.to)})
          or (i.status in ('failed', 'unknown') and ${between(SUBMITTED_AT, input.from, input.to)})
-         or (i.status = 'scheduled' and i.due_at >= ${iso(input.scheduledFrom)}::timestamptz))
+         or (i.status = 'scheduled' and ${due.at} >= ${iso(input.scheduledFrom)}::timestamptz))
      group by 1, 2, 4`);
   const totals: ActivityTotals = {
     sent: 0,
@@ -117,6 +139,8 @@ export async function activityByMailbox(
     byType: { initial: 0, follow_up_1: 0, follow_up_2: 0, reply: 0, placement_test: 0, manual: 0 },
   };
   const byBox = new Map<string, ActivityGroupRow>();
+  // The earliest time on record per mailbox: the next time is an estimate only when it is earlier than this.
+  const stored = new Map<string, string>();
   for (const r of rows.rows) {
     totals.sent += r.sent;
     totals.failed += r.failed;
@@ -131,6 +155,7 @@ export async function activityByMailbox(
       uncertain: 0,
       scheduled: 0,
       nextPlannedAt: null,
+      nextPlannedEstimated: false,
     };
     row.sent += r.sent;
     row.failed += r.failed;
@@ -138,6 +163,10 @@ export async function activityByMailbox(
     row.scheduled += r.scheduled;
     const next = r.next_at ? new Date(r.next_at).toISOString() : null;
     if (next && (!row.nextPlannedAt || next < row.nextPlannedAt)) row.nextPlannedAt = next;
+    const onRecord = r.next_stored_at ? new Date(r.next_stored_at).toISOString() : null;
+    const earliestOnRecord = stored.get(r.mailbox);
+    if (onRecord && (!earliestOnRecord || onRecord < earliestOnRecord)) stored.set(r.mailbox, onRecord);
+    row.nextPlannedEstimated = row.nextPlannedAt !== null && row.nextPlannedAt !== stored.get(r.mailbox);
     byBox.set(r.mailbox, row);
   }
   return { totals, rows: [...byBox.values()] };
@@ -186,10 +215,12 @@ export async function activityTimeline(
     timeZone: string;
     bucket: 'hour' | 'day';
     filter: ActivityFilter;
+    times?: FollowUpTimes;
   },
 ): Promise<TimelineBucket[]> {
+  const due = plannedTime(input.times);
   const t = sql`(case when i.status in ('accepted', 'sent') then ${SENT_AT}
-                      when i.status in ('failed', 'unknown') then ${SUBMITTED_AT} else i.due_at end)`;
+                      when i.status in ('failed', 'unknown') then ${SUBMITTED_AT} else ${due.at} end)`;
   const local = sql`(${t} at time zone ${input.timeZone}::text)`;
   const key = input.bucket === 'hour' ? sql`extract(hour from ${local})::int::text` : sql`${local}::date::text`;
   const rows = await tx.execute<{
@@ -207,10 +238,11 @@ export async function activityTimeline(
            count(*) filter (where i.status = 'unknown')::int as uncertain
       from coldoutbox.send_intents i
       left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
+      ${due.join}
      where ${filters(workspaceId, input.filter)}
        and ((i.status in ('accepted', 'sent') and ${between(SENT_AT, input.from, input.to)})
          or (i.status in ('failed', 'unknown') and ${between(SUBMITTED_AT, input.from, input.to)})
-         or (i.status = 'scheduled' and ${ACTIVE} and ${between(sql`i.due_at`, input.plannedFrom, input.to)}))
+         or (i.status = 'scheduled' and ${ACTIVE} and ${between(due.at, input.plannedFrom, input.to)}))
      group by 1, 2`);
   const out = new Map<string, TimelineBucket>();
   for (const r of rows.rows) {
@@ -245,6 +277,8 @@ export interface ActivityRecord {
   reason: string | null;
   recipient: string;
   simulated: boolean;
+  /** `at` is the earliest a follow-up may go, not a time on record. */
+  atEstimated: boolean;
 }
 
 /**
@@ -264,14 +298,16 @@ export async function activityRecords(
     order: 'newest' | 'soonest';
     limit: number;
     offset: number;
+    times?: FollowUpTimes;
   },
 ): Promise<{ rows: ActivityRecord[]; total: number }> {
+  const due = plannedTime(input.times);
   const byStatus: Record<RecordStatus, SQL> = {
     sent: sql`i.status in ('accepted', 'sent') and ${between(SENT_AT, input.from, input.to)}`,
     failed: sql`i.status = 'failed' and ${between(SUBMITTED_AT, input.from, input.to)}`,
     uncertain: sql`i.status = 'unknown' and ${between(SUBMITTED_AT, input.from, input.to)}`,
     in_flight: sql`i.status = 'submitting'`,
-    scheduled: sql`i.status = 'scheduled' and ${between(sql`i.due_at`, input.from, input.to)}`,
+    scheduled: sql`i.status = 'scheduled' and ${between(due.at, input.from, input.to)}`,
     held: sql`i.status = 'held'`,
     cancelled: sql`i.status = 'cancelled' and ${between(sql`i.updated_at`, input.from, input.to)}`,
   };
@@ -283,7 +319,7 @@ export async function activityRecords(
   const where = sql`${filters(workspaceId, input.filter)} and ${status} and ${readable}`;
   const at = sql`(case when i.status in ('accepted', 'sent') then ${SENT_AT}
                        when i.status in ('failed', 'unknown', 'submitting') then ${SUBMITTED_AT}
-                       when i.status = 'scheduled' then i.due_at else i.updated_at end)`;
+                       when i.status = 'scheduled' then ${due.at} else i.updated_at end)`;
   const rows = await tx.execute<{
     id: string;
     at: string | null;
@@ -297,18 +333,22 @@ export async function activityRecords(
     reason: string | null;
     recipient: string;
     simulated: boolean;
+    at_estimated: boolean;
   }>(sql`
-    select i.id, ${at}::text as at, i.sender_email as mailbox, lower(i.sender_domain) as domain,
+    select i.id, ${at}::text as at, (i.status = 'scheduled' and ${due.corrected}) as at_estimated,
+           i.sender_email as mailbox, lower(i.sender_domain) as domain,
            i.campaign_id, c.name as campaign_name, (c.deleted_at is not null) as campaign_deleted,
            ${TYPE} as type, i.status, i.reason, i.recipient_email as recipient, i.simulated
       from coldoutbox.send_intents i
       left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
+      ${due.join}
      where ${where}
      order by ${at} ${input.order === 'soonest' ? sql`asc` : sql`desc`} nulls last, i.id
      limit ${input.limit} offset ${input.offset}`);
   const total = await tx.execute<{ n: number }>(sql`
     select count(*)::int as n from coldoutbox.send_intents i
       left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
+      ${due.join}
      where ${where}`);
   return {
     rows: rows.rows.map((r) => ({
@@ -325,6 +365,7 @@ export async function activityRecords(
       reason: r.reason,
       recipient: r.recipient,
       simulated: r.simulated,
+      atEstimated: r.at_estimated,
     })),
     total: total.rows[0]?.n ?? 0,
   };
@@ -349,13 +390,15 @@ export interface UpcomingSummary {
 export async function upcomingSummary(
   tx: Transaction,
   workspaceId: string,
-  input: { from: number; to: number; timeZone: string; filter: ActivityFilter },
+  input: { from: number; to: number; timeZone: string; filter: ActivityFilter; times?: FollowUpTimes },
 ): Promise<UpcomingSummary> {
+  const due = plannedTime(input.times);
   const where = sql`${filters(workspaceId, input.filter)} and i.status = 'scheduled' and ${ACTIVE}`;
-  const inRange = between(sql`i.due_at`, input.from, input.to);
-  const date = sql`((i.due_at at time zone ${input.timeZone}::text)::date)::text`;
+  const inRange = between(due.at, input.from, input.to);
+  const date = sql`((${due.at} at time zone ${input.timeZone}::text)::date)::text`;
   const base = sql`from coldoutbox.send_intents i
-      left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id`;
+      left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
+      ${due.join}`;
   const perDay = await tx.execute<{
     date: string;
     type: MessageType;
@@ -383,8 +426,8 @@ export async function upcomingSummary(
       ${base} where ${filters(workspaceId, input.filter)} and i.status in ('scheduled', 'waiting') and ${ACTIVE}
      group by 1, 2, 3 order by 4 desc limit 200`);
   const rest = await tx.execute<{ later: number; undated: number }>(sql`
-    select count(*) filter (where i.due_at >= ${iso(input.to)}::timestamptz)::int as later,
-           count(*) filter (where i.due_at is null)::int as undated
+    select count(*) filter (where ${due.at} >= ${iso(input.to)}::timestamptz)::int as later,
+           count(*) filter (where ${due.at} is null)::int as undated
       ${base} where ${where}`);
   const days = new Map<string, UpcomingSummary['days'][number]>();
   for (const r of perDay.rows) {

@@ -61,7 +61,7 @@ Every limit is counted over the last 24 hours of reservations, so no limit can b
 - per company across all mailboxes and campaigns; people at public mail services are never grouped;
 - one message per person per day.
 
-A message that would exceed a limit waits for the next allowed time. Gradual sending is off by default; when switched on in the schedule step, the campaign's daily allowance starts small and grows each day, never above any limit, and stops growing at the first warning (a delivery failure or a sending hold) until a person resumes. No artificial messages are ever sent.
+A message that would exceed a limit waits for the next allowed time. A wait that belongs to the mailbox (spacing, a shared limit, or its domain's authentication) is applied at once to the campaign's other due messages from that mailbox, in their earlier order, so a long backlog does not delay other mail; each one is checked again in full when it comes due. Gradual sending is off by default; when switched on in the schedule step, the campaign's daily allowance starts small and grows each day, never above any limit, and stops growing at the first warning (a delivery failure or a sending hold) until a person resumes. No artificial messages are ever sent.
 
 Real sending (`OUTBOUND_SENDING=live`) also needs a daily limit that someone chose for each sending mailbox or its domain. The platform ceiling alone is not enough: campaign limits count only their own campaign, so several campaigns would add up. Launch, Compose and inbox replies name the mailbox that has none, and the worker holds a message that reaches it without one.
 
@@ -79,7 +79,7 @@ A Compose email goes to someone new only with a basis. When there is no current 
 
 ## Follow-ups (1.41, 1.42)
 
-Each campaign keeps its choice of zero, one or two follow-ups. Follow-up 1 is scheduled only after the initial message is confirmed in the Sent folder, Follow-up 2 only after Follow-up 1, each after its own delay in calendar days in the campaign's time zone. A follow-up goes from the same mailbox, in the same thread (the Gmail thread ID, In-Reply-To and References), under "Re:" and to exactly the original recipient. Without evidence of the original conversation it is held. A reply, bounce, opt-out, cancellation or uncertain step cancels or holds the rest.
+Each campaign keeps its choice of zero, one or two follow-ups. Follow-up 1 is scheduled only after the initial message is confirmed in the Sent folder, Follow-up 2 only after Follow-up 1, each after its own delay in calendar days in the campaign's time zone, at the same local time or the next sending window, and never less than 24 hours for each day of delay (when the clocks go forward it goes later by the clock). A follow-up goes from the same mailbox, in the same thread (the Gmail thread ID, In-Reply-To and References), under "Re:" and to exactly the original recipient. Without evidence of the original conversation it is held. A reply, bounce, opt-out, cancellation or uncertain step cancels or holds the rest.
 
 ## Manual replies and the interested handoff (1.52, 1.53)
 

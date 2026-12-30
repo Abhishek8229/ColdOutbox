@@ -202,6 +202,8 @@ export function nextEligibleTime(settings: CampaignSettings, now: number, maxDay
     if (!isSendingDate(settings, date)) continue;
     const open = localToUtc(date, start, s.timeZone).at;
     const close = localToUtc(date, end, s.timeZone).at;
+    // A window the clocks skip entirely opens and closes at the same instant: nothing can go that day.
+    if (open >= close) continue;
     if (now < open) return open;
     if (now < close) return now;
   }
