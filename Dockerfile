@@ -34,9 +34,11 @@ RUN --mount=type=cache,id=coldoutbox-pnpm,target=/pnpm/store pnpm install --froz
 # Compile the packages, the API, the worker and the web app.
 # ---------------------------------------------------------------------------
 FROM deps AS build
+ARG COLDOUTBOX_VERSION=0.0.0-local
 COPY tsconfig.base.json tsconfig.json ./
 COPY apps apps
 COPY packages packages
+ENV COLDOUTBOX_VERSION=${COLDOUTBOX_VERSION}
 RUN pnpm -r build
 
 # ---------------------------------------------------------------------------
