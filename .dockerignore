@@ -10,6 +10,9 @@
 .env.*
 **/.env
 **/app.env
+*.local.json
+*.pem
+*.key
 ops/selfhost/backups
 ops/selfhost/keys
 Image ref

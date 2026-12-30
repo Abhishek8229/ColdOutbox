@@ -29,6 +29,7 @@ const SECRET_SETTINGS = [
   'MAILBOX_TOKEN_KEYS',
   'GOOGLE_MAILBOX_CLIENT_SECRET',
   'MICROSOFT_MAILBOX_CLIENT_SECRET',
+  'POSTMASTER_GOOGLE_CLIENT_SECRET',
   'TRIAL_NETWORK_KEY',
   'WIRO_OPERATOR_KEY',
   'RAZORPAY_KEY_SECRET',
@@ -124,7 +125,7 @@ function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
     {
       level: 'info',
       area: 'optional',
-      message: `AI drafts ${mode('AI_DRAFTS')}, hosted AI ${mode('HOSTED_AI')}, trial ${mode('TRIAL_GRANTS')}, payments ${mode('PAYMENTS')}, research ${mode('COMPANY_RESEARCH')}, blocklists ${mode('BLOCKLIST_MONITOR')}. Manual work needs none of them.`,
+      message: `AI drafts ${mode('AI_DRAFTS')}, hosted AI ${mode('HOSTED_AI')}, trial ${mode('TRIAL_GRANTS')}, payments ${mode('PAYMENTS')}, research ${mode('COMPANY_RESEARCH')}, blocklists ${mode('BLOCKLIST_MONITOR')}, website analytics ${mode('WEBSITE_ANALYTICS')}. Manual work needs none of them.`,
     },
   ];
   if (mode('OUTBOUND_SENDING') === 'live')

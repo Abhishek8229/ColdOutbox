@@ -18,7 +18,7 @@ This guide is for operators and self-hosters. It explains what ColdOutbox does w
 
 ## The inbox and lead profiles
 
-- **Inbox** combines the kept conversations of every mailbox you may read, newest first, and names the mailbox each belongs to. Filter by mailbox, by sender or recipient, or to unread conversations, and search subjects, addresses and lead names. A thread shows its newest 200 messages and says how many older ones are left out. It is read-only in S03: replying arrives with S06.
+- **Inbox** combines the kept conversations of every mailbox you may read, newest first, and names the mailbox each belongs to. Filter by mailbox, by sender or recipient, or to unread conversations, and search subjects, addresses and lead names. A thread shows its newest 200 messages and says how many older ones are left out. Reading works once a mailbox is connected; manual replying requires granting send permission (**Allow sending**) and enabling `OUTBOUND_SENDING` (see [docs/sending.md](sending.md#manual-replies-and-the-interested-handoff-152-153)).
 - **Possible matches** lists messages that share a subject with a lead conversation and come from that lead's domain, with nothing else linking them. Only their sender, subject and date are kept. **Link to the lead** gives the message its own conversation with that lead and fetches its text on the next sync. **Not related** deletes those details and remembers only a hash of the provider's message ID, so later syncs skip it.
 - A **lead's panel** on the Leads screen lists that lead's conversations from the mailboxes you may read, and opens them in the inbox.
 

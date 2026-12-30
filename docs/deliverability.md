@@ -145,7 +145,7 @@ The consent uses the authorization code flow with state, PKCE (S256), a ten-minu
 1. In a Google Cloud project, enable the **Gmail Postmaster Tools API**.
 2. On the OAuth consent screen, add the scopes `openid`, `.../auth/userinfo.email` and `.../auth/postmaster.traffic.readonly`. Confirm the classification Google shows for the Postmaster scope and whether the app needs verification before the public can use it. That is not verified here.
 3. Create an OAuth client of type **Web application** for Postmaster Tools only. Do not reuse the mailbox client: revoking a Postmaster authorization at Google ends every permission that client holds for that account. With a shared client, ColdOutbox does not revoke and `ops doctor` warns.
-4. Add the authorized redirect URI exactly `https://<your PUBLIC_ORIGIN>/api/v1/postmaster-oauth/callback` (locally `http://127.0.0.1:4310/api/v1/postmaster-oauth/callback`).
+4. Add the authorized redirect URI exactly `https://<your PUBLIC_ORIGIN>/api/v1/postmaster-oauth/callback` (locally `http://localhost:5310/api/v1/postmaster-oauth/callback` with `pnpm dev`, or `http://127.0.0.1:4310/api/v1/postmaster-oauth/callback` when serving the built API directly).
 5. Set `POSTMASTER_TOOLS=live`, `POSTMASTER_GOOGLE_CLIENT_ID` and `POSTMASTER_GOOGLE_CLIENT_SECRET` for the API and the worker. `MAILBOX_TOKEN_KEYS` and `MAILBOX_TOKEN_KEY_ID` must be set. When the client or the keys are missing, the integration says **not fully configured** and the rest of ColdOutbox starts normally; `ops doctor` names the missing setting. Production refuses `POSTMASTER_TOOLS=simulated`.
 
 Before connecting, the domain owner adds and verifies the sending domain at [postmaster.google.com](https://postmaster.google.com) with a DNS TXT record, or adds the connecting Google account as a user of the domain.
@@ -183,7 +183,7 @@ On Windows the commands are the same in PowerShell. No real Google account, netw
 
 ## Mailbox readiness (2.07)
 
-Each mailbox lists its evidence item by item: connection, reply monitoring (sync), send permission, domain records, blocklists, holds and delivery reports from the last 30 days. The overall label is **Blocked**, **Needs attention**, **Incomplete evidence** or **No known problems**. There is no score. "No known problems" is never a promise of delivery. In S04 every mailbox has read access only, so send permission shows as unknown and the best label is "Incomplete evidence".
+Each mailbox lists its evidence item by item: connection, reply monitoring (sync), send permission, domain records, blocklists, holds and delivery reports from the last 30 days. The overall label is **Blocked**, **Needs attention**, **Incomplete evidence** or **No known problems**. There is no score. "No known problems" is never a promise of delivery. A mailbox connected read-only shows send permission as unknown and at best "Incomplete evidence" until an owner grants **Allow sending**.
 
 ## Trying it locally
 
