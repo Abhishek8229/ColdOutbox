@@ -33,6 +33,7 @@ import {
   type RecipientBasis,
   type RecipientFacts,
   type SenderFacts,
+  PLANNING_SENDER,
   type ShareFacts,
   type SequenceStep,
   type TemplateIssue,
@@ -131,7 +132,23 @@ export interface CampaignContext {
    * link (by mailbox, never by position) and the websites those links point to.
    */
   attribution: { on: boolean; links: Map<string, string>; hosts: Set<string> };
+  /** Prepared before any mailbox is connected: drafts can be approved and simulated, never sent. */
+  planning: boolean;
 }
+
+/**
+ * Planning applies only to a campaign that was never launched, chooses no sender and belongs to a workspace
+ * without a connected mailbox. Sending needs a real mailbox, and choosing one changes every draft's
+ * fingerprint, so approvals made while planning are reviewed again.
+ */
+export const isPlanning = (
+  campaign: Pick<CampaignRow, 'launchedAt'>,
+  settings: CampaignSettings,
+  mailboxes: Pick<SenderMailboxRow, 'status'>[],
+): boolean =>
+  campaign.launchedAt === null &&
+  settings.senders.mailboxIds.length === 0 &&
+  !mailboxes.some((m) => m.status === 'connected');
 
 export interface EvaluatedStep {
   step: SequenceStep;
@@ -276,6 +293,7 @@ export async function loadContext(tx: Transaction, campaign: CampaignRow): Promi
     planFingerprint,
     latestPlan,
     attribution: { on: settings.attribution?.enabled === true, ...websiteLinks },
+    planning: isPlanning(campaign, settings, mailboxes),
   };
 }
 
@@ -437,13 +455,16 @@ export async function evaluate(
         permission: r.permission,
         freshness: r.freshness,
       },
-      senderIndex < 0
-        ? null
-        : {
-            connected: sender !== null && sender.status === 'connected',
-            held: sender?.held ?? false,
-            domainHeld: sender?.domainHeld ?? false,
-          },
+      ctx.planning
+        ? // Whether a mailbox can send is decided at launch and again before every send.
+          { connected: true, held: false, domainHeld: false }
+        : senderIndex < 0
+          ? null
+          : {
+              connected: sender !== null && sender.status === 'connected',
+              held: sender?.held ?? false,
+              domainHeld: sender?.domainHeld ?? false,
+            },
     );
     const experiment = ctx.settings.experiment;
     const variant: Variant | null = experiment
@@ -456,9 +477,8 @@ export async function evaluate(
     const steps = ctx.steps.map((step): EvaluatedStep => {
       const rawEdit = editMap.get(`${r.leadId}|${step}`) ?? null;
       const edit = rawEdit && !rawEdit.reverted ? rawEdit : null;
-      const draft = renderDraft(ctx.settings, step, facts(r), senderFacts(sender, ctx), edit, variant ?? 'a', {
-        threadSubject,
-      });
+      const from = ctx.planning ? PLANNING_SENDER : senderFacts(sender, ctx);
+      const draft = renderDraft(ctx.settings, step, facts(r), from, edit, variant ?? 'a', { threadSubject });
       if (step === 'initial') threadSubject = draft.subject;
       const template = templateFor(ctx, step, variant);
       const delayDays = stepDelay(ctx.settings, step);

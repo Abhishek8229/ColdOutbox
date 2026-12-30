@@ -45,7 +45,11 @@ export function ScheduleSenders({
           <h3 id="schedule-senders-title" className="subhead">
             No senders selected
           </h3>
-          <p className="faint">Choose at least one sending mailbox. The schedule and limits below apply to it.</p>
+          <p className="faint">
+            {detail.planning
+              ? 'None needed yet. The schedule and limits below apply once you choose a mailbox.'
+              : 'Choose at least one sending mailbox. The schedule and limits below apply to it.'}
+          </p>
         </div>
         <button type="button" className="btn btn--primary btn--small" onClick={onChangeSenders}>
           Select senders

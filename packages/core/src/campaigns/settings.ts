@@ -547,12 +547,14 @@ export function settingsProblems(
   s: CampaignSettings,
   audienceCount: number,
   today: string | null = null,
+  /** No mailbox is connected yet, so choosing senders waits until one is. Launching still requires it. */
+  planning = false,
 ): SettingsProblem[] {
   const out: SettingsProblem[] = [];
   if (!name.trim()) out.push({ section: 'details', field: 'name', message: 'Give the campaign a name.' });
   if (audienceCount === 0)
     out.push({ section: 'audience', field: 'audience', message: 'Add at least one person to the audience.' });
-  if (s.senders.mailboxIds.length === 0)
+  if (s.senders.mailboxIds.length === 0 && !planning)
     out.push({
       section: 'senders',
       field: 'senders',

@@ -388,6 +388,15 @@ describe('web app serving', () => {
       expect(deep.headers['cache-control']).toBe('no-cache');
       expect(deep.body).toContain('ColdOutbox test shell');
 
+      // The public policy pages answer clients that do not ask for HTML, such as link checkers.
+      for (const url of ['/privacy', '/terms'])
+        for (const method of ['GET', 'HEAD'] as const) {
+          const policy = await local.app.inject({ method, url, headers: { accept: '*/*' } });
+          expect(policy.statusCode).toBe(200);
+          expect(policy.headers['content-type']).toContain('text/html');
+          expect(policy.headers['cache-control']).toBe('no-cache');
+        }
+
       const api = await local.app.inject({ method: 'GET', url: '/api/v1/unknown', headers: { accept: 'text/html' } });
       expect(api.statusCode).toBe(404);
       expect(api.headers['content-type']).toContain('application/json');

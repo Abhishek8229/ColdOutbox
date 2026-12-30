@@ -9,6 +9,7 @@ export {
   findingText,
   fullyApproved,
   isCurrent,
+  isPlanning,
   issueText,
   loadContext,
   planFingerprintOf,

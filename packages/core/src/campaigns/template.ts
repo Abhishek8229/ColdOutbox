@@ -81,7 +81,21 @@ export interface SenderFacts {
    * mailbox-specific website links and this mailbox has one set up. Never another mailbox's.
    */
   websiteLink?: string | null;
+  /**
+   * No mailbox is connected yet: sender fields show a visible stand-in, so a draft can be reviewed. A real
+   * mailbox renders a different message, which needs its own approval.
+   */
+  planning?: boolean;
 }
+
+/** The sender of a campaign being prepared before any mailbox is connected. It can never send. */
+export const PLANNING_SENDER: SenderFacts = { email: '', name: null, planning: true };
+
+const PLANNING_STAND_INS: Record<string, string> = {
+  sender_email: '[your email address]',
+  sender_name: '[Your name]',
+  sender_first_name: '[Your first name]',
+};
 
 /** Mailbox-specific website link: filled by the mailbox that actually sends, like the sender fields. */
 export const WEBSITE_LINK_FIELD = 'portfolio_link';
@@ -194,6 +208,7 @@ function leadValue(name: string, r: RecipientFacts): string | null {
 }
 
 function senderValue(name: string, s: SenderFacts): string | null {
+  if (s.planning) return null;
   const display = s.name?.trim() || null;
   if (name === 'sender_email') return s.email;
   if (name === 'sender_name') return display;
@@ -219,6 +234,7 @@ export function fill(value: string, r: RecipientFacts, s: SenderFacts | null): {
     const got = isSender ? (s ? senderValue(name, s) : null) : leadValue(name, r);
     if (got) return got.replace(/[\r\n]+/g, ' ');
     if (fallback !== undefined && fallback.trim() !== '') return fallback.trim();
+    if (isSender && s?.planning) return PLANNING_STAND_INS[name] ?? whole;
     if (isSender && !s) missing.add('sender');
     else missing.add(name);
     return whole;

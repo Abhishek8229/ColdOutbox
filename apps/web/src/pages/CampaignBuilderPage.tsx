@@ -70,6 +70,7 @@ import {
   SingleMailboxSchedule,
 } from '../components/schedule-forms.tsx';
 import { SenderDistribution } from '../components/sender-distribution.tsx';
+import { PlanningCapacityFields, PlanningNotice, usePlanningCapacity } from '../components/planning.tsx';
 import { InlineIssues, focusField } from '../components/draft-problems.tsx';
 
 const SECTION_HELP: Record<BuilderSection, string> = {
@@ -179,10 +180,11 @@ export function CampaignBuilderPage() {
   const editable = ['details', 'senders', 'messages', 'writing', 'schedule'].includes(section);
   // A step counts as complete only when the server reports nothing left to finish in it.
   // Writing help is optional and the final review is a check, so neither is ever marked complete.
-  const required = visible.filter((s) => s !== 'writing' && s !== 'review');
+  const required = visible.filter((s) => s !== 'writing' && s !== 'review' && !(s === 'senders' && d.planning));
   const stepState = (s: BuilderSection): 'done' | 'todo' | 'optional' | 'check' => {
     if (s === 'writing') return 'optional';
     if (s === 'review') return 'check';
+    if (s === 'senders' && d.planning) return 'optional';
     return problemsBy(s).length > 0 ? 'todo' : 'done';
   };
   const requiredDone = required.filter((s) => stepState(s) === 'done').length;
@@ -282,6 +284,7 @@ export function CampaignBuilderPage() {
         </header>
       </div>
       <p className="notice">{d.sending.explanation}</p>
+      {d.planning ? <PlanningNotice /> : null}
       {!canEdit ? (
         <p className="notice">
           {d.status === 'archived'
@@ -1145,7 +1148,8 @@ function SendersSection({
   if (detail.mailboxes.length === 0) {
     return (
       <p className="empty-state empty-state--inline">
-        No mailbox is connected yet. Connect Google Workspace or Microsoft 365 mailboxes under{' '}
+        No mailbox is connected yet, and you can carry on without one: sender fields show as [Your name] until a mailbox
+        is chosen. Connect Google Workspace or Microsoft 365 mailboxes under{' '}
         <Link to={`/w/${workspaceId}/mailboxes`}>Mailboxes</Link>, or start the local mailbox simulator to try this with
         simulated accounts.
       </p>
@@ -1624,6 +1628,12 @@ function ScheduleSection({
       {senders.length > 0 ? (
         <ScheduleModeBanner mode={senders.length === 1 ? 'simple' : 'advanced'} onSenders={onChangeSenders} />
       ) : null}
+      {detail.planning ? (
+        <p className="notice">
+          Planning without a mailbox. Set your days, hours and limits here, then preview completion with assumed
+          capacity under Checks and approval, Simulation.
+        </p>
+      ) : null}
       <ScheduleSenders detail={detail} settings={settings} onChangeSenders={onChangeSenders} />
       <ScheduleDistribution {...props} />
       {senders.length === 1 ? <SingleMailboxSchedule {...props} /> : <MultiMailboxSchedule {...props} />}
@@ -1658,7 +1668,10 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
     queryKey: [...base, 'recipients', status, reason, page],
     queryFn: () => getRecipients(workspaceId, detail.id, { status, reason, page }),
   });
-  const simulation = useMutation({ mutationFn: () => simulateCampaign(workspaceId, detail.id, scope) });
+  const [capacity, setCapacity] = usePlanningCapacity(detail.settings.limits.mailboxDaily);
+  const simulation = useMutation({
+    mutationFn: () => simulateCampaign(workspaceId, detail.id, scope, detail.planning ? capacity : undefined),
+  });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: base });
     onChanged();
@@ -1772,7 +1785,7 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
               </details>
             </div>
           ) : null}
-          <div className="table-scroll table-scroll--short">
+          <div className="table-scroll table-scroll--short" role="region" aria-label="Approval by step" tabIndex={0}>
             <table className="grid">
               <caption className="visually-hidden">Approval by step</caption>
               <thead>
@@ -1833,7 +1846,7 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
               <li key={r}>{r}</li>
             ))}
           </ul>
-          <div className="table-scroll table-scroll--short">
+          <div className="table-scroll table-scroll--short" hidden={c.senders.length === 0}>
             <table className="grid">
               <caption className="visually-hidden">Sending mailboxes</caption>
               <thead>
@@ -1867,8 +1880,11 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
             </table>
           </div>
           <div className="actions">
-            <Link className="btn btn--primary" to={`/w/${detail.workspaceId}/campaigns/${detail.id}/sending`}>
-              {detail.sending.runState === 'not_launched' ? 'Review and launch' : 'Open sending'}
+            <Link
+              className={detail.planning ? 'btn btn--secondary' : 'btn btn--primary'}
+              to={`/w/${detail.workspaceId}/campaigns/${detail.id}/sending`}
+            >
+              {detail.sending.runState === 'not_launched' && !detail.planning ? 'Review and launch' : 'Open sending'}
             </Link>
             <span className="faint">
               {detail.sending.available
@@ -1980,6 +1996,12 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
         A worst-case forecast: everyone eligible gets every planned step and nobody replies. It reads the campaign only;
         the database refuses any write while it runs.
       </p>
+      {detail.planning ? <PlanningCapacityFields value={capacity} onChange={setCapacity} /> : null}
+      {detail.settings.schedule.startDate ? null : (
+        <p className="notice notice--warn">
+          No start date is set, so a simulation cannot plan any sending day. Choose one under Schedule and limits.
+        </p>
+      )}
       <div className="filters-row">
         <fieldset className="segmented">
           <legend className="visually-hidden">Who to include</legend>

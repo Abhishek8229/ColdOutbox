@@ -266,6 +266,8 @@ export const campaignDetail = z.object({
   updatedAt: isoDateTime,
   updatedBy: z.string().nullable(),
   problems: z.array(problem),
+  /** No mailbox is connected yet: the campaign can be prepared, approved and simulated, but not sent. */
+  planning: z.boolean(),
   lists: z.array(z.object({ id: z.uuid(), name: z.string(), members: z.number().int() })),
   pendingListMembers: z.number().int(),
   mailboxes: z.array(senderOption),
@@ -800,7 +802,17 @@ export const withdrawPermissionRequest = z.object({ note: z.string().min(1).max(
 // Simulation
 // ---------------------------------------------------------------------------
 
-export const simulateRequest = z.object({ scope: z.enum(['eligible', 'approved']).optional() });
+/** Assumed mailboxes for a campaign with none connected. Used by the simulation only; never stored. */
+export const planningCapacity = z.object({
+  mailboxes: z.number().int().min(1).max(10),
+  perMailboxDaily: z.number().int().min(1).max(200),
+});
+export type PlanningCapacity = z.infer<typeof planningCapacity>;
+
+export const simulateRequest = z.object({
+  scope: z.enum(['eligible', 'approved']).optional(),
+  planning: planningCapacity.optional(),
+});
 
 export const simulationResult = z.object({
   simulated: z.literal(true),
@@ -870,6 +882,8 @@ export const simulationResult = z.object({
     problems: z.array(z.string()),
   }),
   realReadiness: z.object({ ready: z.boolean(), reasons: z.array(z.string()) }),
+  /** The hypothetical capacity used when no mailbox is connected; null when real mailboxes were used. */
+  planning: planningCapacity.nullable(),
   effects: z.object({
     emailsSent: z.literal(0),
     jobsCreated: z.literal(0),

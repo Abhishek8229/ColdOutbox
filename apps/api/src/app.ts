@@ -563,6 +563,9 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
         );
       },
     });
+    // The public policy pages answer any client, including link checkers that do not ask for HTML.
+    for (const path of ['/privacy', '/terms'])
+      app.get(path, (_request, reply) => reply.header('cache-control', 'no-cache').sendFile('index.html'));
   } else {
     logger.warn('web app build not found; serving the API only');
   }
