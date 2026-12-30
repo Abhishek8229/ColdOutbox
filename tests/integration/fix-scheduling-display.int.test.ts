@@ -4,7 +4,7 @@
  * nothing. Correct times are shown as stored. Real API, dispatch and sync against the local provider
  * double; synthetic .test addresses only. Recorded times are arranged.
  */
-import { followUpDueAt, normalizeSettings } from '@coldoutbox/core';
+import { followUpDueAt, normalizeSettings, todayIn } from '@coldoutbox/core';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { dispatchIntent } from '../../apps/worker/src/jobs/dispatch.ts';
 import { OutreachWorld } from '../support/outreach-world.ts';
@@ -43,6 +43,8 @@ async function followUp(tag: string, options: Options = {}) {
   const s = structuredClone(d.settings);
   if (!options.pacing) delete s.pacing;
   s.schedule.timeZone = options.zone ?? ZONE;
+  // Today in that zone: a zone ahead of UTC can already be on the next date, and a past start date cannot launch.
+  s.schedule.startDate = todayIn(options.zone ?? ZONE, Date.now());
   s.schedule.endDate = options.endDate ?? null;
   await world.ok('PUT', c.base, { expectedRevision: d.revision, name: d.name, settings: s });
   await world.run(c.base);
