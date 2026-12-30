@@ -57,6 +57,8 @@ Known limits:
 
 Local checks: 450 unit tests of the changed packages and 179 integration tests in 22 related files passed, with typecheck, lint and formatting. The two browser specs for the changed pages passed (5 tests). The full suite was not run.
 
+The first CI run on the pull request passed the documentation, quality, unit and integration jobs and failed two checks, both unrelated to the six fixes. `pnpm audit --prod` reported [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr) in `minimatch` 11.0.18; the lockfile now resolves 11.0.30. One browser test left the Leads page while it was still being read again after a bulk delete, a race that also fails on `main`; the test now waits for those requests.
+
 ## Deliverability and follow-up recovery
 
 Gaps left after the sending safety fixes, on `fix/deliverability-and-follow-up-recovery`. No migration and no new dependency.
