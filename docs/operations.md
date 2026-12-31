@@ -43,7 +43,7 @@ A refusal is a 429 with a plain message saying when to try again. Counters are k
 
 ## Abuse response
 
-1. **Receive.** Publish `OPERATOR_CONTACT` (shown to people in a paused workspace) and an abuse address on your site. A recipient's own opt-out always works through the link in each message and needs nobody.
+1. **Receive.** Set `OPERATOR_CONTACT`: it is public, shown on the sign-in, Help and Account pages for help, privacy, deletion and abuse requests, and in the message of a paused workspace. Publish an abuse address on your site too. A recipient's own opt-out always works through the link in each message and needs nobody.
 2. **Contain.** `ops quarantine <workspace ID> --reason "Report 2026-12-19: bulk unsolicited mail" --reference <ticket>`. In one transaction it stops the workspace's sending (every scheduled message parked), records who and why, notifies the workspace and writes an activity entry. While quarantined, imports, exports, new leads, mailbox connections, invitations, launches, resumes, manual replies, placement tests, AI requests and purchases are refused (423); reading, editing, opt-outs, do-not-contact entries and the emergency stop keep working, and other workspaces are not affected. The workspace ID is in its address (`/w/<ID>/...`).
 3. **Review.** Look at counts, the workspace's activity history and sending results with the workspace owner. Do not read mail content you have no basis to read.
 4. **Recover.** `ops quarantine:release <workspace ID> --note "What the review found"`. Sending stays stopped until an owner or operator resumes it. If access was abused, also revoke the affected mailbox grants with the provider and ask the owner to reconnect. `ops quarantine:list` shows what is open.

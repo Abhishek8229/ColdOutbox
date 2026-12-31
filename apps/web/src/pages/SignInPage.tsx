@@ -3,6 +3,7 @@ import { useEffect, useId } from 'react';
 import { Link } from 'react-router';
 import type { Session } from '@coldoutbox/contracts';
 import { getAuthConfig } from '../api.ts';
+import { OperatorContact } from '../components/operator-contact.tsx';
 import { GoogleSignInButton } from '../components/GoogleSignInButton.tsx';
 import { useSession, type SignedOutReason } from '../session.tsx';
 import { AsciiField, type Lane } from '../components/ascii/AsciiField.tsx';
@@ -121,6 +122,11 @@ export function SignInPage({ reason = 'none', invitation = false, onSignedIn }: 
               By signing in you agree to the <Link to="/terms">Terms of Service</Link>. The{' '}
               <Link to="/privacy">Privacy Policy</Link> explains how your data is handled.
             </p>
+            {config.data?.operatorContact ? (
+              <p className="auth__fine">
+                Need help? Contact <OperatorContact contact={config.data.operatorContact} />.
+              </p>
+            ) : null}
           </section>
 
           <ul className="auth__points" aria-label="What signing in means">

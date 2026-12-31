@@ -14,6 +14,7 @@ import {
   StopIcon,
   SupportIcon,
 } from '../components/icons.ts';
+import { OperatorContact, useOperatorContact } from '../components/operator-contact.tsx';
 
 const DOCS = 'https://github.com/Abhishek8229/ColdOutbox/blob/main';
 
@@ -112,7 +113,8 @@ export function HelpPage() {
     queryFn: () => getCredits(workspace.id),
     enabled: workspace.permissions.includes('credits.view'),
   });
-  const contact = credits.data?.payments.supportContact ?? null;
+  const billingContact = credits.data?.payments.supportContact ?? null;
+  const operatorContact = useOperatorContact();
   return (
     <div className="stack sec-narrow sec-help">
       <header className="tool-head">
@@ -178,16 +180,24 @@ export function HelpPage() {
         <h2 id="help-support" className="sec-panel__title">
           <SupportIcon aria-hidden className="inline-icon" /> Support
         </h2>
-        {contact ? (
+        {operatorContact ? (
           <p>
-            The operator of this ColdOutbox server lists <strong>{contact}</strong> for help with payments and accounts.
+            For help, privacy requests, deleting your account or data, or to report abuse, contact the operator of this
+            ColdOutbox server: <OperatorContact contact={operatorContact} />.
           </p>
-        ) : (
+        ) : null}
+        {billingContact ? (
+          <p>
+            The operator of this ColdOutbox server lists <strong>{billingContact}</strong> for help with payments and
+            accounts.
+          </p>
+        ) : null}
+        {!operatorContact && !billingContact ? (
           <p>
             This server is run by whoever installed it. ColdOutbox is open source, so the project itself has no support
             desk. Ask the person or team that gave you access.
           </p>
-        )}
+        ) : null}
       </section>
     </div>
   );
