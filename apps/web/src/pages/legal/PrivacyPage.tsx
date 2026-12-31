@@ -5,6 +5,8 @@ import { ContactLink, EFFECTIVE_DATE, OPERATOR_NAME, SITE, UPDATED_DATE } from '
 
 const GOOGLE_POLICY = 'https://developers.google.com/terms/api-services-user-data-policy';
 const WORKSPACE_POLICY = 'https://developers.google.com/workspace/workspace-api-user-data-developer-policy';
+const HETRIXTOOLS_PRIVACY = 'https://hetrixtools.com/privacy-policy/';
+const SIMPLE_ANALYTICS_PRIVACY = 'https://www.simpleanalytics.com/privacy-policy';
 
 function External({ href, children }: { href: string; children: ReactNode }) {
   return (
@@ -63,27 +65,30 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          Some features of the software are not enabled on the hosted service. This policy also describes mailboxes and
-          AI drafting, marked as not enabled. Before we switch on any other feature, we will update this policy to
-          describe the data it uses.
+          This table shows what the hosted service does today. An optional connection is used only after a workspace
+          owner sets it up. Before we switch on another feature, we will update this policy to describe the data it
+          uses.
         </p>
         <Pairs
           head={['Status on the hosted service', 'Features']}
           rows={[
             [
               'Enabled',
-              'Google sign-in, workspaces and team invitations, lead import and management, campaign setup, writing messages by hand or with your own external AI tool, approving them, simulating a campaign with assumed mailbox capacity, and DNS checks on email domains.',
+              'Google sign-in, workspaces and team invitations, lead import and management, campaign setup, writing messages by hand or with your own external AI tool, approving them, simulating a campaign, and DNS checks on email domains.',
+            ],
+            [
+              'Enabled, optional',
+              'Connecting Google Workspace and Microsoft 365 mailboxes to read outreach conversations, blocklist checks with your own HetrixTools account, website attribution links, and website statistics from your own Simple Analytics account.',
             ],
             [
               'Not enabled',
-              'Connecting Gmail, Google Workspace or Microsoft 365 mailboxes, sending or reading real email, built-in AI drafting, company website research, Google Postmaster Tools, blocklist monitoring, website analytics, payments and trial credits.',
+              'Sending email from ColdOutbox (campaigns, manual emails, replies, follow-ups and placement tests), built-in AI drafting, company website research, Google Postmaster Tools, payments and trial credits.',
             ],
           ]}
         />
         <p>
-          Because mailboxes are not enabled, the hosted service does not currently request access to anyone’s Gmail or
-          Microsoft mail. A simulation uses figures you choose in place of real mailboxes. It contacts no one and sends
-          nothing to an email provider.
+          <strong>Outbound sending is switched off.</strong> ColdOutbox sends no email for you today. A simulation
+          contacts no one and sends nothing to an email provider.
         </p>
       </>
     ),
@@ -158,51 +163,80 @@ const SECTIONS: LegalSection[] = [
   },
   {
     id: 'mailboxes',
-    title: 'Gmail and Microsoft 365 mailboxes (not enabled)',
+    title: 'Google Workspace and Microsoft 365 mailboxes',
     body: (
       <>
         <p>
-          <strong>Mailbox connection is currently switched off on the hosted service.</strong> When it is available, it
-          is a separate step from sign-in, only a workspace owner can do it, and Google or Microsoft asks for your
-          consent first. Personal Gmail and personal Microsoft accounts cannot be connected.
+          Connecting a mailbox is optional and separate from sign-in. Only a workspace owner can do it, and Google or
+          Microsoft asks for your consent first. Only work or school mailboxes can be connected: personal Gmail and
+          personal Microsoft accounts are refused. Your provider or your organisation’s administrator may limit which
+          accounts can connect.
         </p>
         <Pairs
           head={['Permission', 'What it is for']}
           rows={[
             [
               'Gmail: gmail.readonly',
-              'Reading your address and send-as names, and finding replies, bounces and related conversations.',
+              'Reading your address and send-as addresses, and reading mail to find replies, delivery failures, opt-outs and related conversations. This access continues while you are away.',
             ],
-            ['Gmail: gmail.send', 'Sending the messages you approve. Asked for only if you allow sending.'],
             [
-              'Microsoft: User.Read, Mail.Read, offline_access',
+              'Gmail: gmail.send',
+              'Sending messages you approve. Asked for only if you choose Allow sending for a mailbox.',
+            ],
+            [
+              'Microsoft Graph: User.Read',
+              'Confirming which mailbox you connected, with its name, addresses and aliases.',
+            ],
+            [
+              'Microsoft Graph: Mail.Read, offline_access',
               'The same reading features for Microsoft 365, including while you are away.',
             ],
-            ['Microsoft: Mail.Send', 'Sending the messages you approve. Asked for only if you allow sending.'],
+            [
+              'Microsoft: openid, profile',
+              'Standard permissions that the Microsoft sign-in library adds. They do not sign you in to ColdOutbox.',
+            ],
+            [
+              'Microsoft Graph: Mail.Send',
+              'Sending messages you approve. Asked for only if you choose Allow sending for a mailbox.',
+            ],
           ]}
         />
-        <h3>What would be read and stored</h3>
+        <p>
+          Sending is switched off on the hosted service, so nothing is sent even if you grant a send permission. The
+          Allow sending button can still ask your provider for that permission, so use it only if you want to grant it
+          in advance.
+        </p>
+        <h3>What is read and stored</h3>
         <ul>
           <li>
             ColdOutbox reads the headers of messages in the synced period, normally the last 90 days and then new mail.
-            For Gmail this includes Spam and Trash.
+            It checks connected mailboxes automatically, about every five minutes. For Gmail this includes Spam and
+            Trash. For Microsoft 365 it includes Junk, Deleted Items, Archive and your own folders, but not Drafts or
+            Outbox. To recognise a reply, it may request more headers of an individual message.
           </li>
           <li>
             It stores messages that relate to your outreach: conversations with leads you contacted, replies to messages
-            sent through ColdOutbox, and possible matches that it holds for you to confirm.
+            sent through ColdOutbox, and possible matches that it holds for you to confirm. For a possible match it
+            keeps only the sender, subject and date until you confirm it.
           </li>
           <li>
             For stored messages it keeps the sender, recipients, subject, dates, message identifiers and the plain text
             of the body. It does not store attachments.
           </li>
           <li>
-            Delivery failure reports are processed even when they are about mail you sent elsewhere. A permanent failure
-            can add that address to your do-not-contact list.
+            The text of a delivery failure report is read to find the address and reason, even when it is about mail you
+            sent elsewhere; such a report is not stored as a message. A permanent failure can add that address to your
+            do-not-contact list, and so can a reply that asks you to stop.
           </li>
+          <li>It checks the SPF, DKIM, DMARC and MX records of the domain of a connected mailbox.</li>
+          <li>ColdOutbox does not label, move, delete or mark messages in your mailbox.</li>
         </ul>
+        <h3>How mailbox data is protected</h3>
         <p>
-          Access tokens and the bodies of synced messages are encrypted with AES-256-GCM. Addresses, names and subject
-          lines, and the text of messages you write or send in ColdOutbox, are not separately encrypted in the database.
+          Mailbox access tokens and the bodies of synced messages are encrypted with AES-256-GCM. The encryption key is
+          kept in the server’s configuration, not in the database. Addresses, names and subject lines, and the text of
+          messages you write in ColdOutbox, are not separately encrypted in the database. In a workspace, synced
+          conversations are shown only to the owners and operators who were given access to that mailbox.
         </p>
         <h3>Disconnecting and removing</h3>
         <ul>
@@ -213,7 +247,12 @@ const SECTIONS: LegalSection[] = [
           </li>
           <li>
             <strong>Remove</strong> also deletes the mailbox’s stored conversations and messages. Records of what was
-            sent, activity history, do-not-contact entries and backups remain.
+            sent, delivery-failure, opt-out and auto-reply records (with the mailbox address, the recipient domain and a
+            hash of the recipient address), activity history, do-not-contact entries and backups remain.
+          </li>
+          <li>
+            If your provider refuses or revokes the access, ColdOutbox deletes the stored token and asks you to
+            reconnect.
           </li>
           <li>
             Deleting a message in Gmail or Outlook does not delete the copy already stored in ColdOutbox. Remove the
@@ -258,8 +297,99 @@ const SECTIONS: LegalSection[] = [
         <p>
           Your sign-in name and email address are shown to members of your workspaces, and we use them to run and
           support your account. Members of your workspace can read synced conversations only if they are given access to
-          that mailbox. On the hosted service, content from connected mailboxes is not sent to any AI provider. We would
-          update this policy and ask for your consent before any new use of Google data.
+          that mailbox. On the hosted service, content from connected mailboxes is not sent to any AI provider. If a
+          workspace owner connects HetrixTools, it receives the domain name of each connected mailbox, which for a
+          Google mailbox comes from your Google data. We would update this policy and ask for your consent before any
+          new use of Google data.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: 'blocklist',
+    title: 'Blocklist checks with HetrixTools',
+    body: (
+      <>
+        <p>
+          This is optional and unused until a workspace owner saves the API key of the workspace’s own{' '}
+          <External href={HETRIXTOOLS_PRIVACY}>HetrixTools</External> account.
+        </p>
+        <ul>
+          <li>
+            ColdOutbox sends HetrixTools the domain names of your connected mailboxes with your key, and reads the
+            results of the blacklist monitors you created there. It sends no lead details, email addresses or message
+            content, and it never creates, changes or deletes a monitor.
+          </li>
+          <li>
+            It stores whether each domain is listed, the names of the lists and when HetrixTools last checked. A listing
+            puts a hold on the domain.
+          </li>
+          <li>
+            Checks are not continuous. ColdOutbox reads results when you save the key, when someone presses Read
+            blocklist results, or when someone opens the Deliverability page and a domain has no result yet or it is
+            more than a day old.
+          </li>
+          <li>
+            Removing the key deletes it from ColdOutbox. Results already read and any holds stay in the workspace. The
+            button is on the Deliverability page while a mailbox is connected. You can always revoke the key in
+            HetrixTools.
+          </li>
+        </ul>
+      </>
+    ),
+  },
+  {
+    id: 'website-statistics',
+    title: 'Website attribution and Simple Analytics',
+    body: (
+      <>
+        <p>
+          These features are about your own website. This ColdOutbox site runs no website analytics script. Both are
+          optional and off until a workspace owner turns them on.
+        </p>
+        <h3>Attribution links</h3>
+        <p>
+          A mailbox can have one direct link to your website that ends in a fixed reference code naming that mailbox,
+          for example <code>?ref=m1</code>. Everyone who receives the link of that mailbox gets the same code. It does
+          not identify a recipient, and the link goes straight to your website without a redirect. The link is added
+          only where you turn attribution on.
+        </p>
+        <h3>Simple Analytics statistics</h3>
+        <ul>
+          <li>
+            A workspace owner saves the website name, the API key of the workspace’s own{' '}
+            <External href={SIMPLE_ANALYTICS_PRIVACY}>Simple Analytics</External> account and, optionally, event names.
+          </li>
+          <li>
+            ColdOutbox sends Simple Analytics that key, the website name, a date range, your mailbox codes and event
+            names. It sends nothing about your leads or your mail.
+          </li>
+          <li>
+            It reads daily pageview and visitor totals for the last 180 days and event totals, and stores those totals.
+            It does not request or store information about individual visitors.
+          </li>
+          <li>Figures are read when you connect and when someone refreshes them.</li>
+          <li>Disconnecting deletes the key and the stored totals.</li>
+        </ul>
+        <p>
+          The analytics script on your website is yours. You are responsible for telling your visitors what it collects.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: 'no-tracking',
+    title: 'No email tracking',
+    body: (
+      <>
+        <p>
+          ColdOutbox does not track email opens or individual clicks. It adds no tracking pixel, click redirect,
+          shortened link or recipient identifier to a link. A website attribution code identifies the sending mailbox,
+          never the recipient, and website statistics are totals.
+        </p>
+        <p>
+          A message carries a standard message identifier and, for campaign and Compose emails, a random unsubscribe
+          token used only to stop further messages. While sending is switched off, no messages go out.
         </p>
       </>
     ),
@@ -306,10 +436,7 @@ const SECTIONS: LegalSection[] = [
               'Keeps you signed in. Ends after 12 hours without activity, and after 7 days at the latest.',
             ],
             ['Sign-in cookie (__Host-co_login_…)', 'Protects one sign-in attempt. Lasts 10 minutes.'],
-            [
-              'Connection cookies',
-              'Protect a mailbox or Postmaster Tools connection, when those are enabled. Last 10 minutes.',
-            ],
+            ['Connection cookies', 'Protect a mailbox connection while you give consent. Last 10 minutes.'],
             [
               'Browser storage',
               'Remembers your theme, sidebar, table columns and simulation figures, and the identifier of a running AI task. It holds no password or session token.',
@@ -366,13 +493,26 @@ const SECTIONS: LegalSection[] = [
               'Amazon Web Services',
               'Hosting, database disk, encrypted backups, DNS resolution and delivery of the site through Amazon CloudFront.',
             ],
-            ['Google', 'Sign-in. Gmail and Postmaster Tools only if enabled and connected by you.'],
+            ['Google', 'Sign-in, and Gmail access if you connect a Google Workspace mailbox.'],
+            ['Microsoft', 'Microsoft Graph access if you connect a Microsoft 365 mailbox.'],
+            [
+              'HetrixTools (your account)',
+              'Only if a workspace owner saves a key: receives the domain names of connected mailboxes.',
+            ],
+            [
+              'Simple Analytics (your account)',
+              'Only if a workspace owner saves a key: receives your website name, date ranges, mailbox codes and event names.',
+            ],
             [
               'Optional, not enabled',
-              'Microsoft (mailboxes), Wiro (AI drafting), HetrixTools (sending-domain blocklist checks), Simple Analytics (your website’s visit totals), company websites you choose to research, and Razorpay (payments).',
+              'Wiro (AI drafting), company websites you choose to research, Google Postmaster Tools and Razorpay (payments).',
             ],
           ]}
         />
+        <p>
+          A HetrixTools or Simple Analytics account is yours. That provider’s terms and privacy policy apply to what it
+          receives and keeps.
+        </p>
         <p>
           If the service is transferred to another operator, we will tell you first, and Google user data will move only
           with your explicit consent.
@@ -395,6 +535,10 @@ const SECTIONS: LegalSection[] = [
           <li>The server disk and its snapshots are encrypted.</li>
           <li>Database backups are encrypted, and the key needed to open them is not kept on the server.</li>
           <li>Mailbox tokens, synced message bodies and saved provider API keys are also encrypted in the database.</li>
+          <li>
+            HetrixTools and Simple Analytics keys belong to the workspace that added them. ColdOutbox uses them only for
+            that workspace and does not show them again.
+          </li>
           <li>Database rules keep each workspace separate, and roles limit what members can do.</li>
           <li>Session cookies cannot be read by page scripts.</li>
         </ul>
@@ -428,7 +572,18 @@ const SECTIONS: LegalSection[] = [
               'Kept after a lead is deleted, so that the person is not contacted again. They are stored as a one-way hash of the address together with limited details.',
             ],
             ['Temporary import rows', '24 hours after the import finishes or an unconfirmed upload.'],
-            ['Synced mail, when enabled', 'Until the mailbox is removed or you ask us to delete it.'],
+            [
+              'Delivery-failure, opt-out and auto-reply records',
+              'With the workspace, even after the mailbox is removed.',
+            ],
+            ['Synced mail', 'Until the mailbox is removed or you ask us to delete it.'],
+            [
+              'Mailbox access tokens',
+              'Until you disconnect or remove the mailbox, or your provider refuses the access.',
+            ],
+            ['HetrixTools and Simple Analytics keys', 'Until you remove or disconnect them.'],
+            ['Blocklist results', 'With the workspace, until you ask us to delete them.'],
+            ['Website statistics', 'Replaced at each refresh and deleted when you disconnect Simple Analytics.'],
             [
               'Backups',
               'Made each night. Off-server copies are deleted after 30 days. Older server copies are cleared after about 14 days, keeping the most recent ones. Small encrypted recovery records of opt-outs and access decisions are made with them; the 14-day server cleanup does not remove these.',
@@ -451,13 +606,19 @@ const SECTIONS: LegalSection[] = [
         <p>
           There is no button yet to delete a whole account or workspace. Email <ContactLink /> from the address you sign
           in with and say what you want deleted. We will confirm the request is yours and complete it within 30 days. We
-          may keep the minimum needed to honour opt-outs, meet legal duties or deal with abuse and disputes. Deleted
-          data leaves nightly backups and daily snapshots as they expire. A snapshot taken before maintenance can hold
-          it until we delete that snapshot. If we restore a backup, we repeat your deletion.
+          may keep the minimum needed to honour opt-outs, meet legal duties or deal with abuse and disputes. Your name
+          can remain in a workspace’s activity history until that workspace is deleted. Deleted data leaves nightly
+          backups and daily snapshots as they expire. A snapshot taken before maintenance can hold it until we delete
+          that snapshot. If we restore a backup, we repeat your deletion by hand.
         </p>
         <p>
-          You can remove ColdOutbox’s access to your Google account at any time at{' '}
-          <External href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</External>. This
+          You can disconnect integrations yourself: disconnect or remove a mailbox under Mailboxes, remove a HetrixTools
+          key on the Deliverability page, and disconnect Simple Analytics in workspace Settings.
+        </p>
+        <p>
+          You can also remove ColdOutbox’s access at{' '}
+          <External href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</External> for
+          Google, or <External href="https://myapps.microsoft.com">myapps.microsoft.com</External> for Microsoft. This
           stops future access. It does not delete data ColdOutbox already holds, so ask us as well if you want that
           deleted.
         </p>
@@ -533,7 +694,7 @@ export function PrivacyPage() {
         <p>
           What the hosted ColdOutbox service collects, why, who receives it, how long it is kept and how to have it
           deleted. Signing in with Google gives ColdOutbox your name, email address and account identifier. It gives no
-          access to your email.
+          access to your email. Connecting a mailbox is a separate, optional step that does.
         </p>
       }
       effective={EFFECTIVE_DATE}
