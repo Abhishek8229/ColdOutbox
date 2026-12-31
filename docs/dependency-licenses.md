@@ -21,7 +21,7 @@ Run both again after every dependency change and before a release.
 | Apache-2.0        | 10       | drizzle-orm, google-auth-library, @googleapis/gmail, gaxios, @opentelemetry/api                           |
 | ISC               | 6        | semver, fastq, split2                                                                                     |
 | BSD-3-Clause      | 5        | fast-uri, qs, secure-json-parse                                                                           |
-| BlueOak-1.0.0     | 6        | glob, minimatch, lru-cache, minipass                                                                      |
+| BlueOak-1.0.0     | 4        | glob, minimatch, path-scurry, @isaacs/nonrecursive-glob-match                                             |
 | BSD (unspecified) | 1        | url-template                                                                                              |
 | MIT or CC0-1.0    | 1        | type-fest                                                                                                 |
 
