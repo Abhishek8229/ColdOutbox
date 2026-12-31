@@ -13,17 +13,29 @@ import { workspaceKey } from './AppShell.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from './common.tsx';
 import { RefreshIcon } from './icons.ts';
-import { Badge } from './leads.tsx';
+import { Badge, formatDay } from './leads.tsx';
 
 export const websiteKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'website'] as const;
 
+const PRICING_URL = 'https://www.simpleanalytics.com/pricing';
+
+/** What the last reading's status means and what to do about it. */
 export const ANALYTICS_STATUS_TEXT: Record<string, string> = {
   ok: 'Up to date',
-  invalid_key: 'Simple Analytics refused the API key. Connect again with a new key.',
-  not_found: 'Simple Analytics does not know this website, or the key cannot read it.',
-  rate_limited: 'Simple Analytics asked ColdOutbox to wait. Try again in a few minutes.',
-  unavailable: 'Simple Analytics did not answer. The last numbers stay until a refresh works.',
-  invalid_response: 'Simple Analytics sent an answer ColdOutbox could not read.',
+  invalid_key:
+    'Simple Analytics refused the API key. An owner creates or copies a key (sa_api_key_…) in the Simple Analytics account settings and saves it in ColdOutbox.',
+  forbidden:
+    'The API key may not read this website. An owner saves a key from the account or team that owns the website, and checks the website name.',
+  plan_required:
+    'The Simple Analytics account does not include Stats API access. Check the account’s plan (an active trial also works), then refresh.',
+  badge_required:
+    'Simple Analytics locked this website because its badge is missing. Add the badge to the website or change the account’s plan, then refresh.',
+  not_found:
+    'Simple Analytics does not know this website. An owner saves the name exactly as the Simple Analytics dashboard shows it.',
+  rate_limited: 'Simple Analytics asked ColdOutbox to wait. Refresh again once the button is available.',
+  unavailable: 'Simple Analytics did not answer. Refresh again later.',
+  invalid_response:
+    'Simple Analytics sent an answer ColdOutbox could not read. Refresh later; if it keeps happening, tell the server’s operator.',
 };
 
 export function useWebsiteSettings(workspaceId: string) {
@@ -312,6 +324,8 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
   });
   // The server sends this only while a refresh would still be refused.
   const waiting = a.nextRefreshAt !== null;
+  const failed = a.lastStatus !== null && a.lastStatus !== 'ok';
+  const waitingText = failed ? 'Wait to refresh' : 'Refreshed recently';
   return (
     <section className="card" aria-labelledby={`${ids}-sa`}>
       <div className="card__head">
@@ -332,6 +346,13 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
         Counts visits to your website per mailbox code, from your own Simple Analytics account. These are website
         visits, not email clicks or people: scanners, privacy blockers and forwarding all affect them.
       </p>
+      <p className="faint">
+        This needs a Simple Analytics API key with Stats API access. Whether an account has it depends on its plan (see{' '}
+        <a href={PRICING_URL} target="_blank" rel="noreferrer">
+          Simple Analytics pricing
+        </a>
+        ); an active trial also works.
+      </p>
       {a.mode === 'off' ? (
         <p className="notice" role="note">
           Website analytics are off on this ColdOutbox server. The server's operator sets WEBSITE_ANALYTICS=live (with
@@ -350,11 +371,23 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
                 <dd>{a.lastSyncedAt ? formatDateTime(a.lastSyncedAt) : 'Not yet'}</dd>
               </div>
               <div>
+                <dt>Days read (UTC)</dt>
+                <dd>
+                  {a.syncedFrom && a.syncedTo ? `${formatDay(a.syncedFrom)} to ${formatDay(a.syncedTo)}` : 'None'}
+                </dd>
+              </div>
+              <div>
                 <dt>Status</dt>
                 <dd>
                   {a.lastStatus
                     ? (ANALYTICS_STATUS_TEXT[a.lastStatus] ?? a.lastStatus)
                     : 'Waiting for the first refresh'}
+                  {failed
+                    ? a.lastSyncedAt
+                      ? ` The numbers read on ${formatDateTime(a.lastSyncedAt)} are kept.`
+                      : ' No numbers have been read yet.'
+                    : ''}
+                  {failed && a.nextRefreshAt ? ` Refresh is available at ${formatDateTime(a.nextRefreshAt)}.` : ''}
                 </dd>
               </div>
               <div>
@@ -429,7 +462,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
                       }}
                     >
                       <RefreshIcon aria-hidden />
-                      {refresh.isPending ? 'Refreshing…' : waiting ? 'Refreshed recently' : 'Refresh now'}
+                      {refresh.isPending ? 'Refreshing…' : waiting ? waitingText : 'Refresh now'}
                     </button>
                     <button
                       type="button"
@@ -454,7 +487,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
               }}
             >
               <RefreshIcon aria-hidden />
-              Refresh now
+              {refresh.isPending ? 'Refreshing…' : waiting ? waitingText : 'Refresh now'}
             </button>
           ) : a.connected ? null : (
             <p className="faint">An owner connects Simple Analytics.</p>

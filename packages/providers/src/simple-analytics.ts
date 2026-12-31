@@ -3,9 +3,15 @@ import { createHash } from 'node:crypto';
 /**
  * Simple Analytics Stats API (https://docs.simpleanalytics.com/api/stats),
  * read-only, for one workspace's own website. Aggregate counts only: visits
- * per day, optionally filtered by the `ref` value Simple Analytics records as
- * the referrer, and totals of named events. No visitor-level data is asked
- * for or stored.
+ * per day, optionally filtered by a `ref` code, and totals of named events.
+ * No visitor-level data is asked for or stored.
+ *
+ * Simple Analytics' docs describe `?ref=CODE` both as the UTM source
+ * (https://docs.simpleanalytics.com/api/export-data-points) and as a value
+ * that replaces the referrer
+ * (https://docs.simpleanalytics.com/how-to-use-query-parameters). A code is
+ * therefore read with the `utm_source` filter, and with `referrer` only when
+ * that finds nothing. The two results are never added together.
  *
  * The origin is fixed (https://simpleanalytics.com) and the website is a
  * checked host name, so no request can be pointed anywhere else. The API key
@@ -22,7 +28,15 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const EVENT = /^[A-Za-z0-9_.:-]{1,100}$/;
 const REF = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-export type AnalyticsFailure = 'invalid_key' | 'not_found' | 'rate_limited' | 'unavailable' | 'invalid_response';
+export type AnalyticsFailure =
+  | 'invalid_key'
+  | 'forbidden'
+  | 'plan_required'
+  | 'badge_required'
+  | 'not_found'
+  | 'rate_limited'
+  | 'unavailable'
+  | 'invalid_response';
 
 export class AnalyticsError extends Error {
   readonly kind: AnalyticsFailure;
@@ -42,7 +56,7 @@ export interface StatsQuery {
   apiKey: string | null;
   start: string;
   end: string;
-  /** Only visits whose referrer is this code. */
+  /** Only visits that arrived with this `ref` code. */
   ref?: string | undefined;
 }
 
@@ -61,7 +75,9 @@ export interface WebsiteStatsClient {
 export const isAnalyticsHostname = (v: string): boolean => HOSTNAME.test(v);
 export const isAnalyticsEventName = (v: string): boolean => EVENT.test(v);
 
-function statsUrl(q: StatsQuery, params: Record<string, string>): string {
+type RefFilter = 'utm_source' | 'referrer';
+
+function statsUrl(q: StatsQuery, params: Record<string, string>, filter: RefFilter = 'utm_source'): string {
   if (!HOSTNAME.test(q.hostname)) throw new AnalyticsError('not_found');
   if (!DATE.test(q.start) || !DATE.test(q.end)) throw new AnalyticsError('invalid_response');
   if (q.ref !== undefined && !REF.test(q.ref)) throw new AnalyticsError('invalid_response');
@@ -72,7 +88,7 @@ function statsUrl(q: StatsQuery, params: Record<string, string>): string {
     timezone: 'UTC',
     info: 'false',
     ...params,
-    ...(q.ref ? { referrer: q.ref } : {}),
+    ...(q.ref ? { [filter]: q.ref } : {}),
   });
   return `${SIMPLE_ANALYTICS_ORIGIN}/${q.hostname}.json?${search.toString()}`;
 }
@@ -111,37 +127,79 @@ type Fetch = (
   json(): Promise<unknown>;
 }>;
 
+/** How long Simple Analytics rejects a key after repeated failed attempts, at most (/api/authenticate). */
+const LOCKOUT_SECONDS = 900;
+
+/**
+ * The failure a response stands for, or null for a usable one. The response's
+ * text is only matched, never kept. The docs define no answer of its own for a
+ * subscription without API access, so only 402 Payment Required is read as that.
+ */
+function failureOf(status: number, body: unknown, retryAfter: string | null): AnalyticsError | null {
+  const reply = body as { ok?: unknown; code?: unknown; error?: unknown } | null;
+  const success = status >= 200 && status < 300;
+  if (success && reply?.ok !== false) return null;
+  const after = Number(retryAfter);
+  const wait = Number.isFinite(after) && after > 0 ? after : null;
+  if (typeof reply?.error === 'string' && /too many failed attempts/i.test(reply.error))
+    return new AnalyticsError('rate_limited', wait ?? LOCKOUT_SECONDS);
+  if (status === 429) return new AnalyticsError('rate_limited', wait);
+  if (status === 423 || reply?.code === 'BADGE_REQUIRED') return new AnalyticsError('badge_required');
+  if (status === 401) return new AnalyticsError('invalid_key');
+  if (status === 402) return new AnalyticsError('plan_required');
+  if (status === 403) return new AnalyticsError('forbidden');
+  if (status === 404) return new AnalyticsError('not_found');
+  return new AnalyticsError(success ? 'invalid_response' : 'unavailable');
+}
+
 export function createLiveStatsClient(fetchImpl: Fetch = fetch): WebsiteStatsClient {
   const get = async (url: string, apiKey: string | null): Promise<unknown> => {
     let res;
+    let body: unknown = null;
     try {
       res = await fetchImpl(url, {
         headers: { accept: 'application/json', ...(apiKey ? { 'Api-Key': apiKey } : {}) },
         signal: AbortSignal.timeout(10_000),
       });
-    } catch {
-      throw new AnalyticsError('unavailable');
+      body = await res.json();
+    } catch (error) {
+      // No response, or a successful one that broke off. A body that is not JSON is judged by its status.
+      const brokeOff = !(error instanceof SyntaxError) && res && res.status >= 200 && res.status < 300;
+      if (!res || brokeOff) throw new AnalyticsError('unavailable');
     }
-    if (res.status === 401 || res.status === 403) throw new AnalyticsError('invalid_key');
-    if (res.status === 404) throw new AnalyticsError('not_found');
-    if (res.status === 429) {
-      const after = Number(res.headers.get('retry-after'));
-      throw new AnalyticsError('rate_limited', Number.isFinite(after) && after > 0 ? after : null);
-    }
-    if (res.status < 200 || res.status >= 300) throw new AnalyticsError('unavailable');
-    const body = await res.json().catch(() => null);
-    if ((body as { ok?: unknown } | null)?.ok === false) throw new AnalyticsError('invalid_response');
+    const failure = failureOf(res.status, body, res.headers.get('retry-after'));
+    if (failure) throw failure;
     return body;
   };
+
+  /** One filter's answer for a `ref` code, never a sum of both: `referrer` only when `utm_source` is empty. */
+  const read = async <T>(q: StatsQuery, one: (filter: RefFilter) => Promise<T>, empty: (result: T) => boolean) => {
+    const first = await one('utm_source');
+    if (q.ref === undefined || !empty(first)) return first;
+    const second = await one('referrer');
+    return empty(second) ? first : second;
+  };
+
   return {
     mode: 'live',
-    async histogram(q) {
-      return parseHistogram(await get(statsUrl(q, { fields: 'histogram', interval: 'day' }), q.apiKey));
+    histogram(q) {
+      return read(
+        q,
+        async (filter) =>
+          parseHistogram(
+            await get(statsUrl(q, { fields: 'histogram', interval: 'day', limit: '1000' }, filter), q.apiKey),
+          ),
+        (days) => days.every((d) => d.pageviews === 0 && d.visitors === 0),
+      );
     },
     async events(q) {
       const names = q.events.filter((e) => EVENT.test(e)).slice(0, 10);
       if (names.length === 0) return [];
-      return parseEvents(await get(statsUrl(q, { events: names.join(',') }), q.apiKey));
+      return read(
+        q,
+        async (filter) => parseEvents(await get(statsUrl(q, { events: names.join(',') }, filter), q.apiKey)),
+        (totals) => totals.every((t) => t.total === 0),
+      );
     },
   };
 }
