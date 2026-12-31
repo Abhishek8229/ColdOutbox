@@ -17,6 +17,7 @@ import {
   addDays,
   attributedLinks,
   can,
+  daysBetween,
   displayWebsiteLink,
   normalizeSiteHost,
   parseWebsiteLink,
@@ -33,11 +34,13 @@ import {
   ensureAttributionCodes,
   getAnalyticsConnection,
   getAttributionSettings,
+  holdAnalyticsRefresh,
   latestPlacementTests,
   attributionCodeOwners,
   listAttributionCodes,
   mailboxActivity,
   mailboxOutcomes,
+  mailboxesWithReadCodes,
   markAnalyticsAttempt,
   recordActivity,
   saveAnalyticsConnection,
@@ -58,6 +61,7 @@ import {
   isAnalyticsError,
   isAnalyticsEventName,
   isAnalyticsHostname,
+  type AnalyticsFailure,
   type WebsiteStatsClient,
 } from '@coldoutbox/providers';
 import { AppError, type AnalyticsSettings } from '@coldoutbox/runtime';
@@ -83,18 +87,41 @@ const errors = { 401: errorSchema, 403: errorSchema, 404: errorSchema, 409: erro
 
 /** A manual refresh is accepted again after this long. */
 export const REFRESH_SECONDS = 300;
+/** The longest wait a provider's Retry-After can impose on manual refreshes. */
+const MAX_HOLD_SECONDS = 24 * 60 * 60;
+/** Every period Results offers, each with its own event totals. */
+const PERIODS = [7, 14, 30, 90] as const;
 /** Days of daily counts kept: two of the longest periods, so the previous period can be compared. */
-const SYNC_DAYS = 60;
-const PERIODS = [7, 14, 30] as const;
+const SYNC_DAYS = 2 * Math.max(...PERIODS);
 
 const PROVIDER = 'simple_analytics';
-const FAILURE_TEXT: Record<string, string> = {
-  invalid_key: 'Simple Analytics refused the API key. Create a new key in Simple Analytics and connect again.',
-  not_found: 'Simple Analytics does not know this website, or the key has no access to it. Check the website name.',
+const FAILURE_TEXT: Record<AnalyticsFailure, string> = {
+  invalid_key:
+    'Simple Analytics refused the API key. Copy the whole key (sa_api_key_…) or create a new one in your Simple Analytics account settings, then connect again.',
+  forbidden:
+    'The API key may not read this website. Use a key from the account or team that owns the website, check the website name, then connect again.',
+  plan_required:
+    'This Simple Analytics account does not include Stats API access. Access depends on the account’s plan (https://www.simpleanalytics.com/pricing); an active trial also works. Then connect again.',
+  badge_required:
+    'Simple Analytics locked this website because its badge is missing. Add the Simple Analytics badge to the website or change the account’s plan, then connect again.',
+  not_found:
+    'Simple Analytics does not know this website. Enter the name exactly as your Simple Analytics dashboard shows it, then connect again.',
   rate_limited: 'Simple Analytics asked ColdOutbox to wait. Try again in a few minutes.',
   unavailable: 'Simple Analytics did not answer. Try again later.',
-  invalid_response: 'Simple Analytics sent an answer ColdOutbox could not read. Try again later.',
+  invalid_response:
+    'Simple Analytics sent an answer ColdOutbox could not read. Try again later; if it keeps happening, tell the server’s operator.',
 };
+
+const minutes = (seconds: number) => {
+  const m = Math.max(1, Math.ceil(seconds / 60));
+  return `${String(m)} minute${m === 1 ? '' : 's'}`;
+};
+
+function failureText(kind: AnalyticsFailure, retryAfterSeconds: number | null): string {
+  return kind === 'rate_limited' && retryAfterSeconds
+    ? `Simple Analytics asked ColdOutbox to wait. Try again in about ${minutes(retryAfterSeconds)}.`
+    : FAILURE_TEXT[kind];
+}
 
 export interface WebsiteDeps {
   tools: SessionTools;
@@ -201,16 +228,28 @@ async function readSnapshot(
             if (input.events.includes(t.name)) events.push({ periodDays, ref, event: t.name, total: t.total });
         });
   }
-  // Three requests at a time; the first failure stops the reading and nothing is stored.
+  // Three requests at a time; after the first failure no further request starts and nothing is stored.
   let next = 0;
+  let failed = false;
   const worker = async () => {
-    while (next < jobs.length) {
+    while (!failed && next < jobs.length) {
       const job = jobs[next++];
-      if (job) await job();
+      try {
+        await job?.();
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }
   };
   await Promise.all([worker(), worker(), worker()]);
-  return { from, to, daily, events };
+  // Coverage starts at the first day the provider returned for the whole website: a plan or a new website can
+  // hold less history than was asked for, and those earlier days are unknown rather than zero.
+  const first = daily.reduce<string | null>(
+    (min, d) => (d.ref === '' && (min === null || d.day < min) ? d.day : min),
+    null,
+  );
+  return { from: first, to, daily, events };
 }
 
 export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
@@ -233,10 +272,11 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
     const prepared = await tools.inWorkspace(request, workspaceId, permission, async (tx, access) => {
       const conn = await getAnalyticsConnection(tx, access.workspaceId, { lock: true });
       if (!conn) throw new AppError('analytics_not_connected', 'Connect Simple Analytics first.', 409);
-      if (manual && conn.lastAttemptAt && Date.now() - conn.lastAttemptAt.getTime() < REFRESH_SECONDS * 1000)
+      const wait = conn.lastAttemptAt ? conn.lastAttemptAt.getTime() + REFRESH_SECONDS * 1000 - Date.now() : 0;
+      if (manual && wait > 0)
         throw new AppError(
           'refresh_too_soon',
-          'The numbers were refreshed a moment ago. Try again in a few minutes.',
+          `A refresh was tried recently. Try again in about ${minutes(wait / 1000)}.`,
           429,
         );
       await markAnalyticsAttempt(tx, access.workspaceId);
@@ -260,10 +300,19 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
       snapshot = await readSnapshot(client, prepared);
     } catch (error) {
       const kind = isAnalyticsError(error) ? error.kind : 'unavailable';
+      const retryAfter = isAnalyticsError(error) && kind === 'rate_limited' ? error.retryAfterSeconds : null;
       request.log.warn({ kind }, 'website analytics refresh failed');
-      await withDbContext(deps.db, { workspaceId: prepared.workspaceId }, (tx) =>
-        setAnalyticsStatus(tx, prepared.workspaceId, kind),
-      );
+      // Only the status changes: the last numbers stay.
+      await withDbContext(deps.db, { workspaceId: prepared.workspaceId }, async (tx) => {
+        await setAnalyticsStatus(tx, prepared.workspaceId, kind);
+        if (retryAfter)
+          await holdAnalyticsRefresh(
+            tx,
+            prepared.workspaceId,
+            Math.min(Math.ceil(retryAfter), MAX_HOLD_SECONDS),
+            REFRESH_SECONDS,
+          );
+      });
       return kind;
     }
     await withDbContext(deps.db, { workspaceId: prepared.workspaceId }, (tx) =>
@@ -508,8 +557,8 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
       try {
         await client.histogram({ hostname, apiKey: keyToUse, start: addDays(todayUtc(), -1), end: todayUtc() });
       } catch (error) {
-        const kind = error instanceof AnalyticsError ? error.kind : 'unavailable';
-        throw new AppError(`analytics_${kind}`, FAILURE_TEXT[kind] ?? FAILURE_TEXT.unavailable ?? '', 422);
+        const known = error instanceof AnalyticsError ? error : new AnalyticsError('unavailable');
+        throw new AppError(`analytics_${known.kind}`, failureText(known.kind, known.retryAfterSeconds), 422);
       }
       const actor = request.auth;
       await tools.inWorkspace(request, workspaceId, 'deliverability.manage', async (tx, access) => {
@@ -636,35 +685,46 @@ async function performance(
   const attribution = await getAttributionSettings(tx, workspaceId);
   const conn = await getAnalyticsConnection(tx, workspaceId);
 
-  const covered = (f: string) =>
-    Boolean(conn?.syncedFrom && conn.syncedTo && conn.syncedFrom <= f && conn.syncedTo >= to);
+  const read =
+    mode !== 'off' && conn?.lastSyncedAt && conn.syncedFrom && conn.syncedTo
+      ? { from: conn.syncedFrom, to: conn.syncedTo }
+      : null;
+  /** The days of [start, end] the last reading covers, or null for none. */
+  const covered = (start: string, end: string) => {
+    if (!read) return null;
+    const first = read.from > start ? read.from : start;
+    const last = read.to < end ? read.to : end;
+    return first <= last ? { from: first, to: last, days: daysBetween(first, last) + 1 } : null;
+  };
+  // A period read only in part (an old reading, or one from an earlier day) shows the days it has, marked so.
+  const span = covered(from, to);
+  const full = span?.days === days;
   const state: PerformanceView['analytics']['state'] =
     mode === 'off'
       ? 'not_available'
       : !conn
         ? 'not_connected'
-        : !conn.lastSyncedAt
-          ? conn.lastStatus && conn.lastStatus !== 'ok'
-            ? 'error'
-            : 'not_synced'
-          : conn.lastStatus && conn.lastStatus !== 'ok'
-            ? 'error'
-            : covered(from)
+        : conn.lastStatus && conn.lastStatus !== 'ok'
+          ? 'error'
+          : !conn.lastSyncedAt
+            ? 'not_synced'
+            : full
               ? 'ok'
               : 'partial';
-  const hasVisits = conn?.lastSyncedAt !== null && conn !== null && covered(from);
   const counts = (t: { pageviews: number; visitors: number }) => ({ pageviews: t.pageviews, visitors: t.visitors });
-  const visits = hasVisits
-    ? new Map((await analyticsTotals(tx, workspaceId, from, to)).map((t) => [t.ref, counts(t)]))
-    : null;
-  const prevVisits =
-    hasVisits && covered(prevFrom)
-      ? new Map((await analyticsTotals(tx, workspaceId, prevFrom, prevTo)).map((t) => [t.ref, counts(t)]))
-      : null;
-  // Event totals are kept for 7, 14 and 30 days only; longer periods show none rather than zero.
-  const eventsKept = days <= 30;
-  const eventRows = hasVisits && eventsKept ? await analyticsEventTotals(tx, workspaceId, days) : [];
-  const series = hasVisits ? await analyticsDailySeries(tx, workspaceId, from, to) : [];
+  const totals = async (f: string, t: string) =>
+    new Map((await analyticsTotals(tx, workspaceId, f, t)).map((r) => [r.ref, counts(r)]));
+  const visits = span ? await totals(span.from, span.to) : null;
+  // Periods are only compared when both are complete.
+  const prevVisits = full && covered(prevFrom, prevTo)?.days === days ? await totals(prevFrom, prevTo) : null;
+  // Event totals cover `days` days ending at the reading's last day. Stored totals show they were asked for,
+  // even when the website's history is shorter. Without any, only a reading that reaches back that far counts
+  // as read (an older 60-day one has none for 90 days).
+  const eventRows = span ? await analyticsEventTotals(tx, workspaceId, days) : [];
+  const eventsRead =
+    span !== null && read !== null && (eventRows.length > 0 || read.from <= addDays(read.to, -(days - 1)));
+  const series = span ? await analyticsDailySeries(tx, workspaceId, span.from, span.to) : [];
+  const readCodes = span ? await mailboxesWithReadCodes(tx, workspaceId) : new Set<string>();
 
   const prevBy = new Map(previous.map((p) => [p.mailboxId, p]));
   const outBy = new Map(outcomes.map((o) => [o.mailboxId, o]));
@@ -683,7 +743,8 @@ async function performance(
     const domain = codes.get(m.mailboxId)?.domain ?? m.email.split('@')[1] ?? '';
     const p = prevBy.get(m.mailboxId);
     const placement = placements.get(m.mailboxId) ?? null;
-    const used = codesOf(m.mailboxId);
+    // A code made after the last reading was never asked for: its visits are unknown, not zero.
+    const used = readCodes.has(m.mailboxId) ? codesOf(m.mailboxId) : new Set<string>();
     const v = visitsFor(visits, used);
     return {
       key: m.mailboxId,
@@ -705,9 +766,10 @@ async function performance(
       bounces: outBy.get(m.mailboxId)?.bounces ?? 0,
       optOuts: outBy.get(m.mailboxId)?.optOuts ?? 0,
       visits: v,
+      visitsMissing: visits && !v ? 1 : 0,
       previousVisits: visitsFor(prevVisits, used),
       events:
-        used.size > 0 && visits && eventsKept
+        used.size > 0 && eventsRead
           ? eventRows
               .filter((e) => used.has(e.ref))
               .reduce<{ event: string; total: number }[]>((acc, e) => {
@@ -765,6 +827,7 @@ async function performance(
       bounces: d.bounces + m.bounces,
       optOuts: d.optOuts + m.optOuts,
       visits: d.visits === null && m.visits === null ? null : add(d.visits, m.visits),
+      visitsMissing: d.visitsMissing + m.visitsMissing,
       previousVisits:
         d.previousVisits === null && m.previousVisits === null ? null : add(d.previousVisits, m.previousVisits),
       events:
@@ -788,18 +851,21 @@ async function performance(
       (s, r) => ({ sent: s.sent + r.sent, replies: s.replies + r.humanReplies, bounces: s.bounces + r.bounces }),
       { sent: 0, replies: 0, bounces: 0 },
     );
+    // Notes about visits need the whole period and every mailbox of the row.
+    const whole = (r: PerformanceRowView, v: PerformanceRowView['visits']) =>
+      full && r.visitsMissing === 0 ? (v?.pageviews ?? null) : null;
     return rows.map((r) => ({
       ...r,
       notes: performanceNotes({
         sent: r.sent,
         replies: r.humanReplies,
         bounces: r.bounces,
-        visits: r.visits?.pageviews ?? null,
+        visits: whole(r, r.visits),
         previous: {
           sent: r.previous.sent,
           replies: r.previous.humanReplies,
           bounces: r.previous.bounces,
-          visits: r.previousVisits?.pageviews ?? null,
+          visits: whole(r, r.previousVisits),
         },
         peers: {
           sent: total.sent - r.sent,
@@ -810,7 +876,8 @@ async function performance(
     }));
   };
 
-  const codeSet = new Set([...[...codes.values()].map((c) => c.code), ...owners.keys()]);
+  // Only codes whose visits were asked for: a code made after the reading is unknown, not zero.
+  const codeSet = new Set([...owners].filter(([, mailboxId]) => readCodes.has(mailboxId)).map(([code]) => code));
   const trendDays: string[] = [];
   for (let d = from; d <= to; d = addDays(d, 1)) trendDays.push(d);
   const site = visits?.get('') ?? null;
@@ -825,14 +892,23 @@ async function performance(
       // Compose attribution (workspace website) or any mailbox's own website link turned on.
       attributionOn: (attribution?.enabled ?? false) || [...codes.values()].some((c) => c.enabled),
       siteHost: attribution?.siteHost ?? conn?.hostname ?? null,
-      siteVisits: hasVisits ? (site ?? zero) : null,
+      coveredDays: span?.days ?? 0,
+      coveredFrom: span?.from ?? null,
+      coveredTo: span?.to ?? null,
+      eventsRead,
+      siteVisits: visits ? (site ?? zero) : null,
       events: conn?.events ?? [],
-      trend: hasVisits
-        ? trendDays.map((day) => ({
-            day,
-            attributed: series.filter((s) => s.day === day && codeSet.has(s.ref)).reduce((n, s) => n + s.pageviews, 0),
-            site: series.find((s) => s.day === day && s.ref === '')?.pageviews ?? 0,
-          }))
+      trend: span
+        ? trendDays.map((day) => {
+            if (day < span.from || day > span.to) return { day, attributed: null, site: null };
+            const rows = series.filter((s) => s.day === day);
+            return {
+              day,
+              attributed:
+                codeSet.size > 0 ? rows.filter((s) => codeSet.has(s.ref)).reduce((n, s) => n + s.pageviews, 0) : null,
+              site: rows.find((s) => s.ref === '')?.pageviews ?? 0,
+            };
+          })
         : [],
     },
     mailboxes: withNotes(mailboxes),

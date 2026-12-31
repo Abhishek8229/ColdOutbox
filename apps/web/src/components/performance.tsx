@@ -9,6 +9,8 @@ import { ErrorNotice, SkeletonRows, formatDateTime } from './common.tsx';
 import { Badge, formatDay, n } from './leads.tsx';
 import { ANALYTICS_STATUS_TEXT } from './website-settings.tsx';
 
+type Analytics = PerformanceView['analytics'];
+
 /**
  * Mailboxes and domains side by side for one period (Results): what each
  * handed over, genuine replies, bounces, opt-outs, the latest manual
@@ -28,7 +30,19 @@ const FOLDER_TEXT: Record<string, string> = {
   not_found: 'Not found',
 };
 
-function analyticsLine(a: PerformanceView['analytics'], days: number, workspaceId: string) {
+/** How much of the period the numbers cover, when not all of it. */
+function coverageText(a: Analytics, days: number) {
+  if (!a.coveredFrom || !a.coveredTo || a.coveredDays >= days) return '';
+  return ` Partial: only ${String(a.coveredDays)} of ${String(days)} days were read (${formatDay(a.coveredFrom)} to ${formatDay(a.coveredTo)}). Other days are unknown, not zero, and the period is not compared with the one before.`;
+}
+
+function eventsText(a: Analytics, days: number) {
+  if (a.events.length === 0 || !a.coveredTo) return '';
+  if (!a.eventsRead) return ` Event totals for ${String(days)} days have not been read; refresh to read them.`;
+  return a.coveredDays < days ? ` Event totals are for the ${String(days)} days to ${formatDay(a.coveredTo)}.` : '';
+}
+
+function analyticsLine(a: Analytics, days: number, workspaceId: string) {
   const settings = <Link to={`/w/${workspaceId}/settings#website`}>Website attribution settings</Link>;
   switch (a.state) {
     case 'not_available':
@@ -36,19 +50,28 @@ function analyticsLine(a: PerformanceView['analytics'], days: number, workspaceI
     case 'not_connected':
       return <>Website visits: connect Simple Analytics in {settings} to compare visits per mailbox.</>;
     case 'not_synced':
-      return <>Website visits: waiting for the first refresh from Simple Analytics.</>;
+      return <>Website visits: not read yet. Refresh in {settings}.</>;
     case 'error':
       return (
         <>
-          Website visits: {ANALYTICS_STATUS_TEXT[a.lastStatus ?? ''] ?? 'the last refresh failed.'}
-          {a.lastSyncedAt ? ` Showing numbers from ${formatDateTime(a.lastSyncedAt)}.` : ''} {settings}
+          Website visits: the last refresh failed. {ANALYTICS_STATUS_TEXT[a.lastStatus ?? ''] ?? ''}
+          {!a.lastSyncedAt
+            ? ' No numbers have been read yet.'
+            : a.coveredDays > 0
+              ? ` Showing the numbers read on ${formatDateTime(a.lastSyncedAt)}.`
+              : ` The numbers read on ${formatDateTime(a.lastSyncedAt)} do not cover this period.`}
+          {coverageText(a, days)}
+          {eventsText(a, days)} {settings}
         </>
       );
     case 'partial':
       return (
         <>
-          Website visits: not available for the whole {days}-day period
-          {days > 30 ? ' (ColdOutbox keeps 60 days of daily counts)' : '; refresh to fill it'}.
+          Website visits:
+          {a.coveredDays > 0
+            ? `${coverageText(a, days)}${eventsText(a, days)}`
+            : ' the last reading does not cover this period.'}{' '}
+          Refresh in {settings} to read it again.
         </>
       );
     default:
@@ -56,16 +79,31 @@ function analyticsLine(a: PerformanceView['analytics'], days: number, workspaceI
         <>
           Website visits from Simple Analytics, refreshed {a.lastSyncedAt ? formatDateTime(a.lastSyncedAt) : 'recently'}
           .{a.attributionOn ? '' : ' Attribution is off, so new visits cannot be linked to mailboxes.'}
+          {eventsText(a, days)}
         </>
       );
   }
 }
 
-function Visits({ row }: { row: PerformanceRowView }) {
+/** Why there is no number when no day of the period was read. */
+const NO_READING: Record<Analytics['state'], string> = {
+  not_available: 'Unavailable',
+  not_connected: 'Not connected',
+  not_synced: 'Not read yet',
+  error: 'Unavailable',
+  partial: 'Period not covered',
+  ok: 'Unavailable',
+};
+
+function Visits({ row, analytics, days }: { row: PerformanceRowView; analytics: Analytics; days: number }) {
   if (!row.visits)
     return (
-      <span className="faint" title="Not available: analytics not connected or not refreshed for this period">
-        —
+      <span className="faint" title="Unknown, not zero">
+        {analytics.coveredDays === 0
+          ? NO_READING[analytics.state]
+          : row.domain !== null && row.code === null
+            ? 'No code'
+            : 'Not read yet'}
       </span>
     );
   const prev = row.previousVisits?.pageviews ?? null;
@@ -73,6 +111,16 @@ function Visits({ row }: { row: PerformanceRowView }) {
   return (
     <span className="perf-visits">
       <span className="num">{n(row.visits.pageviews)}</span>
+      {analytics.coveredDays < days ? (
+        <span className="cell-sub">
+          partial: {analytics.coveredDays} of {days} days
+        </span>
+      ) : null}
+      {row.visitsMissing > 0 ? (
+        <span className="cell-sub">
+          without {row.visitsMissing} of {row.mailboxes} mailboxes
+        </span>
+      ) : null}
       {delta !== null && delta !== 0 ? (
         <span className="cell-sub" data-trend={delta > 0 ? 'up' : 'down'}>
           {delta > 0 ? '+' : ''}
@@ -83,7 +131,17 @@ function Visits({ row }: { row: PerformanceRowView }) {
   );
 }
 
-function PerformanceTable({ rows, by }: { rows: PerformanceRowView[]; by: 'mailbox' | 'domain' }) {
+function PerformanceTable({
+  rows,
+  by,
+  analytics,
+  days,
+}: {
+  rows: PerformanceRowView[];
+  by: 'mailbox' | 'domain';
+  analytics: Analytics;
+  days: number;
+}) {
   return (
     <div className="table-scroll" tabIndex={0} role="region" aria-label={by === 'mailbox' ? 'By mailbox' : 'By domain'}>
       <table className="grid grid--perf">
@@ -149,7 +207,7 @@ function PerformanceTable({ rows, by }: { rows: PerformanceRowView[]; by: 'mailb
               </td>
               <td className="num" data-label="Website visits">
                 <span>
-                  <Visits row={r} />
+                  <Visits row={r} analytics={analytics} days={days} />
                   {r.events && r.events.some((e) => e.total > 0) ? (
                     <span className="cell-sub">
                       {r.events
@@ -253,12 +311,12 @@ export function MailboxPerformance({ workspaceId, days }: { workspaceId: string;
       ) : p ? (
         <>
           <p className="perf__analytics" data-state={p.analytics.state}>
-            {analyticsLine(p.analytics, days, workspaceId)}
+            {analyticsLine(p.analytics, p.days, workspaceId)}
           </p>
           {rows.length === 0 ? (
             <p className="faint">No mailboxes connected yet.</p>
           ) : (
-            <PerformanceTable rows={rows} by={by} />
+            <PerformanceTable rows={rows} by={by} analytics={p.analytics} days={p.days} />
           )}
           {p.analytics.trend.length > 0 ? (
             <div className="perf__trend">
@@ -266,8 +324,9 @@ export function MailboxPerformance({ workspaceId, days }: { workspaceId: string;
               <TrendChart
                 labels={p.analytics.trend.map((t) => shortDay.format(new Date(`${t.day}T00:00:00Z`)))}
                 height={200}
-                caption={`Website pageviews with a mailbox code and all pageviews of ${p.analytics.siteHost ?? 'the website'}, last ${String(days)} days.`}
-                emptyText="No recorded website visits in this period."
+                caption={`Website pageviews with a mailbox code and all pageviews of ${p.analytics.siteHost ?? 'the website'}, last ${String(p.days)} days.`}
+                emptyText="No recorded website visits on the days read."
+                gapLabel="Not read"
                 series={[
                   {
                     key: 'attributed',

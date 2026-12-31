@@ -35,6 +35,16 @@ Stage definitions and evidence requirements live in [ARCHITECTURE.md](ARCHITECTU
 | Final | Final revamp after S10                                               | Merged (simulated)             |
 | Fixes | Reliability and safety fixes                                         | Merged (simulated)             |
 
+## Privacy page, operator contact and Simple Analytics fixes
+
+On `fix/web-privacy-and-operator-contact` from `main` commit `f59c59d`. One migration, no new dependency and no workflow change.
+
+- **Hosted service status (31 December 2026):** release `0.9.0-f59c59d` is deployed. Google Workspace and Microsoft 365 mailbox connections, HetrixTools checks and Simple Analytics are switched on. Outbound sending, AI and payments are off. No mailbox or third-party account has been connected, so none of these connections is verified against a live account.
+- **Policy pages:** `/privacy` and `/terms` now describe the switched-on connections, permissions, stored data, third parties, disconnection and retention, and state that sending is off. The earlier text still said the connections were not enabled.
+- **Operator contact:** `/api/v1/auth/config` publishes `OPERATOR_CONTACT` (or null). The sign-in, Help and Account pages show it, as a mail link for a single email address. The paused-workspace message already included it.
+- **Simple Analytics:** failures now name their cause and recovery (key, access, plan, badge, rate limit, outage). A refresh reads 180 days and event totals for 7, 14, 30 and 90 days (migration `0058_analytics_90_day_events.sql`, backward compatible). Unread or partly read periods are shown as such and not as zero visits. Per-mailbox counts ask the `utm_source` filter first and `referrer` only when that is empty, never adding the two. Which filter records `?ref=`, how a plan refusal looks and whether the daily series has gaps are not verified against a live account.
+- **Unchanged:** retention and deletion behaviour, OAuth permissions, sending, and the manual HetrixTools checks. There is still no self-service account or workspace deletion, and the pages have had no legal review.
+
 ## Public policy pages and planning without a mailbox
 
 `/privacy` and `/terms` for the hosted service, on `feat/web-legal-pages` from `main` commit `13bbbc8`. No migration, no new dependency and no workflow change.

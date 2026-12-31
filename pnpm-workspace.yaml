@@ -18,3 +18,6 @@ allowBuilds:
 overrides:
   '@esbuild-kit/core-utils>esbuild': 0.25.12
   'micromark-extension-math>katex': 0.18.2
+  # - glob GHSA-ph72-6qx5-m2gq and GHSA-w4g8-mp59-hhc3, via @fastify/static, which has no release on a
+  #   patched glob yet. It serves the web app, so the smoke and browser tests cover this override.
+  '@fastify/static>glob': 15.0.20

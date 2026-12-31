@@ -58,7 +58,27 @@ afterAll(async () => {
 describe('sign-in configuration', () => {
   it('gives the browser only the public client ID', async () => {
     const res = await new TestBrowser(h.app).request('GET', '/api/v1/auth/config');
-    expect(authConfig.parse(res.json())).toEqual({ signIn: 'available', googleClientId: TEST_GOOGLE_CLIENT_ID });
+    expect(authConfig.parse(res.json())).toEqual({
+      signIn: 'available',
+      googleClientId: TEST_GOOGLE_CLIENT_ID,
+      operatorContact: null,
+    });
+  });
+
+  it('publishes the operator contact to signed-out visitors when one is set', async () => {
+    const config = loadApiConfig({
+      APP_ENV: 'test',
+      LOG_LEVEL: 'silent',
+      DATABASE_URL: database.url,
+      OPERATOR_CONTACT: 'support@coldoutbox.example.com',
+    });
+    const app = await buildApp({ config, logger: silentLogger, pool: h.pool, db: h.db, boss: h.boss, webDist: null });
+    try {
+      const res = await new TestBrowser(app).request('GET', '/api/v1/auth/config');
+      expect(authConfig.parse(res.json()).operatorContact).toBe('support@coldoutbox.example.com');
+    } finally {
+      await app.close();
+    }
   });
 
   it.each([
@@ -77,6 +97,7 @@ describe('sign-in configuration', () => {
       expect(authConfig.parse((await browser.request('GET', '/api/v1/auth/config')).json())).toEqual({
         signIn: state,
         googleClientId: null,
+        operatorContact: null,
       });
       const attempt = await browser.request('POST', '/api/v1/auth/google/attempts');
       expect(attempt.statusCode).toBe(503);

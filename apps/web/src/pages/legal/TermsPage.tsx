@@ -29,18 +29,21 @@ const SECTIONS: LegalSection[] = [
           <li>Google sign-in and workspaces.</li>
           <li>Importing and managing leads.</li>
           <li>Creating campaigns and writing messages, by hand or with your own external AI tool.</li>
-          <li>Approving messages and simulating a campaign with mailbox capacity you assume.</li>
+          <li>Approving messages and simulating a campaign.</li>
           <li>DNS checks on email domains.</li>
+          <li>Connecting Google Workspace and Microsoft 365 mailboxes to read your outreach conversations.</li>
+          <li>Blocklist checks with your own HetrixTools account, when you open or refresh them.</li>
+          <li>Website attribution links, and statistics from your own Simple Analytics account.</li>
         </ul>
         <p>
-          A simulation is an estimate and sends nothing. Sending needs an eligible mailbox. Once you connect one, you
-          approve the drafts again and confirm the launch yourself; nothing starts by itself.
+          A simulation is an estimate and sends nothing. Sending is switched off on the hosted service, so a campaign
+          cannot be launched yet. When it is switched on, you approve the messages and confirm the launch yourself;
+          nothing starts by itself.
         </p>
         <h3>Not switched on yet</h3>
         <ul>
-          <li>Connecting Gmail or Microsoft mailboxes, and sending email.</li>
-
-          <li>Built-in AI, company research, blocklist monitoring, Google Postmaster Tools and website analytics.</li>
+          <li>Sending email: campaigns, manual emails, replies, follow-ups and placement tests.</li>
+          <li>Built-in AI, company research and Google Postmaster Tools.</li>
           <li>Payments and trial credits.</li>
         </ul>
         <p>

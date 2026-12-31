@@ -42,6 +42,7 @@ export default async function globalSetup(config: FullConfig): Promise<() => Pro
       API_RATE_LIMIT_PER_MINUTE: '20000',
       // Fixed DNS answers for domain checks; the browser suite never sends a DNS query.
       DOMAIN_CHECKS: 'fixture',
+      OPERATOR_CONTACT: 'support@coldoutbox.example.com',
       ...mail,
       ...outbound,
     },

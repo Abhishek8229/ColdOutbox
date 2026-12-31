@@ -2,6 +2,7 @@ import { Link } from 'react-router';
 import { ROLE_LABELS } from '@coldoutbox/core';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { formatDateTime, initials, useDocumentTitle } from '../components/common.tsx';
+import { OperatorContact, useOperatorContact } from '../components/operator-contact.tsx';
 import { SignOutButton } from '../components/SignOutButton.tsx';
 import { ThemeSwitchField } from '../components/shell/ThemeSwitchField.tsx';
 
@@ -9,6 +10,7 @@ import { ThemeSwitchField } from '../components/shell/ThemeSwitchField.tsx';
 export function AccountPage() {
   const { session, workspace } = useWorkspaceOutlet();
   useDocumentTitle('Account settings');
+  const operatorContact = useOperatorContact();
   return (
     <div className="stack sec-narrow">
       <header className="tool-head">
@@ -85,6 +87,25 @@ export function AccountPage() {
                 </li>
               ))}
             </ul>
+          </div>
+        </section>
+        <section className="settings-row" aria-labelledby="acct-data">
+          <div className="settings-row__label">
+            <h2 id="acct-data">Your data</h2>
+            <p>Privacy and deletion requests.</p>
+          </div>
+          <div className="settings-row__value">
+            <p>
+              There is no button yet to delete an account or a workspace.{' '}
+              {operatorContact ? (
+                <>
+                  To have your account or data deleted, or to make a privacy request, contact{' '}
+                  <OperatorContact contact={operatorContact} />.
+                </>
+              ) : (
+                <>Ask the person or team that runs this ColdOutbox server.</>
+              )}
+            </p>
           </div>
         </section>
         <section className="settings-row" aria-labelledby="acct-look">

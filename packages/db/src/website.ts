@@ -359,11 +359,40 @@ export async function setAnalyticsStatus(tx: Transaction, workspaceId: string, s
     where workspace_id = ${workspaceId}`);
 }
 
+/**
+ * Refuse a manual refresh for `seconds` from now when the provider asks for a longer wait than the usual
+ * interval of `intervalSeconds`, by moving the recorded attempt forward.
+ */
+export async function holdAnalyticsRefresh(
+  tx: Transaction,
+  workspaceId: string,
+  seconds: number,
+  intervalSeconds: number,
+): Promise<void> {
+  if (seconds <= intervalSeconds) return;
+  await tx.execute(sql`update coldoutbox.analytics_connections
+    set last_attempt_at = now() + make_interval(secs => ${seconds - intervalSeconds})
+    where workspace_id = ${workspaceId}`);
+}
+
 export interface AnalyticsSnapshot {
-  from: string;
+  /**
+   * The first and last day the reading covers; a day in between without a row had no recorded visits.
+   * `from` is null when the provider returned no day at all for the whole website.
+   */
+  from: string | null;
   to: string;
   daily: { ref: string; day: string; pageviews: number; visitors: number }[];
-  events: { periodDays: 7 | 14 | 30; ref: string; event: string; total: number }[];
+  events: { periodDays: 7 | 14 | 30 | 90; ref: string; event: string; total: number }[];
+}
+
+/** Mailboxes with at least one code that existed at the last reading, so its visits were asked for. */
+export async function mailboxesWithReadCodes(tx: Transaction, workspaceId: string): Promise<Set<string>> {
+  const rows = await tx.execute<{ mailbox_id: string }>(sql`
+    select distinct h.mailbox_id from coldoutbox.attribution_code_history h
+      join coldoutbox.analytics_connections a on a.workspace_id = h.workspace_id
+     where h.workspace_id = ${workspaceId} and h.first_used_at <= a.last_synced_at`);
+  return new Set(rows.rows.map((r) => r.mailbox_id));
 }
 
 /** Replace the cached counts with a complete new reading, in one transaction. */

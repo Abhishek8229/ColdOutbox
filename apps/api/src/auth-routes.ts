@@ -107,7 +107,11 @@ export function registerAuthRoutes(app: ApiApp, deps: AuthRouteDeps): void {
   app.get(`${API_PREFIX}/auth/config`, { schema: { response: { 200: json(authConfig) } } }, (): AuthConfig => {
     const configured = signInState(config);
     const state = identity ? configured : configured === 'available' ? 'not_configured' : configured;
-    return { signIn: state, googleClientId: state === 'available' && identity ? identity.clientId : null };
+    return {
+      signIn: state,
+      googleClientId: state === 'available' && identity ? identity.clientId : null,
+      operatorContact: config.OPERATOR_CONTACT ?? null,
+    };
   });
 
   // Step 1: a single-use nonce bound to this browser by an HttpOnly cookie.

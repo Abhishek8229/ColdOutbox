@@ -33,7 +33,8 @@ export const analyticsStatus = z.object({
   connected: z.boolean(),
   hostname: z.string().nullable(),
   events: z.array(z.string()),
-  /** ok, invalid_key, not_found, rate_limited, unavailable or invalid_response. */
+  /** ok, or why the last reading failed: invalid_key, forbidden, plan_required, badge_required, not_found,
+   * rate_limited, unavailable or invalid_response. */
   lastStatus: z.string().nullable(),
   lastSyncedAt: isoDateTime.nullable(),
   syncedFrom: isoDate.nullable(),
@@ -108,8 +109,13 @@ const performanceRow = z.object({
   humanReplies: z.number().int(),
   bounces: z.number().int(),
   optOuts: z.number().int(),
-  /** Null when analytics are not connected or the period is not covered: unknown, not zero. */
+  /**
+   * Null when unknown, which is not zero: analytics not connected, no day of the period read, or no code of
+   * the mailbox read. Covers only `analytics.coveredDays` of the period.
+   */
   visits: visitCounts.nullable(),
+  /** Mailboxes of this row whose visits are not in `visits` although days of the period were read. */
+  visitsMissing: z.number().int(),
   previousVisits: visitCounts.nullable(),
   events: z.array(z.object({ event: z.string(), total: z.number().int() })).nullable(),
   previous: z.object({ sent: z.number().int(), humanReplies: z.number().int(), bounces: z.number().int() }),
@@ -125,8 +131,8 @@ export const performanceView = z.object({
   from: isoDate,
   to: isoDate,
   /**
-   * not_available (off on this server), not_connected, not_synced, error, partial (the cache does not
-   * cover the whole period) or ok.
+   * not_available (off on this server), not_connected, not_synced, error (the last reading failed; earlier
+   * numbers may still be shown), partial (the last reading does not cover the whole period) or ok.
    */
   analytics: z.object({
     state: z.enum(['not_available', 'not_connected', 'not_synced', 'error', 'partial', 'ok']),
@@ -134,11 +140,20 @@ export const performanceView = z.object({
     lastSyncedAt: isoDateTime.nullable(),
     attributionOn: z.boolean(),
     siteHost: z.string().nullable(),
-    /** Visits to the whole website in the period (any source), for context. */
+    /** The part of the period the last reading covers (UTC, inclusive). Numbers are for these days only. */
+    coveredDays: z.number().int(),
+    coveredFrom: isoDate.nullable(),
+    coveredTo: isoDate.nullable(),
+    /** Event totals exist for a period of this length, ending at `coveredTo`. */
+    eventsRead: z.boolean(),
+    /** Visits to the whole website in the covered days (any source), for context. */
     siteVisits: visitCounts.nullable(),
     /** The event names read from the website, as configured. */
     events: z.array(z.string()),
-    trend: z.array(z.object({ day: isoDate, attributed: z.number().int(), site: z.number().int() })),
+    /** Null counts are unknown: a day that was not read, or (attributed) no mailbox code was read. */
+    trend: z.array(
+      z.object({ day: isoDate, attributed: z.number().int().nullable(), site: z.number().int().nullable() }),
+    ),
   }),
   mailboxes: z.array(performanceRow),
   domains: z.array(performanceRow),

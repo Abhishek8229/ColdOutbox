@@ -341,7 +341,10 @@ export function LandingPage() {
                   </span>
                 </li>
               </ul>
-              <p className="lp-price__fine">You still provide mailboxes and, if you host it yourself, a server.</p>
+              <p className="lp-price__fine">
+                You still provide mailboxes and, if you host it yourself, a server. Sending is switched off on the
+                hosted service for now, so a campaign cannot be launched there yet.
+              </p>
             </div>
             <Planner />
           </div>

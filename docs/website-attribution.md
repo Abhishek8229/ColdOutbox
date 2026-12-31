@@ -124,6 +124,16 @@ The server's operator allows it with `WEBSITE_ANALYTICS=live` (and
 `MAILBOX_TOKEN_KEYS`, which seal each workspace's API key).
 `WEBSITE_ANALYTICS=simulated` uses synthetic numbers for development only.
 
+ColdOutbox needs Stats API access to that website. It does not check which
+subscription the account has: any API key that can read the website through the
+Stats API works. At the time of writing, Simple Analytics includes no APIs in
+its free tier, and creating a key needs a trial or subscription with API access
+([pricing](https://www.simpleanalytics.com/pricing),
+[API keys](https://docs.simpleanalytics.com/api/authenticate)). A website that
+must show the
+[Simple Analytics badge](https://docs.simpleanalytics.com/free-plan-badge) and
+does not is locked out of the API until the badge is back.
+
 An owner then connects the workspace's own Simple Analytics website in the same
 settings: the website name as Simple Analytics shows it, an API key
 (`sa_api_key_.`, from Simple Analytics account settings) and, optionally, the
@@ -132,18 +142,42 @@ one small request before saving it. The key is stored encrypted and never
 returned.
 
 ColdOutbox reads the Stats API at `https://simpleanalytics.com/<website>.json`
-only: daily pageviews for the last 60 days for the whole site and for each
-mailbox code (`referrer=<code>`), and event totals for 7, 14 and 30 days.
-Simple Analytics records `?ref=` as the visit's referrer, so no change is needed
-on the website for visits. Events must be sent by the website itself. A manual
-refresh needs the permission to run checks (owners and operators), is paused by
-maintenance and quarantine like other paid calls, and is accepted at most every
-five minutes. A failure keeps the last numbers and
-says so; disconnecting deletes the key and the cached counts.
+only: daily pageviews for the last 180 days for the whole site (unfiltered) and
+for each mailbox code, and event totals for 7, 14, 30 and 90 days. Events must be
+sent by the website itself. A manual refresh needs the permission to run checks
+(owners and operators), is paused by maintenance and quarantine like other paid
+calls, and is accepted at most every five minutes. A failure keeps the last
+numbers and says so; disconnecting deletes the key and the cached counts.
 
-Results, **Mailboxes and domains**, shows the numbers per mailbox and domain for
-7, 14, 30 or 90 days next to sending, replies, bounces, opt-outs and the latest
-placement test. Visits are website visits, not clicks or people: scanners,
-repeat visits, forwarding and privacy blockers change them, and no click rate
-is computed. They are an indirect signal and never prove inbox placement.
-Notes are advice only and never pause a campaign.
+A refused request is reported as one of: the key is wrong, the key has no access
+to the website, the subscription has no API access, the badge is missing, the
+website was not found, too many requests (including Simple Analytics' temporary
+block after repeated wrong keys), unavailable, or an unreadable answer. Simple
+Analytics documents no separate answer for a subscription without API access, so
+that case, or an expired trial, may show as no access to the website.
+
+### How a code is counted
+
+No change is needed on the website for visits. Simple Analytics' documentation
+describes `?ref=<code>` in two ways: as the
+[UTM source](https://docs.simpleanalytics.com/api/export-data-points) and as a
+value that
+[replaces the referrer](https://docs.simpleanalytics.com/how-to-use-query-parameters).
+ColdOutbox asks for a code with the `utm_source` filter. Only when that finds
+nothing in the whole period does it ask with the `referrer` filter and use that
+answer instead. The two are never added, so a visit is not counted twice. This
+has not been checked against a live account.
+
+- A count covers pageviews that carried the code, normally the landing page.
+  Later pages without `?ref=` are not counted for the mailbox.
+- Visits are not recorded with the code if the website's script uses
+  `strict-utm` or ignores the referrer or UTM metrics, and browsers with Do Not
+  Track are by default not counted at all.
+- Do not use a site name such as `google` or `linkedin` as a code: the referrer
+  filter could then match ordinary visits from that site.
+  Results, **Mailboxes and domains**, shows the numbers per mailbox and domain for
+  7, 14, 30 or 90 days next to sending, replies, bounces, opt-outs and the latest
+  placement test. Visits are website visits, not clicks or people: scanners,
+  repeat visits, forwarding and privacy blockers change them, and no click rate
+  is computed. They are an indirect signal and never prove inbox placement.
+  Notes are advice only and never pause a campaign.

@@ -70,6 +70,55 @@ test('the home page footer and the sign-in page link to both policies', async ({
   }
 });
 
+test('the policies describe what the hosted service has switched on, and that sending is off', async ({ page }) => {
+  await page.goto('/privacy');
+  const privacy = page.getByRole('article');
+  for (const heading of [
+    'Google Workspace and Microsoft 365 mailboxes',
+    'Blocklist checks with HetrixTools',
+    'Website attribution and Simple Analytics',
+    'No email tracking',
+  ])
+    await expect(privacy.getByRole('heading', { name: heading })).toBeVisible();
+  for (const statement of [
+    'Outbound sending is switched off.',
+    'gmail.readonly',
+    'Mail.Read',
+    'does not track email opens or individual clicks',
+  ])
+    await expect(privacy).toContainText(statement);
+  // Statements from before the connections were switched on must not come back.
+  await expect(privacy).not.toContainText('Mailbox connection is currently switched off');
+  await expect(privacy).not.toContainText('mailboxes (not enabled)');
+
+  await page.goto('/terms');
+  const terms = page.getByRole('article');
+  await expect(terms).toContainText('Connecting Google Workspace and Microsoft 365 mailboxes');
+  await expect(terms).toContainText('Sending is switched off on the hosted service');
+  await expect(terms).not.toContainText('Connecting Gmail or Microsoft mailboxes, and sending email.');
+});
+
+test('the operator contact is a mail link on the sign-in, help and account pages', async ({ page, google }) => {
+  const contactLink = () => page.getByRole('main').getByRole('link', { name: 'support@coldoutbox.example.com' });
+  const mailto = 'mailto:support@coldoutbox.example.com';
+
+  await page.goto('/sign-in');
+  await expect(contactLink()).toHaveAttribute('href', mailto);
+  await settle(page);
+
+  await signInAs(page, google, syntheticIdentity('contact'));
+  await expect(page.getByRole('heading', { level: 1, name: "Contact's workspace" })).toBeVisible();
+  await settle(page);
+  const workspace = new URL(page.url()).pathname.match(/^\/w\/[^/]+/)?.[0] ?? '';
+  for (const path of ['help', 'account']) {
+    await page.goto(`${workspace}/${path}`);
+    await expect(contactLink()).toHaveAttribute('href', mailto);
+    await settle(page);
+    await expectAccessible(page);
+    await expectNoHorizontalScroll(page);
+  }
+});
+
 test('a signed-in person can read the policies too', async ({ page, google }) => {
   await signInAs(page, google, syntheticIdentity('legal'));
   await expect(page.getByRole('heading', { level: 1, name: "Legal's workspace" })).toBeVisible();

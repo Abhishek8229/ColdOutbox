@@ -3633,7 +3633,7 @@ export const analyticsConnections = appSchema.table(
       .notNull()
       .default(sql`'{}'::text[]`),
     simulated: boolean('simulated').notNull().default(false),
-    /** ok, invalid_key, not_found, rate_limited, unavailable. */
+    /** ok, or why the last reading failed (the provider's AnalyticsFailure). */
     lastStatus: text('last_status'),
     lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
     lastSyncedAt: timestamp('last_synced_at', { withTimezone: true }),
@@ -3684,7 +3684,7 @@ export const analyticsDaily = appSchema.table(
   ],
 );
 
-/** Event totals per period (7, 14 or 30 days to the sync date) and code. */
+/** Event totals per period (7, 14, 30 or 90 days to the sync date) and code. */
 export const analyticsEvents = appSchema.table(
   'analytics_events',
   {
@@ -3704,7 +3704,7 @@ export const analyticsEvents = appSchema.table(
       columns: [table.workspaceId],
       foreignColumns: [analyticsConnections.workspaceId],
     }).onDelete('cascade'),
-    check('analytics_events_period_check', sql`${table.periodDays} in (7, 14, 30)`),
+    check('analytics_events_period_check', sql`${table.periodDays} in (7, 14, 30, 90)`),
     check('analytics_events_total_check', sql`${table.total} >= 0`),
     check('analytics_events_name_check', sql`char_length(${table.event}) between 1 and 100`),
   ],

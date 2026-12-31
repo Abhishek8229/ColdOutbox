@@ -407,6 +407,13 @@
       "when": 1798551011999,
       "tag": "0057_remove_warmup",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1798738643715,
+      "tag": "0058_analytics_90_day_events",
+      "breakpoints": true
     }
   ]
 }

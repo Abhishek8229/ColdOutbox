@@ -16,10 +16,12 @@ export const permission = z.enum(ALL_PERMISSIONS as [Permission, ...Permission[]
 // Sign-in
 // ---------------------------------------------------------------------------
 
-/** The narrow runtime setting the browser needs: only the public client ID, when sign-in is configured. */
+/** The public settings the browser needs: the sign-in client ID and how to reach the operator. */
 export const authConfig = z.object({
   signIn: z.enum(['available', 'not_configured', 'misconfigured']),
   googleClientId: z.string().nullable(),
+  /** OPERATOR_CONTACT, the address the operator publishes, or null when none is set. */
+  operatorContact: z.string().nullable(),
 });
 export type AuthConfig = z.infer<typeof authConfig>;
 

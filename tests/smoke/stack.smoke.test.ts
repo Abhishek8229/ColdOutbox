@@ -51,7 +51,11 @@ describe('built stack', () => {
   });
 
   it('turns sign-in off when no Google client ID is configured', async () => {
-    expect(await (await get('/api/v1/auth/config')).json()).toEqual({ signIn: 'not_configured', googleClientId: null });
+    expect(await (await get('/api/v1/auth/config')).json()).toEqual({
+      signIn: 'not_configured',
+      googleClientId: null,
+      operatorContact: null,
+    });
     const session = await get('/api/v1/session');
     expect(await session.json()).toEqual({ session: null, signedOutReason: 'signed_out' });
   });
