@@ -460,7 +460,8 @@ test('a Compose reply notification opens its conversation, and revoked access hi
   )) as { id: string }[];
   await sql(
     `insert into coldoutbox.notifications (workspace_id, kind, severity, title, body, link, mailbox_id, dedupe_key)
-     values ($1, 'reply', 'info', 'New reply to your email', 'Someone you emailed from Compose replied.', $2, $3, $4)`,
+     values ($1, 'reply', 'info', 'New reply to your email', 'Someone you emailed from Compose replied.', $2, $3, $4)
+     on conflict do nothing`,
     [ws, `/w/${ws}/inbox?c=${conv?.id ?? ''}`, box.id, `reply:${msg?.id ?? ''}`],
   );
   await page.reload();
@@ -471,11 +472,13 @@ test('a Compose reply notification opens its conversation, and revoked access hi
   await page.screenshot({ path: `${SHOTS}/17-reply-notification.png` });
   await note.getByRole('link', { name: 'New reply from Nora Vale' }).click();
   await expect(page).toHaveURL(new RegExp(`/w/${ws}/inbox\\?c=${conv?.id ?? ''}`));
-  await expect(page.getByText('Re: Hello Nora').first()).toBeVisible();
+  // The conversation itself. The notification menu, which also names the subject, closes behind it.
+  await expect(page.locator('.thread').getByRole('heading', { name: 'Hello Nora' })).toBeVisible();
   await settle(page);
   // Access removed while the conversation is open: the next list refresh drops it from the screen.
   await sql(`delete from coldoutbox.mailbox_access where workspace_id = $1 and user_id = $2`, [ws, userId]);
   await expect(page.getByText('Re: Hello Nora')).toHaveCount(0, { timeout: 45_000 });
+  await expect(page.getByRole('heading', { name: 'Hello Nora' })).toHaveCount(0);
   await expect(page).not.toHaveURL(/[?&]c=/);
   await sql(
     `insert into coldoutbox.mailbox_access (workspace_id, mailbox_id, user_id, granted_by) values ($1, $2, $3, $3)`,
