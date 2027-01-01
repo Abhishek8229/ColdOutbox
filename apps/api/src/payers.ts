@@ -90,7 +90,9 @@ const dataFor = (ai: AiSettings, hosted: boolean): string => {
   const model = hosted ? ai.hosted.model : ai.model;
   return live
     ? `The campaign’s allowed lead fields, your brief, approved research facts, the chosen samples and, for a follow-up, the earlier email with other details removed, go to Wiro${model ? ` (model ${model})` : ''}${hosted ? ' through ColdOutbox’s own account' : ' with your workspace’s key'}. Nothing else leaves ColdOutbox.`
-    : 'Simulated: nothing leaves this server.';
+    : (hosted ? ai.hosted.mode : ai.mode) === 'simulated'
+      ? 'Simulated: nothing leaves this server.'
+      : 'AI writing is off; nothing is sent anywhere.';
 };
 
 export function payerOptions(c: PayerContext, options: { hosted: boolean } = { hosted: true }): PayerOption[] {
@@ -141,7 +143,9 @@ export function payerOptions(c: PayerContext, options: { hosted: boolean } = { h
     costText: 'Wiro charges your workspace’s own account. No ColdOutbox units are used, and no other account is tried.',
     dataText: dataFor(ai, false),
   };
-  if (!options.hosted) return [simulated, personal];
+  // The local simulation is a test double: it is offered only where it runs.
+  const local = ai.mode === 'simulated' ? [simulated] : [];
+  if (!options.hosted) return [...local, personal];
   const hosted = hostedProblem(ai, c.budget);
   const spend =
     can(c.role, 'credits.spend') && can(c.role, 'ai.generate') ? null : 'Your role cannot spend drafting units.';
@@ -190,7 +194,7 @@ export function payerOptions(c: PayerContext, options: { hosted: boolean } = { h
     costText: `Uses 1 purchased drafting unit (${counted(paidLeft, 'unit')} left). A failed or empty result uses none.`,
     dataText: dataFor(ai, true),
   };
-  return [simulated, personal, trial, purchased];
+  return [...local, personal, trial, purchased];
 }
 
 const BUDGET_TEXT: Record<Exclude<BudgetCode, 'ok'>, string> = {

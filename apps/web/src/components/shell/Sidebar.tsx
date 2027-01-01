@@ -4,6 +4,7 @@ import { NavLink, useLocation, useNavigate } from 'react-router';
 import type { Session, WorkspaceDetail } from '@coldoutbox/contracts';
 import { ROLE_LABELS } from '@coldoutbox/core';
 import { getConversations } from '../../api.ts';
+import { useAiOffered } from '../ai-offered.ts';
 import { n } from '../leads.tsx';
 import {
   ActivityIcon,
@@ -42,6 +43,8 @@ interface Item {
   tip: string;
   permission?: string;
   end?: boolean;
+  /** Shown only while the server offers built-in AI. */
+  ai?: boolean;
 }
 interface Group {
   label: string | null;
@@ -62,7 +65,7 @@ export const NAV: Group[] = [
         path: 'campaigns',
         label: 'Campaigns',
         icon: CampaignIcon,
-        tip: 'Plan, simulate and launch',
+        tip: 'Plan, approve and launch',
         permission: 'campaigns.view',
       },
       {
@@ -139,6 +142,7 @@ export const NAV: Group[] = [
         icon: SparklesIcon,
         tip: 'Ask about your workspace',
         permission: 'results.view',
+        ai: true,
       },
     ],
   },
@@ -333,6 +337,7 @@ export function Sidebar({
   onNavigate: () => void;
 }) {
   const permissions = new Set<string>(workspace?.permissions ?? []);
+  const aiOffered = useAiOffered(workspace);
   const base = `/w/${workspaceId}`;
   const location = useLocation();
   const [closed, setClosed] = useState<string[]>(readClosedGroups);
@@ -352,7 +357,7 @@ export function Sidebar({
   const nav = useRef<HTMLElement>(null);
   const indicator = useActiveIndicator(
     nav,
-    [location.pathname, closed.join('|'), String(rail), workspace?.id ?? ''].join('#'),
+    [location.pathname, closed.join('|'), String(rail), workspace?.id ?? '', String(aiOffered)].join('#'),
   );
   return (
     <aside
@@ -389,7 +394,9 @@ export function Sidebar({
         <nav className="nav" aria-label="Workspace sections" ref={nav}>
           <span className="nav__indicator" ref={indicator} aria-hidden="true" data-hidden="" />
           {NAV.map((group, gi) => {
-            const items = group.items.filter((i) => !i.permission || permissions.has(i.permission));
+            const items = group.items.filter(
+              (i) => (!i.permission || permissions.has(i.permission)) && (!i.ai || aiOffered === true),
+            );
             if (items.length === 0) return null;
             const headingId = `nav-group-${String(gi)}`;
             const listId = `nav-list-${String(gi)}`;

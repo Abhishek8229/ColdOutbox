@@ -1,5 +1,5 @@
 /**
- * Planning mode: a campaign is prepared, approved and simulated in a workspace with no connected mailbox, on a
+ * Planning mode: a campaign is prepared and approved in a workspace with no connected mailbox, on a
  * server with mail providers and outbound sending off (as in production). Nothing may be sendable. The same
  * database is then served with the local provider double to connect a mailbox and launch explicitly.
  * Synthetic reserved-domain addresses only. The tests run in order and share state.
@@ -130,9 +130,6 @@ async function approveAll(c: Campaign, leadId: string) {
 
 const states = async (c: Campaign, leadId: string) => (await draft(c, leadId)).steps.map((s: any) => s.state);
 
-const simulate = (c: Campaign, planning?: { mailboxes: number; perMailboxDaily: number }, scope = 'approved') =>
-  ok('POST', `${c.base}/simulate`, { scope, ...(planning ? { planning } : {}) });
-
 const lead: Record<string, string> = {};
 const eligibleA = ['ana', 'ben', 'cho', 'dev'];
 const eligibleB = ['eli', 'fay'];
@@ -223,7 +220,7 @@ describe('planning with mail providers and sending off', () => {
     expect(checks.eligibility).toEqual({ eligible: 4, held: 1, blocked: 1 });
     expect(checks.reasons.map((r: any) => r.code).sort()).toEqual(['do_not_contact', 'no_permission']);
     expect(checks.approval.fullyApproved).toBeGreaterThanOrEqual(4);
-    expect(checks.readiness.simulatedReady).toBe(4);
+    expect(checks.readiness.approvedReady).toBe(4);
     expect(checks.readiness.realReady).toBe(0);
   });
 
@@ -249,51 +246,27 @@ describe('planning with mail providers and sending off', () => {
     expect(checks.approval.planApproved).toBe(true);
   });
 
-  it('simulates with assumed capacity, never above the campaign limit', async () => {
+  it('checks a planned campaign without a mailbox and queues nothing', async () => {
     const before = await outbound();
-    const high = await simulate(individual, { mailboxes: 1, perMailboxDaily: 200 });
-    const same = await simulate(individual, { mailboxes: 1, perMailboxDaily: 2 });
-    const low = await simulate(individual, { mailboxes: 1, perMailboxDaily: 1 });
-
-    expect(high.planning).toEqual({ mailboxes: 1, perMailboxDaily: 200 });
-    expect(high.audience).toMatchObject({ unique: 6, eligible: 4, held: 1, blocked: 1, included: 4 });
-    expect(high.forecast.totals).toMatchObject({ initial: 4, followUp1: 4, total: 8 });
-    expect(high.forecast.problems).toEqual([]);
-    expect(high.forecast.peakDay).toBe(2);
-    expect(high.forecast.days).toEqual(same.forecast.days);
-    expect(low.forecast.peakDay).toBe(1);
-    expect(low.forecast.totals.total).toBe(8);
-    expect(low.forecast.lastSendDate > high.forecast.lastSendDate).toBe(true);
-    expect(low.forecast.sendingDays).toBeGreaterThan(high.forecast.sendingDays);
-    expect(high.forecast.perMailbox.map((m: any) => m.email)).toEqual(['Assumed mailbox 1']);
-
-    const two = await simulate(individual, { mailboxes: 2, perMailboxDaily: 200 });
-    expect(two.forecast.perMailbox).toHaveLength(2);
-    for (const m of two.forecast.perMailbox) expect(m.peak).toBeLessThanOrEqual(2);
-
-    // No capacity sent: one mailbox at the campaign's own limit.
-    const assumedDefault = await simulate(individual);
-    expect(assumedDefault.planning).toEqual({ mailboxes: 1, perMailboxDaily: 2 });
-
-    // The person without permission and the opted-out address are in neither scope.
-    const eligibleScope = await simulate(individual, undefined, 'eligible');
-    expect(eligibleScope.audience.included).toBe(4);
-    const planned = await simulate(planMode, { mailboxes: 1, perMailboxDaily: 5 });
-    expect(planned.audience.included).toBe(2);
-
-    expect(high.realReadiness.ready).toBe(false);
-    expect(high.realReadiness.reasons.join(' ')).toMatch(/OUTBOUND_SENDING=off/);
-    expect(high.realReadiness.reasons.join(' ')).toMatch(/No mailbox is connected/);
-    expect(await outbound()).toEqual(before);
-
-    for (const planning of [
-      { mailboxes: 11, perMailboxDaily: 1 },
-      { mailboxes: 1, perMailboxDaily: 201 },
-      { mailboxes: 0, perMailboxDaily: 1 },
-    ]) {
-      const bad = await call('POST', `${individual.base}/simulate`, { scope: 'approved', planning });
-      expect([400, 422], JSON.stringify(bad.body)).toContain(bad.status);
+    for (const [c, eligibility] of [
+      [individual, { eligible: 4, held: 1, blocked: 1 }],
+      [planMode, { eligible: 2, held: 0, blocked: 1 }],
+    ] as const) {
+      const checks = await ok('GET', `${c.base}/checks`);
+      // The person without permission and the opted-out address are never ready.
+      expect(checks.eligibility).toEqual(eligibility);
+      expect(checks.readiness.approvedReady).toBe(eligibility.eligible);
+      expect(checks.readiness.realReady).toBe(0);
+      expect(checks.readiness.realReasons.join(' ')).toMatch(/OUTBOUND_SENDING=off/);
+      expect(checks.readiness.realReasons.join(' ')).toMatch(/No mailbox is connected/);
+      // With no sender there is nobody to plan a send time for.
+      const load = await ok('GET', `${c.base}/schedule-load`);
+      expect(load.mailboxes).toEqual([]);
+      expect(load.recipients.mailbox).toEqual([]);
+      const gone = await call('POST', `${c.base}/simulate`, { scope: 'approved' });
+      expect(gone.status, JSON.stringify(gone.body)).toBe(404);
     }
+    expect(await outbound()).toEqual(before);
   });
 
   it('cannot launch, with sending off or on, and leaves no send or quota record', async () => {
@@ -362,9 +335,10 @@ describe('after a mailbox is connected', () => {
       fingerprint: view.steps[0].fingerprint,
     });
     expect(res.status, JSON.stringify(res.body)).toBe(409);
-    const sim = await simulate(fresh, { mailboxes: 3, perMailboxDaily: 100 }, 'eligible');
-    expect(sim.planning).toBeNull();
-    expect(sim.audience.included).toBe(0);
+    const checks = await ok('GET', `${fresh.base}/checks`);
+    expect(checks.readiness.approvedReady).toBe(0);
+    expect(checks.readiness.realReady).toBe(0);
+    expect((await ok('GET', `${fresh.base}/schedule-load`)).recipients.mailbox).toEqual([]);
     const plan = await ok('GET', `${planMode.base}/plan`);
     expect(plan.approvable).toBe(false);
     for (const name of eligibleA) expect(await states(individual, id(name)), name).not.toContain('approved');
@@ -406,7 +380,7 @@ describe('after a mailbox is connected', () => {
     expect(res.status, JSON.stringify(res.body)).toBe(409);
   });
 
-  it('after new approval and an explicit launch, simulated sending works', async () => {
+  it('after new approval and an explicit launch, the message reaches the provider double', async () => {
     for (const name of eligibleA) await approveAll(individual, id(name));
     expect(await outbound()).toEqual(NOTHING);
     const launched = await world.launch(individual.base);

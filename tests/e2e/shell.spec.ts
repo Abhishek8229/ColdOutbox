@@ -5,7 +5,7 @@
  * recycle bin, activity, notifications, credits, profile), the theme menu and
  * its persistence, the emergency stop (profile menu while nothing is sending,
  * the top bar while sending is active, never both), the phone drawer, the Lists
- * page and the AI Overview preview that never answers on its own. Synthetic
+ * page, with AI Overview not offered while AI is off. Synthetic
  * accounts only.
  */
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
@@ -182,7 +182,7 @@ test.describe('application shell', () => {
       await expectNoHorizontalScroll(page);
     });
   });
-  test('lists page creates a list and the AI Overview never answers on its own', async ({ page, google }) => {
+  test('lists page creates a list and AI Overview is not offered while AI is off', async ({ page, google }) => {
     await signInAs(page, google, syntheticIdentity('lister'));
     await openSection(page, 'Lists');
     await expect(page.getByRole('heading', { level: 1, name: 'Lists' })).toBeVisible();
@@ -199,20 +199,11 @@ test.describe('application shell', () => {
     await expectAccessible(page);
     await expectNoHorizontalScroll(page);
 
-    let asked = false;
-    page.on('request', (r) => {
-      if (r.method() !== 'GET' && r.url().includes('/api/')) asked = true;
-    });
-    await openSection(page, 'AI Overview');
-    await expect(page.getByRole('heading', { level: 1, name: 'What do you want to know?' })).toBeVisible();
-    await page.getByRole('button', { name: /How many people replied/ }).click();
-    await expect(page.getByRole('region', { name: 'Your questions' })).toContainText(
-      'AI Overview is not connected yet',
-    );
-    await expect(page.getByRole('region', { name: 'Your questions' })).toContainText('No answer was generated');
-    // Nothing was sent anywhere: no request that changes or asks for anything.
-    expect(asked).toBe(false);
-    await expectAccessible(page);
+    // AI is off on this server: AI Overview is not offered, and its address leads home.
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'AI Overview' })).toHaveCount(0);
+    const ws = /\/w\/([0-9a-f-]{36})/.exec(page.url())?.[1] ?? '';
+    await page.goto(`/w/${ws}/ai-overview`);
+    await expect(page).toHaveURL(new RegExp(`/w/${ws}$`));
   });
 
   test('the phone drawer opens, navigates and closes @phone-only', async ({ page, google }) => {

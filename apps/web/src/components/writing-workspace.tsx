@@ -16,7 +16,6 @@ import {
   STEP_LABELS,
   STRUCTURE_CATEGORY_LABELS,
   WEBSITE_LINK_PLACEHOLDER,
-  WRITING_METHOD_TEXT,
   adaptStructure,
   isRecipientWarning,
   fieldProblems,
@@ -45,7 +44,9 @@ import {
 } from '../api.ts';
 import { MessagePreview, Pager, StateBadge, campaignKey } from './campaigns.tsx';
 import { InlineIssues, ProblemList, focusField, type FixTarget } from './draft-problems.tsx';
-import { AiDraftPanel } from './campaign-writing.tsx';
+import { useAiOffered } from './ai-offered.ts';
+import { useWorkspaceOutlet } from './AppShell.tsx';
+import { AiDraftPanel, CompanyResearchSection } from './campaign-writing.tsx';
 import { CampaignAttribution } from './campaign-attribution.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from './common.tsx';
 import { FieldPicker } from './field-picker.tsx';
@@ -65,7 +66,7 @@ import {
 } from './icons.ts';
 import { Badge, n, plural } from './leads.tsx';
 import { StructureEditor, StructureLibrary, StructurePreview, useSaveStructure } from './structure-library.tsx';
-import { MethodChip } from './writing-method.tsx';
+import { MethodChip, methodCost } from './writing-method.tsx';
 
 /**
  * The writing workspace of a campaign with a writing method (final revamp,
@@ -113,10 +114,13 @@ export interface PersonalMessagesProps {
 export function PersonalMessages(props: PersonalMessagesProps) {
   const { detail, writing } = props;
   const [params, setParams] = useSearchParams();
+  const { workspace } = useWorkspaceOutlet();
+  const aiOffered = useAiOffered(workspace);
+  const aiOff = writing.method === 'builtin_ai' && aiOffered === false;
   const tabs: { id: Tab; label: string }[] = [
     { id: 'setup', label: 'Structure and sequence' },
     ...(writing.method === 'external_ai' ? [{ id: 'batches' as const, label: 'Export and import' }] : []),
-    ...(writing.method === 'builtin_ai' ? [{ id: 'generate' as const, label: 'Generate' }] : []),
+    ...(writing.method === 'builtin_ai' && !aiOff ? [{ id: 'generate' as const, label: 'Generate' }] : []),
     { id: 'write', label: writing.method === 'manual' ? 'Write drafts' : 'Review and edit' },
   ];
   const requested = params.get('tab') as Tab | null;
@@ -139,7 +143,7 @@ export function PersonalMessages(props: PersonalMessagesProps) {
       <div className="writer-bar">
         <div className="writer-bar__method">
           <MethodChip method={writing.method} />
-          <span className="faint">{WRITING_METHOD_TEXT[writing.method].cost}</span>
+          <span className="faint">{methodCost(writing.method, aiOffered)}</span>
         </div>
         {counts ? (
           <p className="writer-bar__progress" aria-live="polite">
@@ -158,6 +162,12 @@ export function PersonalMessages(props: PersonalMessagesProps) {
           </button>
         ) : null}
       </div>
+      {aiOff ? (
+        <p className="notice notice--warn">
+          Built-in AI is off on this server. Change the writing method to Manual or External AI, or write by hand; your
+          drafts are kept. The server operator can turn built-in AI on with AI_DRAFTS or HOSTED_AI.
+        </p>
+      ) : null}
       <div className="subtabs" role="tablist" aria-label="Writing steps">
         {tabs.map((t) => (
           <button
@@ -179,6 +189,7 @@ export function PersonalMessages(props: PersonalMessagesProps) {
         {tab === 'setup' ? (
           <SetupTab
             {...props}
+            aiOff={aiOff}
             onNext={() => {
               setTab(tabs[1]?.id ?? 'write');
             }}
@@ -243,9 +254,11 @@ function SetupTab({
   writing,
   change,
   canEdit,
+  dirty,
+  aiOff,
   onNext,
   onOpenWritingHelp,
-}: PersonalMessagesProps & { onNext: () => void }) {
+}: PersonalMessagesProps & { aiOff: boolean; onNext: () => void }) {
   const [picking, setPicking] = useState(writing.structure === null);
   const [editing, setEditing] = useState(false);
   // The category being browsed, kept when a structure is chosen so "Back to structures" returns to it.
@@ -540,7 +553,7 @@ function SetupTab({
           </div>
           {writing.method === 'builtin_ai' ? (
             <p className="faint">
-              Lead fields, writing samples and company research for the built-in writer are under{' '}
+              {aiOff ? 'Company research is under' : 'Lead fields, writing samples and company research are under'}{' '}
               <button type="button" className="link-button" onClick={onOpenWritingHelp}>
                 Writing help and research
               </button>
@@ -550,11 +563,18 @@ function SetupTab({
         </section>
       ) : null}
 
+      {/* The built-in AI method has its own "Writing help and research" step; the others find research here. */}
+      {writing.method !== 'builtin_ai' ? (
+        <section className="writer-section">
+          <CompanyResearchSection detail={detail} settings={settings} change={change} canEdit={canEdit} dirty={dirty} />
+        </section>
+      ) : null}
+
       <div className="actions">
         <button type="button" className="btn btn--primary" onClick={onNext}>
           {writing.method === 'external_ai'
             ? 'Continue to export'
-            : writing.method === 'builtin_ai'
+            : writing.method === 'builtin_ai' && !aiOff
               ? 'Continue to generate'
               : 'Continue to drafts'}
         </button>
@@ -1387,7 +1407,7 @@ export function ManualFillBar({
     <div className="writer-fill">
       <p>
         <strong>{writing.structure.name}</strong>{' '}
-        <span className="faint">fills each person’s draft from their lead fields. No AI, no credits.</span>
+        <span className="faint">fills each person’s draft from their lead fields. No AI.</span>
       </p>
       <div className="actions">
         <button

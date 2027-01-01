@@ -62,7 +62,11 @@ export interface AuthRouteDeps {
 }
 
 const signInUnavailable = () =>
-  new AppError('sign_in_unavailable', 'Sign-in is not set up on this server. The operator needs to configure it.', 503);
+  new AppError(
+    'sign_in_unavailable',
+    'Sign-in is not set up on this server. The operator sets GOOGLE_CLIENT_ID to a Google OAuth web client ID.',
+    503,
+  );
 const loginExpired = () =>
   new AppError(
     'login_expired',

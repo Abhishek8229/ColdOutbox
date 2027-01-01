@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { fromDrizzle, type PgBoss } from 'pg-boss';
 import type { IsoDay, PostmasterConnectionReason, PostmasterDomainState, PostmasterPoint } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine } from './context.ts';
 import { textArray } from './leads.ts';
 import { POSTMASTER_QUEUE, type WorkspaceJobData } from './queue.ts';
 
@@ -142,7 +143,7 @@ export async function getPostmasterConnection(
   }>(sql`
     select c.*, u.display_name as connected_by_name
       from coldoutbox.postmaster_connections c left join coldoutbox.users u on u.id = c.connected_by
-     where c.workspace_id = ${workspaceId}
+     where c.workspace_id = ${workspaceId} and ${genuine(sql`c.simulated`)}
      ${options.lock ? sql`for update of c` : sql``}`);
   const r = rows.rows[0];
   if (!r) return null;
@@ -190,6 +191,10 @@ export async function savePostmasterConnection(
   const prior = await getPostmasterConnection(tx, input.workspaceId, { lock: true });
   const accountChanged = prior !== null && prior.accountSubjectHash !== input.accountSubjectHash;
   if (accountChanged) await deletePostmasterConnection(tx, input.workspaceId);
+  // A connection of the other kind (simulated or real) goes with its statistics before the new one is stored.
+  await tx.execute(sql`
+    delete from coldoutbox.postmaster_connections
+     where workspace_id = ${input.workspaceId} and simulated <> ${input.simulated}`);
   await tx.execute(sql`
     insert into coldoutbox.postmaster_connections
       (workspace_id, account_email, account_subject_hash, granted_scopes, key_id, sealed, status, status_reason,
@@ -311,7 +316,8 @@ export async function listPostmasterDomains(tx: Transaction, workspaceId: string
   }>(sql`
     select domain, state, last_attempt_at, last_success_at, latest_report_on::text as latest_report_on,
            rejected_values, simulated
-      from coldoutbox.postmaster_domains where workspace_id = ${workspaceId} order by domain`);
+      from coldoutbox.postmaster_domains
+     where workspace_id = ${workspaceId} and ${genuine(sql`simulated`)} order by domain`);
   return rows.rows.map((r) => ({
     domain: r.domain,
     state: r.state,

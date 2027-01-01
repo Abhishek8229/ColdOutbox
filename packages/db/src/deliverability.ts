@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { fromDrizzle, type PgBoss } from 'pg-boss';
 import { sendingDomainInput, sendingDomainNotes, type CheckResult, type MailProvider } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine } from './context.ts';
 import { textArray } from './leads.ts';
 import { BLOCKLIST_QUEUE, SENDER_DOMAIN_QUEUE, type WorkspaceJobData } from './queue.ts';
 
@@ -30,6 +31,9 @@ export interface SenderDomainRow {
 
 /** Every domain with a mailbox that is not disconnected, with whatever results exist for it. */
 export async function listSenderDomains(tx: Transaction, workspaceId: string): Promise<SenderDomainRow[]> {
+  // Fixed DNS answers and simulated blocklist results read as never checked outside test doubles.
+  const realHealth = genuine(sql`d.health_method = 'fixture'`);
+  const realList = genuine(sql`d.blocklist_simulated`);
   const rows = await tx.execute<{
     domain: string;
     providers: MailProvider[];
@@ -46,11 +50,17 @@ export async function listSenderDomains(tx: Transaction, workspaceId: string): P
     blocklist_simulated: boolean | null;
   }>(sql`
     select m.domain, array_agg(distinct m.provider) as providers, count(*)::int as mailboxes,
-           d.dkim_selectors, d.health, d.health_method, d.health_checked_at, d.health_requested_at,
-           d.blocklist_state, d.blocklist_listed, d.blocklist_checked_at, d.blocklist_fetched_at, d.blocklist_simulated
+           d.dkim_selectors, d.health_requested_at, d.blocklist_simulated and ${realList} as blocklist_simulated,
+           case when ${realHealth} then d.health end as health,
+           case when ${realHealth} then d.health_method end as health_method,
+           case when ${realHealth} then d.health_checked_at end as health_checked_at,
+           case when ${realList} then d.blocklist_state end as blocklist_state,
+           case when ${realList} then d.blocklist_listed end as blocklist_listed,
+           case when ${realList} then d.blocklist_checked_at end as blocklist_checked_at,
+           case when ${realList} then d.blocklist_fetched_at end as blocklist_fetched_at
       from coldoutbox.mailboxes m
       left join coldoutbox.sender_domains d on d.workspace_id = m.workspace_id and d.domain = m.domain
-     where m.workspace_id = ${workspaceId} and m.status <> 'disconnected'
+     where m.workspace_id = ${workspaceId} and m.status <> 'disconnected' and ${genuine(sql`m.simulated`)}
      group by m.domain, d.dkim_selectors, d.health, d.health_method, d.health_checked_at, d.health_requested_at,
               d.blocklist_state, d.blocklist_listed, d.blocklist_checked_at, d.blocklist_fetched_at, d.blocklist_simulated
      order by m.domain`);
@@ -86,8 +96,9 @@ export async function senderDomainsDue(tx: Transaction, workspaceId: string, hou
     await tx.execute<{ n: number }>(sql`
       select count(distinct m.domain)::int as n from coldoutbox.mailboxes m
         left join coldoutbox.sender_domains d on d.workspace_id = m.workspace_id and d.domain = m.domain
-       where m.workspace_id = ${workspaceId} and m.status <> 'disconnected'
-         and (d.health_checked_at is null or d.health_checked_at < now() - make_interval(hours => ${hours}))`)
+       where m.workspace_id = ${workspaceId} and m.status <> 'disconnected' and ${genuine(sql`m.simulated`)}
+         and (d.health_checked_at is null or d.health_checked_at < now() - make_interval(hours => ${hours})
+              or not ${genuine(sql`d.health_method = 'fixture'`)})`)
   ).rows;
   return row?.n ?? 0;
 }
@@ -108,7 +119,9 @@ export async function senderDomainHealth(
 ): Promise<Pick<SenderDomainRow, 'domain' | 'health' | 'healthCheckedAt' | 'healthRequestedAt'>> {
   const [row] = (
     await tx.execute<{ health: CheckResult[] | null; checked_at: string | null; requested_at: string | null }>(sql`
-      select health, health_checked_at as checked_at, health_requested_at as requested_at
+      select case when ${genuine(sql`health_method = 'fixture'`)} then health end as health,
+             case when ${genuine(sql`health_method = 'fixture'`)} then health_checked_at end as checked_at,
+             health_requested_at as requested_at
         from coldoutbox.sender_domains where workspace_id = ${workspaceId} and domain = ${domain}`)
   ).rows;
   return {

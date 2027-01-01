@@ -14,7 +14,6 @@ type Sender = CampaignDetail['mailboxes'][number];
 function SenderFlags({ m }: { m: Sender }) {
   return (
     <>
-      {m.simulated ? <Badge tone="info">Simulated</Badge> : null}
       {m.status !== 'connected' ? <Badge tone="warn">Not connected</Badge> : null}
       {m.held || m.domainHeld ? <Badge tone="warn">On hold</Badge> : null}
       {m.status === 'connected' && !m.canSend ? <Badge tone="muted">Read-only</Badge> : null}

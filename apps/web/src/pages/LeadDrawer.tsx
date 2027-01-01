@@ -303,7 +303,7 @@ export function LeadDrawer({
                 [
                   'Email domain',
                   d.domain
-                    ? `${domainText({ state: d.domain.state, route: d.domain.route, checkedAt: d.domain.checkedAt })} Checked ${formatDateTime(d.domain.checkedAt)}${d.domain.method === 'fixture' ? ' with test answers' : ''}. This is about the domain only, never one mailbox.`
+                    ? `${domainText({ state: d.domain.state, route: d.domain.route, checkedAt: d.domain.checkedAt })} Checked ${formatDateTime(d.domain.checkedAt)}. This is about the domain only, never one mailbox.`
                     : 'Not checked yet. Domain checks run in the background after an import.',
                 ],
                 [

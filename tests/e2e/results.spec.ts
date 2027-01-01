@@ -65,10 +65,10 @@ test.describe('results, writing and AI with AI off', () => {
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await expect(page.getByRole('button', { name: 'In the campaign' })).toBeVisible();
 
-    await page.getByRole('button', { name: /Writing help and research/ }).click();
-    await expect(page.getByText('AI writing is turned off on this server').first()).toBeVisible();
-    await page.getByLabel('Allow AI-written drafts for this campaign').check();
-    await expect(page.getByText('Information the AI writer may use')).toBeVisible();
+    // With AI off the step offers company research only.
+    await page.getByRole('button', { name: /Company research/ }).click();
+    await expect(page.getByLabel('Research the companies in this audience')).toBeVisible();
+    await expect(page.getByLabel('Allow AI-written drafts for this campaign')).toHaveCount(0);
     await page.getByLabel('Research the companies in this audience').check();
     await page.getByRole('button', { name: 'Save draft' }).click();
     await expect(page.getByText('Unsaved changes')).toBeHidden();
@@ -83,7 +83,8 @@ test.describe('results, writing and AI with AI off', () => {
     await expect(page.getByText('Unsaved changes')).toBeHidden();
     await page.getByRole('button', { name: 'Preview' }).first().click();
     const drawer = page.getByRole('dialog');
-    await expect(drawer.getByText(/AI writing is turned off on this server/)).toBeVisible();
+    await expect(drawer.getByRole('button', { name: 'Edit for this person' })).toBeVisible();
+    await expect(drawer.getByRole('heading', { name: 'AI draft' })).toHaveCount(0);
     await drawer.getByRole('button', { name: 'Edit for this person' }).click();
     await drawer.getByLabel('I pasted this text from another tool').check();
     await drawer.getByRole('button', { name: 'Save this person’s version' }).click();

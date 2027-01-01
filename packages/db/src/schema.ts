@@ -3816,3 +3816,24 @@ export const campaignExternalBatches = appSchema.table(
     ),
   ],
 );
+
+export const SENDING_SERVER_MODES = ['off', 'simulated', 'live'] as const;
+export type SendingServerMode = (typeof SENDING_SERVER_MODES)[number];
+
+/**
+ * The OUTBOUND_SENDING setting this installation last ran with (one row, no customer data). A worker that
+ * starts live after anything else stops every workspace with pending mail, so turning real sending on never
+ * sends on its own: someone in the workspace resumes it.
+ */
+export const sendingServerMode = appSchema.table(
+  'sending_server_mode',
+  {
+    id: smallint('id').primaryKey().default(1),
+    mode: text('mode').$type<SendingServerMode>().notNull(),
+    changedAt: timestamp('changed_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('sending_server_mode_single_check', sql`${table.id} = 1`),
+    check('sending_server_mode_mode_check', inList('mode', SENDING_SERVER_MODES)),
+  ],
+);

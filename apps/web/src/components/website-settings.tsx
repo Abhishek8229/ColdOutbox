@@ -17,8 +17,6 @@ import { Badge, formatDay } from './leads.tsx';
 
 export const websiteKey = (workspaceId: string) => [...workspaceKey(workspaceId), 'website'] as const;
 
-const PRICING_URL = 'https://www.simpleanalytics.com/pricing';
-
 /** What the last reading's status means and what to do about it. */
 export const ANALYTICS_STATUS_TEXT: Record<string, string> = {
   ok: 'Up to date',
@@ -26,10 +24,9 @@ export const ANALYTICS_STATUS_TEXT: Record<string, string> = {
     'Simple Analytics refused the API key. An owner creates or copies a key (sa_api_key_…) in the Simple Analytics account settings and saves it in ColdOutbox.',
   forbidden:
     'The API key may not read this website. An owner saves a key from the account or team that owns the website, and checks the website name.',
-  plan_required:
-    'The Simple Analytics account does not include Stats API access. Check the account’s plan (an active trial also works), then refresh.',
+  plan_required: 'This Simple Analytics API key has no Stats API access. Use a key that has it, then refresh.',
   badge_required:
-    'Simple Analytics locked this website because its badge is missing. Add the badge to the website or change the account’s plan, then refresh.',
+    'Simple Analytics locked this website because its badge is missing. Add the badge to the website, then refresh.',
   not_found:
     'Simple Analytics does not know this website. An owner saves the name exactly as the Simple Analytics dashboard shows it.',
   rate_limited: 'Simple Analytics asked ColdOutbox to wait. Refresh again once the button is available.',
@@ -333,26 +330,14 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
           Simple Analytics
         </h3>
         <Badge tone={a.connected ? (a.lastStatus && a.lastStatus !== 'ok' ? 'warn' : 'ok') : 'muted'}>
-          {a.mode === 'off'
-            ? 'Not set up'
-            : a.connected
-              ? a.mode === 'simulated'
-                ? 'Simulated'
-                : 'Connected'
-              : 'Not connected'}
+          {a.mode === 'off' ? 'Not set up' : a.connected ? 'Connected' : 'Not connected'}
         </Badge>
       </div>
       <p className="faint">
         Counts visits to your website per mailbox code, from your own Simple Analytics account. These are website
         visits, not email clicks or people: scanners, privacy blockers and forwarding all affect them.
       </p>
-      <p className="faint">
-        This needs a Simple Analytics API key with Stats API access. Whether an account has it depends on its plan (see{' '}
-        <a href={PRICING_URL} target="_blank" rel="noreferrer">
-          Simple Analytics pricing
-        </a>
-        ); an active trial also works.
-      </p>
+      <p className="faint">This needs a Simple Analytics API key with Stats API access.</p>
       {a.mode === 'off' ? (
         <p className="notice" role="note">
           Website analytics are off on this ColdOutbox server. The server's operator sets WEBSITE_ANALYTICS=live (with
@@ -424,7 +409,7 @@ function AnalyticsConnection({ workspaceId, s }: { workspaceId: string; s: Websi
                   type="password"
                   autoComplete="off"
                   value={apiKey}
-                  placeholder={a.mode === 'simulated' ? 'Not needed in simulation' : 'sa_api_key_…'}
+                  placeholder="sa_api_key_…"
                   onChange={(e) => {
                     setApiKey(e.target.value);
                   }}

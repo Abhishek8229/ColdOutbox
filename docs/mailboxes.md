@@ -2,7 +2,7 @@
 
 This guide is for operators and self-hosters. It explains what ColdOutbox does with a connected mailbox, how to configure mailbox connections, how to rotate the encryption keys, and the steps to register real Google Workspace and Microsoft 365 apps. Product rules are in [PRD.md](../PRD.md) (1.01, 1.02, 1.04, 1.30, 1.51, 2.18) and the design in [ARCHITECTURE.md](../ARCHITECTURE.md#provider-connections). The provider research behind these choices, with dated sources, is [provider-feasibility.md](provider-feasibility.md).
 
-**Status.** The Google and Microsoft adapters use the providers' maintained libraries and real endpoints, but every automated test and every check so far ran against the local provider double in [tests/support/mail-simulator.ts](../tests/support/mail-simulator.ts). No real mailbox has been connected. Treat both adapters as simulated until an authorized live test is recorded in [PROGRESS.md](../PROGRESS.md).
+**Status.** The hosted service at <https://coldoutbox.abhishekt.dev> connects real Google Workspace and Microsoft 365 work mailboxes (owner decision, 1 January 2027). Fresh self-hosted installations start with MAILBOX_PROVIDERS=off. Automated tests run the same adapters against the local provider double in [tests/support/mail-simulator.ts](../tests/support/mail-simulator.ts), so they do not verify a live provider; live checks are recorded in [PROGRESS.md](../PROGRESS.md). Connect only mailboxes you are allowed to use, and follow the provider's acceptable use rules.
 
 ## What ColdOutbox does with a mailbox
 
@@ -37,17 +37,17 @@ This guide is for operators and self-hosters. It explains what ColdOutbox does w
 
 All settings apply to both the API (consent and callbacks) and the worker (sync). Mailbox connections are **off** unless `MAILBOX_PROVIDERS` says otherwise; everything else in ColdOutbox works without them.
 
-| Setting                                                                                                       | Meaning                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `MAILBOX_PROVIDERS`                                                                                           | `off` (default), `live` (real providers) or `simulated` (the local double, development and tests only; refused in production). |
-| `MAILBOX_TOKEN_KEYS`                                                                                          | Comma-separated `id:base64key` entries, each 32 random bytes. Required unless off.                                             |
-| `MAILBOX_TOKEN_KEY_ID`                                                                                        | The key ID used for new values. Must be one of the IDs above.                                                                  |
-| `GOOGLE_MAILBOX_CLIENT_ID`, `GOOGLE_MAILBOX_CLIENT_SECRET`                                                    | Your Google OAuth web client for mailbox access. Both or neither.                                                              |
-| `MICROSOFT_MAILBOX_CLIENT_ID`, `MICROSOFT_MAILBOX_CLIENT_SECRET`                                              | Your Microsoft Entra app registration. Both or neither.                                                                        |
-| `MICROSOFT_MAILBOX_TENANT`                                                                                    | `organizations` (default, any work or school tenant), or one tenant ID or domain.                                              |
-| `MAILBOX_SIMULATOR_URL`                                                                                       | Loopback address of the double, simulated mode only.                                                                           |
-| `MAILBOX_SYNC_MINUTES`, `MAILBOX_LOOKBACK_DAYS`, `MAILBOX_MAX_PER_WORKSPACE`, `MAILBOX_BASELINE_MAX_MESSAGES` | Sync interval (5), look-back window (90 days), mailboxes per workspace (25) and baseline size (5,000).                         |
-| `MAILBOX_SCHEDULER_SECONDS`                                                                                   | Worker only: how often the scheduler looks for due mailboxes (15).                                                             |
+| Setting                                                                                                       | Meaning                                                                                                                 |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `MAILBOX_PROVIDERS`                                                                                           | `off` (default) or `live` (real providers). `simulated` is a developer test double that production refuses at start-up. |
+| `MAILBOX_TOKEN_KEYS`                                                                                          | Comma-separated `id:base64key` entries, each 32 random bytes. Required unless off.                                      |
+| `MAILBOX_TOKEN_KEY_ID`                                                                                        | The key ID used for new values. Must be one of the IDs above.                                                           |
+| `GOOGLE_MAILBOX_CLIENT_ID`, `GOOGLE_MAILBOX_CLIENT_SECRET`                                                    | Your Google OAuth web client for mailbox access. Both or neither.                                                       |
+| `MICROSOFT_MAILBOX_CLIENT_ID`, `MICROSOFT_MAILBOX_CLIENT_SECRET`                                              | Your Microsoft Entra app registration. Both or neither.                                                                 |
+| `MICROSOFT_MAILBOX_TENANT`                                                                                    | `organizations` (default, any work or school tenant), or one tenant ID or domain.                                       |
+| `MAILBOX_SIMULATOR_URL`                                                                                       | Developer testing only: loopback address of the double.                                                                 |
+| `MAILBOX_SYNC_MINUTES`, `MAILBOX_LOOKBACK_DAYS`, `MAILBOX_MAX_PER_WORKSPACE`, `MAILBOX_BASELINE_MAX_MESSAGES` | Sync interval (5), look-back window (90 days), mailboxes per workspace (25) and baseline size (5,000).                  |
+| `MAILBOX_SCHEDULER_SECONDS`                                                                                   | Worker only: how often the scheduler looks for due mailboxes (15).                                                      |
 
 In production `PUBLIC_ORIGIN` decides the callback addresses. Without it (local development) the callback uses the origin of the page that started the consent, for example `http://localhost:5310`.
 
@@ -74,6 +74,8 @@ Consent attempts in flight (10 minutes) are not re-sealed; finish or restart the
 
 ## Trying it locally with the provider double
 
+This is for developers and tests. Production refuses the double at start-up.
+
 1. In `.env`, add (your existing values stay as they are):
 
    ```text
@@ -92,7 +94,7 @@ Remove the four lines again (or set `MAILBOX_PROVIDERS=off`) to go back to a ser
 
 ## Setting up real Google Workspace mailboxes
 
-Not done in this repository. Each operator uses their own Google Cloud project; never reuse another operator's credentials.
+Each operator uses their own Google Cloud project; never reuse another operator's credentials. Google verification of these restricted scopes for public users is not confirmed for ColdOutbox, so expect to verify your own app or keep to one organization.
 
 1. **Use a separate Google Cloud project for mailboxes** (provider-feasibility decision 3), so a Gmail review or user cap can never disable Google sign-in.
 2. In that project, enable the **Gmail API**.
@@ -100,9 +102,9 @@ Not done in this repository. Each operator uses their own Google Cloud project; 
 4. Under **Data access**, add `https://www.googleapis.com/auth/gmail.readonly`, and `https://www.googleapis.com/auth/gmail.send` only if mailboxes will send (S06).
 5. Create an **OAuth client** of type **Web application**. Add the authorized redirect URI `https://<your origin>/api/v1/mailbox-oauth/google/callback` (and `http://localhost:5310/api/v1/mailbox-oauth/google/callback` in a separate development client). Copy the client ID and secret into `GOOGLE_MAILBOX_CLIENT_ID` and `GOOGLE_MAILBOX_CLIENT_SECRET`.
 6. Workspace administrators can block or restrict apps (Admin console, Security, API controls). For a pilot, the administrator can mark the ColdOutbox client ID as **Trusted**. A blocked app shows "An administrator ... blocks ColdOutbox".
-7. Set `MAILBOX_PROVIDERS=live`, restart the API and the worker, open **Mailboxes** and connect one mailbox you own. Record the result in PROGRESS.md as a live check.
+7. Set `MAILBOX_PROVIDERS=live`, restart the API and the worker, open **Mailboxes** and connect one mailbox you own before anyone else's.
 
-**External approvals before a public service** (provider-feasibility.md, decisions 1, 2, 5, 6): `gmail.readonly` is a restricted scope. A public multi-customer service needs brand verification, restricted-scope verification with a demonstration video, and an annual CASA security assessment by an authorized lab, paid by the developer. Google also restricts unsolicited commercial mail, so the use case must be justified. None of this is needed for the local double, and an internal pilot does not clear the public product.
+**External approvals before a public service** (provider-feasibility.md, decisions 1, 2, 5, 6): `gmail.readonly` is a restricted scope. A public multi-customer service needs brand verification, restricted-scope verification with a demonstration video, and an annual CASA security assessment by an authorized lab, paid by the developer. Google also restricts unsolicited commercial mail, so the use case must be justified. An internal pilot does not clear a public service.
 
 ## Setting up real Microsoft 365 mailboxes
 
@@ -112,11 +114,13 @@ Not done in this repository. Each operator uses their own Google Cloud project; 
 4. **API permissions**: Microsoft Graph, delegated: `User.Read`, `Mail.Read`, `offline_access`, and `Mail.Send` only if mailboxes will send (S06). Nothing else.
 5. If a tenant does not let users consent to apps, an administrator grants consent for the tenant or approves the request through the admin consent workflow.
 6. For a single organization, set `MICROSOFT_MAILBOX_TENANT` to its tenant ID; otherwise keep `organizations`.
-7. Set `MAILBOX_PROVIDERS=live`, restart, connect one mailbox you own and record the live check.
+7. Set `MAILBOX_PROVIDERS=live`, restart and connect one mailbox you own before anyone else's.
 
 **External approvals** (decision 7): unverified multitenant apps may be blocked from user consent in many tenants. Publisher verification needs a Microsoft AI Cloud Partner Program account and a verified domain. It is free.
 
 ## What has not been verified
+
+The automated tests do not cover these provider behaviors, and no live verification of them is recorded here:
 
 - Live consent, token refresh, revocation, sync and sending (`gmail.send`, `Mail.Send`) with real Google and Microsoft accounts, and how each provider treats the Message-ID, In-Reply-To and List-Unsubscribe headers ColdOutbox sets.
 - Whether Google accepts PKCE for this web client (ColdOutbox sends it; Google's web server guide documents state but not PKCE). Auth.js and other libraries use PKCE with Google web clients.

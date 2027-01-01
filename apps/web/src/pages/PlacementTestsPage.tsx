@@ -216,7 +216,7 @@ function SendTest({ workspaceId, data, onSent }: { workspaceId: string; data: Pl
         </div>
         <p className="quiet-empty">
           {data.outbound === 'off'
-            ? 'Sending is turned off on this server, so no test can be sent.'
+            ? 'Sending is turned off on this server, so no test can be sent. The server operator turns it on with OUTBOUND_SENDING=live.'
             : 'Your role cannot send placement tests.'}
         </p>
       </section>
@@ -246,7 +246,6 @@ function SendTest({ workspaceId, data, onSent }: { workspaceId: string; data: Pl
             {usable.map((m) => (
               <option key={m.id} value={m.id}>
                 {m.email}
-                {m.simulated ? ' (simulated)' : ''}
               </option>
             ))}
           </select>

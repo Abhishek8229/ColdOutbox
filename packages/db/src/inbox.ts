@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
+import { genuine, genuineMailbox } from './context.ts';
 
 /**
  * Unified inbox reads (1.51) and lead conversation history (1.30). Every read
@@ -55,6 +56,7 @@ export async function listConversations(tx: Transaction, q: ConversationListQuer
   const where: SQL[] = [
     sql`c.workspace_id = ${q.workspaceId}`,
     sql`c.mailbox_id = any(${sql.param(q.readable)}::uuid[])`,
+    genuine(sql`mb.simulated`),
   ];
   if (!q.includeEmpty) where.push(sql`c.message_count > 0`);
   if (q.ids) where.push(sql`c.id = any(${sql.param(q.ids)}::uuid[])`);
@@ -270,7 +272,7 @@ export async function inboxSenders(
     select p as address, count(*)::int as n
       from coldoutbox.mail_conversations c, unnest(c.participants) p
      where c.workspace_id = ${workspaceId} and c.mailbox_id = any(${sql.param(readable)}::uuid[])
-       and c.message_count > 0
+       and c.message_count > 0 and ${genuineMailbox(sql`c.mailbox_id`)}
      group by p order by count(*) desc, p limit ${limit}`);
   return rows.rows.map((r) => ({ address: r.address, conversations: r.n }));
 }
@@ -315,7 +317,7 @@ export async function listReviews(tx: Transaction, workspaceId: string, readable
       join coldoutbox.mail_messages m on m.workspace_id = r.workspace_id and m.id = r.message_id
       join coldoutbox.mail_conversations c on c.workspace_id = r.workspace_id and c.id = r.candidate_conversation_id
       join coldoutbox.mailboxes mb on mb.workspace_id = r.workspace_id and mb.id = r.mailbox_id
-     where r.workspace_id = ${workspaceId} and r.status = 'open' and m.conversation_id is null
+     where r.workspace_id = ${workspaceId} and r.status = 'open' and m.conversation_id is null and ${genuine(sql`mb.simulated`)}
        and r.mailbox_id = any(${sql.param(readable)}::uuid[])
      order by r.created_at desc limit 100`);
   return rows.rows.map((r) => ({

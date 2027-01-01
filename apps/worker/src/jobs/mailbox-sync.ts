@@ -144,6 +144,15 @@ export async function runMailboxSync(
   }));
   const mailbox = loaded.mailbox;
   if (!mailbox) return 'stopped';
+  // A mailbox made by the simulator is never read at a real provider: release the lease and look again much
+  // later (it is removed or reconnected by then).
+  if (mailbox.simulated && settings.mode !== 'simulated') {
+    await withDbContext(db, { workspaceId }, (tx) =>
+      finishSyncRun(tx, workspaceId, mailboxId, leaseId, { ok: true, more: true }, 86_400),
+    );
+    log.info('simulator mailbox on a server with real providers; not synced');
+    return 'stopped';
+  }
 
   const lose = async (reason: MailboxReasonValue): Promise<SyncRunOutcome> => {
     const recorded = await withDbContext(db, { workspaceId }, async (tx) => {

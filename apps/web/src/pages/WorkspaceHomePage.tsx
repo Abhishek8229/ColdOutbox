@@ -145,8 +145,8 @@ export function WorkspaceHomePage() {
         launched > 0
           ? `${plural(launched, 'campaign')} launched.`
           : drafts.length > 0
-            ? `${plural(drafts.length, 'draft')} not launched yet. Approve the messages, simulate, then confirm.`
-            : 'Pick an audience and senders, approve the drafts, simulate, then confirm.',
+            ? `${plural(drafts.length, 'draft')} not launched yet. Approve the messages, review the checks, then confirm.`
+            : 'Pick an audience and senders, approve the drafts, review the checks, then confirm.',
       to: onlyDraft ? `${base}/campaigns/${onlyDraft.id}` : `${base}/campaigns`,
       action: onlyDraft ? 'Continue the draft' : drafts.length > 0 ? 'Open drafts' : 'Create a campaign',
       icon: <CampaignIcon aria-hidden />,
@@ -369,11 +369,7 @@ export function WorkspaceHomePage() {
                     </span>
                   ) : (
                     <span className="status-text" data-tone={sending.data.outbound === 'off' ? 'muted' : 'ok'}>
-                      {sending.data.outbound === 'off'
-                        ? 'Off on this server'
-                        : sending.data.outbound === 'simulated'
-                          ? 'Simulated'
-                          : 'Live'}
+                      {sending.data.outbound === 'off' ? 'Off on this server' : 'Live'}
                     </span>
                   )}
                 </div>

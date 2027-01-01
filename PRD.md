@@ -2,7 +2,7 @@
 
 *Cold email made simple. Built for inboxes. No cost to start. Low cost to run.*
 
-**Product decisions of 19 December 2026**
+**Product decisions of 19 December 2026**, with later owner decisions noted where they apply. The latest (1 January 2027): the hosted service at <https://coldoutbox.abhishekt.dev> is in public production with real mailboxes and sending, all built-in AI, hosted AI, trial credits and payments stay off, and the campaign simulation (2.13) is removed.
 
 [How it works and build order](ARCHITECTURE.md) · [Instructions for coding agents](AGENTS.md)
 
@@ -32,7 +32,7 @@ Design and test for three sending domains, nine Google Workspace mailboxes and 1
 
 The founder originally targeted the start of readiness checks around 28 December 2026, first outreach around 11 January 2027 and completion by early April 2027. Mailbox purchase was still pending. Dates never authorize a send. There is no 14-day automatic unlock. The personal Gmail account stays outside outreach, including tests, fallback senders and Reply-To. The owner may use Google identity alone to sign in.
 
-**Provider rules can prevent the original campaign.** A professional address, an import marked VALID, and an AI-written introduction do not establish permission. [AWS](https://aws.amazon.com/aup/) prohibits facilitating unsolicited mass email. [Google’s Workspace rules](https://developers.google.com/workspace/workspace-api-user-data-developer-policy) restrict unsolicited commercial mail and using multiple accounts to bypass controls. [Microsoft](https://learn.microsoft.com/en-us/defender-office-365/outbound-spam-protection-about) also restricts abusive sending. A third-party list must never be scheduled for unsolicited bulk outreach. Import, organize, draft and simulate remain useful when sending is unavailable.
+**Provider rules can prevent the original campaign.** A professional address, an import marked VALID, and an AI-written introduction do not establish permission. [AWS](https://aws.amazon.com/aup/) prohibits facilitating unsolicited mass email. [Google’s Workspace rules](https://developers.google.com/workspace/workspace-api-user-data-developer-policy) restrict unsolicited commercial mail and using multiple accounts to bypass controls. [Microsoft](https://learn.microsoft.com/en-us/defender-office-365/outbound-spam-protection-about) also restricts abusive sending. A third-party list must never be scheduled for unsolicited bulk outreach. Import, organize, draft and review remain useful when sending is unavailable.
 
 ## 2. The experience
 
@@ -42,7 +42,7 @@ The home screen offers three actions in order. Returning users see replies needi
 
 1. **Connect inboxes.** Sign in with Google. Separately choose Google Workspace or Microsoft under Mailboxes. Explain what the user is allowing, which mailbox was selected and how to disconnect it. Show missing safety checks plainly.
 2. **Load leads.** Upload a spreadsheet, confirm columns, preview duplicates and exclusions, then save a list. No contacts are discovered for the user. No message is scheduled by importing a file.
-3. **Launch a campaign.** Pick a saved audience and approved sender accounts. Choose timing, follow-ups and supervision. Type the email or request a draft. Preview the actual recipient, subject, body and links. Simulate first. Launch only the eligible, approved set after an explicit confirmation.
+3. **Launch a campaign.** Pick a saved audience and approved sender accounts. Choose timing, follow-ups and supervision. Type the email or request a draft. Preview the actual recipient, subject, body and links. Check the pre-launch results. Launch only the eligible, approved set after an explicit confirmation.
 
 The inbox then becomes the daily work area. A reply cancels outstanding follow-ups as soon as it is observed. A human handles the conversation. A referral, interview or offer is a user-entered outcome, never inferred from a site visit.
 
@@ -70,7 +70,7 @@ The inbox then becomes the daily work area. A reply cancels outstanding follow-u
 | Overview | Needs attention, incoming replies, upcoming sends, current pauses and a stop button. |
 | Mailboxes and deliverability | Domains grouped above mailboxes, evidence, last check time, problems and next action. |
 | Leads | A searchable table with saved filters, count of unique results, list membership and contact/company details. |
-| Campaigns | Audience, sequence, schedule, approval mode, test, simulation and launch. Make research opt-in per campaign. |
+| Campaigns | Audience, sequence, schedule, approval mode, test, pre-launch checks and launch. Make research opt-in per campaign. |
 | Approvals | Exact draft alongside the facts used, changes since review, warnings, approve, edit and reject. |
 | Inbox | Conversations by sender, unread state, manual response, interested handoff and stop contact. |
 | Results and settings | Campaign outcomes, activity history, team permissions, AI balance, connections, privacy and export. |
@@ -84,7 +84,7 @@ These requirements apply alongside the original register. They do not reopen sub
 | Key | Decision | Acceptance example |
 |---|---|---|
 | PUB | Public signup through **Continue with Google** only. No password accounts, Microsoft login or approval queue. | A new Google user gets an empty private workspace. Signing in grants no Gmail read or send access. |
-| OWN | Public code, self-hosting and a free manual path. Users provide their own service accounts. | On a fresh installation without AI or payment credentials, manual drafting, approvals and simulation work. Mail use still requires an authorized provider. |
+| OWN | Public code, self-hosting and a free manual path. Users provide their own service accounts. | On a fresh installation without AI or payment credentials, manual drafting, approvals and pre-launch checks work. Mail use still requires an authorized provider. |
 | TRY | Offer **10 successful hosted AI email drafts** to one eligible account per IP address and once per Google identity. | Two simultaneous first requests cannot create two grants. The 11th draft offers manual writing, a personal provider key or a one-time top-up. Shared-network users retain free manual access. |
 | KEY | Wiro is the initial candidate for hosted drafting. Also support a user-supplied AI key and text pasted from another tool. | A personal-key request cannot consume operator funds. A failed key never switches to a different paid account. |
 | PAY | One-time packs of ColdOutbox drafting units. No subscription, automatic recharge or charge for sending. | A confirmed payment adds units once, even when the payment provider repeats the notice. A failed payment adds none. |
@@ -203,7 +203,7 @@ Each row describes a product requirement. The last column identifies its first [
 | 2.10 | Optional company research | Ask during setup. Show sources and dates. If unavailable, omit unsupported claims and never find contacts. | S07 |
 | 2.11 | AI reply labels | Suggest interest, negative, referral or uncertain. Let a person correct the label. Never trigger a reply. | S07 |
 | 2.12 | A/B testing | Allocate people once and compare reply outcomes. A contact cannot receive both variants of a test. | S07 |
-| 2.13 | Simulation | Estimate workload, time and conflicts without sending mail, consuming AI units or changing live budgets. | S05 |
+| 2.13 | Simulation (removed) | **Removed by owner decision, 1 January 2027.** The product no longer offers a simulation; pre-launch checks (1.16), approvals and the launch confirmation remain. As built in S05 it estimated workload, time and conflicts without sending mail, consuming AI units or changing live budgets. | S05 |
 | 2.14 | Rule-based quality warnings | Explain the warning, accept an acknowledgment for that version and let the user continue. No AI needed. | S05 |
 | 2.18 | Microsoft mailboxes | Connect supported Outlook and Microsoft 365 senders independently of Google login. | S03 |
 | 2.20 | Team collaboration | Invite, change role and revoke access. An old session cannot keep the former permissions. | S01 |
@@ -246,7 +246,7 @@ These are release criteria. Use them for the release rehearsal. During ordinary 
 | Measure | Definition and release test |
 |---|---|
 | Safe operation | Zero cross-workspace reads, unintended paid calls, duplicate submissions from retries or handoffs after a known stop in automated tests. Check queued and interrupted work. |
-| Useful without AI | A fresh user can go from synthetic import to approval, simulated send, human response and recorded outcome with no AI key or card. |
+| Useful without AI | A fresh user can go from synthetic import to approval, a send through a local test double, human response and recorded outcome with no AI key or card. |
 | Honest results | Report attempted, provider-accepted, uncertain and failed separately. For a closed cohort, human reply rate is distinct contacts with a matched human reply divided by distinct contacts with an accepted initial message. Positive rate uses the same denominator and human-confirmed interest. Show counts, window and “No data” for a zero denominator. |
 | Operational confidence | A user can find the reason for a hold, correct it, rerun checks and choose whether to resume. A provider acceptance is never labeled “Inbox.” |
 | Scale | A 12,000-contact synthetic rehearsal finishes without a duplicate, lost decision or real email. A second workspace stays usable. Record elapsed time, peak memory and the limits used. |

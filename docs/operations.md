@@ -67,7 +67,7 @@ Logs redact tokens, cookies, keys and URLs with credentials. The compose files s
 
 Implemented now: staged import rows are removed 24 hours after an import finishes; exports are streamed and never stored; trial network digests are erased after `TRIAL_NETWORK_RETENTION_DAYS` (90); disconnecting a mailbox deletes its sealed credential; removing a writing sample deletes its text; container logs rotate (10 MB × 5 per service); temporary files live in a 16 MiB in-memory `/tmp`.
 
-Proposed, **not implemented, awaiting the owner's decision** (ARCHITECTURE.md): audit records kept 90 days, redacted diagnostic logs 14 days, contact retention and deletion rules, account deletion and verified privacy requests, and the minimal suppression retention. Until decided, nothing is deleted automatically beyond the list above; handle a verified deletion request by hand with the owner and keep the do-not-contact entry (a hash), which a restore re-applies through the decisions export.
+Proposed, **not implemented, awaiting the owner's decision** (ARCHITECTURE.md): audit records kept 90 days, redacted diagnostic logs 14 days, contact retention and deletion rules, account deletion and verified privacy requests, and the minimal suppression retention. There is no self-service account or workspace deletion. Until decided, nothing is deleted automatically beyond the list above; handle a verified deletion request by hand with the owner and keep the do-not-contact entry (a hash), which a restore re-applies through the decisions export.
 
 ## Failure playbook
 

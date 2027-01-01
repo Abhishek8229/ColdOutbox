@@ -7,7 +7,6 @@ import {
   CampaignIcon,
   CheckIcon,
   CompanyIcon,
-  CreditsIcon,
   HomeIcon,
   InboxIcon,
   LeadsIcon,
@@ -307,9 +306,6 @@ export function ProductPreview() {
             <TrashIcon aria-hidden />
             <ActivityIcon aria-hidden />
             <BellIcon aria-hidden />
-            <span className="pv-credits">
-              <CreditsIcon aria-hidden /> 10
-            </span>
             <span className="pv-me">PS</span>
           </div>
           <div

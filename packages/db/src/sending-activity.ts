@@ -1,5 +1,6 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
+import { genuine } from './context.ts';
 import type { FollowUpTimes } from './follow-up-times.ts';
 
 /**
@@ -36,7 +37,7 @@ const ACTIVE = sql`(i.campaign_id is null or c.run_state = 'running')`;
 const iso = (at: number) => new Date(at).toISOString();
 
 function filters(workspaceId: string, f: ActivityFilter): SQL {
-  const parts = [sql`i.workspace_id = ${workspaceId}`];
+  const parts = [sql`i.workspace_id = ${workspaceId}`, genuine(sql`i.simulated`)];
   if (f.campaignId) parts.push(sql`i.campaign_id = ${f.campaignId}::uuid`);
   if (f.domain) parts.push(sql`lower(i.sender_domain) = lower(${f.domain})`);
   if (f.mailbox) parts.push(sql`lower(i.sender_email) = lower(${f.mailbox})`);
@@ -65,7 +66,8 @@ function plannedTime(times: FollowUpTimes | undefined): { join: SQL; at: SQL; co
 export async function sentCount(tx: Transaction, workspaceId: string, from: number, to: number): Promise<number> {
   const rows = await tx.execute<{ n: number }>(sql`
     select count(*)::int as n from coldoutbox.send_intents i
-     where i.workspace_id = ${workspaceId} and i.status in ('accepted', 'sent') and ${between(SENT_AT, from, to)}`);
+     where i.workspace_id = ${workspaceId} and i.status in ('accepted', 'sent') and ${between(SENT_AT, from, to)}
+       and ${genuine(sql`i.simulated`)}`);
   return rows.rows[0]?.n ?? 0;
 }
 
@@ -486,12 +488,12 @@ export async function sendingIdentities(
     display_name: string | null;
   }>(sql`
     select m.id, lower(m.email) as email, lower(m.domain) as domain, m.status, m.simulated, m.display_name
-      from coldoutbox.mailboxes m where m.workspace_id = ${workspaceId}
+      from coldoutbox.mailboxes m where m.workspace_id = ${workspaceId} and ${genuine(sql`m.simulated`)}
     union all
     select null, h.email, h.domain, null, h.simulated, null from (
       select lower(sender_email) as email, min(lower(sender_domain)) as domain, bool_or(simulated) as simulated
         from coldoutbox.send_intents
-       where workspace_id = ${workspaceId} and reserved_at > now() - interval '24 hours'
+       where workspace_id = ${workspaceId} and reserved_at > now() - interval '24 hours' and ${genuine(sql`simulated`)}
        group by 1) h
      where not exists (select 1 from coldoutbox.mailboxes m
                         where m.workspace_id = ${workspaceId} and lower(m.email) = h.email)
@@ -514,7 +516,8 @@ export async function campaignsWithActivity(
   const rows = await tx.execute<{ id: string; name: string; deleted: boolean }>(sql`
     select c.id, c.name, (c.deleted_at is not null) as deleted from coldoutbox.campaigns c
      where c.workspace_id = ${workspaceId}
-       and exists (select 1 from coldoutbox.send_intents i where i.workspace_id = c.workspace_id and i.campaign_id = c.id)
+       and exists (select 1 from coldoutbox.send_intents i where i.workspace_id = c.workspace_id and i.campaign_id = c.id
+                     and ${genuine(sql`i.simulated`)})
      order by c.name limit 500`);
   return rows.rows;
 }

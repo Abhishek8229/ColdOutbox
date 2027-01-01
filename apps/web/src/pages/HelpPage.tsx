@@ -1,15 +1,18 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router';
 import { getCredits } from '../api.ts';
+import { useAiOffered } from '../components/ai-offered.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
 import { useDocumentTitle } from '../components/common.tsx';
 import {
   BookIcon,
   CampaignIcon,
+  DeliverabilityIcon,
   ExternalIcon,
   ImportIcon,
   InboxIcon,
   MailboxIcon,
+  PenIcon,
   SparklesIcon,
   StopIcon,
   SupportIcon,
@@ -30,79 +33,115 @@ const DOC_LINKS: [string, string][] = [
   ['Security', 'SECURITY.md'],
 ];
 
-const GUIDES: { icon: typeof MailboxIcon; title: string; points: string[]; doc: string; to: string; label: string }[] =
-  [
-    {
-      icon: MailboxIcon,
-      title: 'Connect a mailbox',
-      points: [
-        'Signing in never gives mail access. Connecting is a separate permission per mailbox.',
-        'Reading replies and sending are granted separately.',
-        'Disconnect any time; work for that mailbox stops.',
-      ],
-      doc: 'docs/mailboxes.md',
-      to: 'mailboxes',
-      label: 'Open Mailboxes',
-    },
-    {
-      icon: ImportIcon,
-      title: 'Import leads',
-      points: [
-        'CSV or Excel. Match columns, then review repeats and exclusions before saving.',
-        'Importing never schedules email.',
-        'Opt-outs and holds survive every later import.',
-      ],
-      doc: 'README.md',
-      to: 'imports/new',
-      label: 'Import a file',
-    },
-    {
-      icon: CampaignIcon,
-      title: 'Campaigns and approvals',
-      points: [
-        'Each new campaign reviews every exact draft by default.',
-        'Simulate first; launch asks you to confirm the count.',
-        'Editing a message or plan sends it back for approval.',
-      ],
-      doc: 'docs/campaigns.md',
-      to: 'campaigns',
-      label: 'Open Campaigns',
-    },
-    {
-      icon: StopIcon,
-      title: 'Stopping and holds',
-      points: [
-        'Emergency stop halts new sending in the whole workspace at once.',
-        'A message with an unknown outcome is held, never resent.',
-        'Resuming shows what will happen before anything restarts.',
-      ],
-      doc: 'docs/sending.md',
-      to: 'protection',
-      label: 'Open Protection',
-    },
-    {
-      icon: InboxIcon,
-      title: 'Replies',
-      points: [
-        'A reply cancels every remaining follow-up for that person.',
-        'You write and send every reply yourself. Nothing replies automatically.',
-      ],
-      doc: 'docs/sending.md',
-      to: 'inbox',
-      label: 'Open Inbox',
-    },
-    {
-      icon: SparklesIcon,
-      title: 'AI and credits',
-      points: [
-        'Manual writing always works and costs nothing.',
-        'A draft says who pays before it starts. A failed draft costs nothing.',
-      ],
-      doc: 'docs/credits-and-payments.md',
-      to: 'campaigns',
-      label: 'Open Campaigns',
-    },
-  ];
+interface Guide {
+  icon: typeof MailboxIcon;
+  title: string;
+  points: string[];
+  doc: string;
+  to: string;
+  label: string;
+}
+
+const GUIDES: Guide[] = [
+  {
+    icon: MailboxIcon,
+    title: 'Connect a mailbox',
+    points: [
+      'Google Workspace or Microsoft 365 work mailboxes. Signing in never gives mail access.',
+      'Reading replies and sending are separate permissions, granted per mailbox.',
+      'Connected mailboxes are checked about every five minutes. Disconnect any time; work for that mailbox stops.',
+    ],
+    doc: 'docs/mailboxes.md',
+    to: 'mailboxes',
+    label: 'Open Mailboxes',
+  },
+  {
+    icon: ImportIcon,
+    title: 'Import leads',
+    points: [
+      'CSV or Excel. Match columns, then review repeats and exclusions before saving.',
+      'Importing never schedules email.',
+      'Opt-outs and holds survive every later import.',
+    ],
+    doc: 'README.md',
+    to: 'imports/new',
+    label: 'Import a file',
+  },
+  {
+    icon: CampaignIcon,
+    title: 'Campaigns and approvals',
+    points: [
+      'Each new campaign reviews every exact draft by default.',
+      'Pre-launch checks run first. Nothing is sent until you launch and confirm the count.',
+      'Editing a message or plan sends it back for approval.',
+      'Only email people you have permission to email, and follow your provider’s rules (Google or Microsoft).',
+    ],
+    doc: 'docs/campaigns.md',
+    to: 'campaigns',
+    label: 'Open Campaigns',
+  },
+  {
+    icon: StopIcon,
+    title: 'Stopping and holds',
+    points: [
+      'Emergency stop halts new sending in the whole workspace at once.',
+      'A message with an unknown outcome is held, never resent.',
+      'Resuming shows what will happen before anything restarts.',
+      'Daily limits apply per mailbox, sending domain, campaign, company and person.',
+      'An opt-out or a permanent bounce stops further messages to that address.',
+    ],
+    doc: 'docs/sending.md',
+    to: 'protection',
+    label: 'Open Protection',
+  },
+  {
+    icon: InboxIcon,
+    title: 'Replies',
+    points: [
+      'A reply cancels every remaining follow-up for that person.',
+      'You write and send every reply yourself. Nothing replies automatically.',
+    ],
+    doc: 'docs/sending.md',
+    to: 'inbox',
+    label: 'Open Inbox',
+  },
+  {
+    icon: DeliverabilityIcon,
+    title: 'Monitoring',
+    points: [
+      'DNS checks read the SPF, DKIM, DMARC and MX records of your sending domains.',
+      'Blocklist results and Google Postmaster Tools statistics are optional and come from your own accounts.',
+      'Website visits are counted by your own Simple Analytics account. Emails are never tracked.',
+    ],
+    doc: 'docs/deliverability.md',
+    to: 'deliverability',
+    label: 'Open Deliverability',
+  },
+];
+
+const AI_GUIDE: Guide = {
+  icon: SparklesIcon,
+  title: 'AI and credits',
+  points: [
+    'Manual writing always works and costs nothing.',
+    'A draft says who pays before it starts. A failed draft costs nothing.',
+  ],
+  doc: 'docs/credits-and-payments.md',
+  to: 'campaigns',
+  label: 'Open Campaigns',
+};
+
+const WRITING_GUIDE: Guide = {
+  icon: PenIcon,
+  title: 'Writing your emails',
+  points: [
+    'Write each email yourself, with optional structures and lead fields.',
+    'Or copy a prepared prompt into your own AI tool and import the answer. ColdOutbox sends nothing to it.',
+  ],
+  doc: 'docs/campaigns.md',
+  to: 'campaigns',
+  label: 'Open Campaigns',
+};
 
 /** How ColdOutbox works, where the documentation lives and who runs this server. */
 export function HelpPage() {
@@ -113,7 +152,16 @@ export function HelpPage() {
     queryFn: () => getCredits(workspace.id),
     enabled: workspace.permissions.includes('credits.view'),
   });
-  const billingContact = credits.data?.payments.supportContact ?? null;
+  const billingContact =
+    credits.data && credits.data.payments.mode !== 'off' ? credits.data.payments.supportContact : null;
+  const aiOffered = useAiOffered(workspace) === true;
+  const guides = [...GUIDES, aiOffered ? AI_GUIDE : WRITING_GUIDE];
+  const docs = aiOffered
+    ? DOC_LINKS
+    : DOC_LINKS.filter(([, path]) => path !== 'docs/credits-and-payments.md').map(([title, path]): [string, string] => [
+        path === 'docs/ai-and-results.md' ? 'Results' : title,
+        path,
+      ]);
   const operatorContact = useOperatorContact();
   return (
     <div className="stack sec-narrow sec-help">
@@ -126,7 +174,7 @@ export function HelpPage() {
         </div>
       </header>
       <ul className="sec-guides" aria-label="Guides">
-        {GUIDES.map((g) => {
+        {guides.map((g) => {
           const Icon = g.icon;
           return (
             <li key={g.title} className="sec-guide">
@@ -164,7 +212,7 @@ export function HelpPage() {
           <BookIcon aria-hidden className="inline-icon" /> Documentation
         </h2>
         <ul className="sec-docs">
-          {DOC_LINKS.map(([title, path]) => (
+          {docs.map(([title, path]) => (
             <li key={path}>
               <a href={`${DOCS}/${path}`} rel="noopener noreferrer" target="_blank" className="sec-doc">
                 <span className="sec-doc__title">{title}</span>

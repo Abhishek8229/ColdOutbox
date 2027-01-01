@@ -42,9 +42,9 @@ const RULES: [string, string, boolean?][] = [
 ];
 
 const STEPS: [string, string, string][] = [
-  ['01', 'Connect inboxes', 'Google Workspace or Microsoft 365, each with its own permission.'],
+  ['01', 'Connect inboxes', 'Google Workspace or Microsoft 365, with separate permissions to read and to send.'],
   ['02', 'Load leads', 'CSV or Excel. Match columns, review repeats and exclusions.'],
-  ['03', 'Launch a campaign', 'Simulate first. Approve the exact drafts. Confirm the count.'],
+  ['03', 'Launch a campaign', 'Approve the exact drafts. Review the checks. Confirm the count.'],
 ];
 
 function useTitle() {
@@ -276,7 +276,10 @@ export function LandingPage() {
           <div className="lp-wrap">
             <div className="lp-head">
               <h2 id="how-title">Three steps, in your control</h2>
-              <p>Importing schedules nothing. Nothing sends until you approve and confirm.</p>
+              <p>
+                Importing schedules nothing. After you approve and confirm, mail goes out from your own mailboxes within
+                daily limits, and replies come back to one inbox.
+              </p>
             </div>
             <ol className="ruler">
               {STEPS.map(([num, title, text]) => (
@@ -319,7 +322,7 @@ export function LandingPage() {
         <section id="pricing" className="lp-section lp-section--paper" aria-labelledby="pricing-title">
           <div className="lp-wrap lp-split">
             <div className="lp-price">
-              <h2 id="pricing-title">Free by hand. AI if you want it.</h2>
+              <h2 id="pricing-title">Free by hand. Bring your own AI tool.</h2>
               <ul className="lp-price__list">
                 <li>
                   <CheckIcon aria-hidden />
@@ -337,13 +340,14 @@ export function LandingPage() {
                 <li>
                   <CheckIcon aria-hidden />
                   <span>
-                    <strong>Built-in AI drafting:</strong> optional, only where the operator of a server turns it on.
+                    <strong>Built-in AI and payments:</strong> not offered on the hosted service. ColdOutbox takes no
+                    payment.
                   </span>
                 </li>
               </ul>
               <p className="lp-price__fine">
-                You still provide mailboxes and, if you host it yourself, a server. Sending is switched off on the
-                hosted service for now, so a campaign cannot be launched there yet.
+                You provide Google Workspace or Microsoft 365 mailboxes and, if you host it yourself, a server. Email
+                only people you have permission to email, and follow Google’s and Microsoft’s rules.
               </p>
             </div>
             <Planner />

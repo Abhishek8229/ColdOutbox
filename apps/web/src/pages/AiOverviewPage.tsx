@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, Navigate } from 'react-router';
 import type { Permission } from '@coldoutbox/core';
+import { useAiOffered } from '../components/ai-offered.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
-import { useDocumentTitle } from '../components/common.tsx';
+import { SkeletonRows, useDocumentTitle } from '../components/common.tsx';
 import {
   ArrowRightIcon,
   BanIcon,
@@ -93,7 +94,15 @@ interface Turn {
   match: Suggestion | undefined;
 }
 
+/** Reachable only while the server offers built-in AI; otherwise it leads to the workspace home. */
 export function AiOverviewPage() {
+  const { workspace } = useWorkspaceOutlet();
+  const offered = useAiOffered(workspace);
+  if (offered === null) return <SkeletonRows rows={4} label="Loading" />;
+  return offered ? <Overview /> : <Navigate to={`/w/${workspace.id}`} replace />;
+}
+
+function Overview() {
   const { workspace } = useWorkspaceOutlet();
   useDocumentTitle(`AI Overview · ${workspace.name}`);
   const [text, setText] = useState('');
@@ -122,7 +131,7 @@ export function AiOverviewPage() {
       <header className="ai-overview__head">
         <p className="ai-overview__status">
           <span className="ai-overview__dot" aria-hidden="true" />
-          Preview: answers are not connected yet
+          Answers are not available. Each question links to the screen with the recorded figure.
         </p>
         <h1>What do you want to know?</h1>
         <p className="ai-overview__lead">
@@ -189,7 +198,7 @@ export function AiOverviewPage() {
               <p className="ai-turn__question">{turn.question}</p>
               <div className="ai-turn__answer">
                 <p className="ai-turn__status">
-                  <InfoIcon aria-hidden /> AI Overview is not connected yet
+                  <InfoIcon aria-hidden /> AI Overview cannot answer questions
                 </p>
                 <p>
                   No answer was generated and your question was not sent anywhere. It stays in this tab until you leave.

@@ -38,7 +38,6 @@ import {
   searchAudienceLeads,
   setApprovalMode,
   setCampaignArchived,
-  simulateCampaign,
   updateAudience,
 } from '../api.ts';
 import { useWorkspaceOutlet } from '../components/AppShell.tsx';
@@ -46,7 +45,6 @@ import {
   DraftDrawer,
   EligibilityBadge,
   Findings,
-  ForecastView,
   Pager,
   ReasonBadges,
   StateBadge,
@@ -70,7 +68,8 @@ import {
   SingleMailboxSchedule,
 } from '../components/schedule-forms.tsx';
 import { SenderDistribution } from '../components/sender-distribution.tsx';
-import { PlanningCapacityFields, PlanningNotice, usePlanningCapacity } from '../components/planning.tsx';
+import { PlanningNotice } from '../components/planning.tsx';
+import { useAiOffered } from '../components/ai-offered.ts';
 import { InlineIssues, focusField } from '../components/draft-problems.tsx';
 
 const SECTION_HELP: Record<BuilderSection, string> = {
@@ -81,7 +80,7 @@ const SECTION_HELP: Record<BuilderSection, string> = {
   writing:
     'Optional: allow AI-written drafts from chosen facts and samples, and research the companies in the audience.',
   schedule: 'Choose when messages may go out and the limits they must respect.',
-  review: 'See who is eligible, held or blocked and why, record permission evidence, and simulate the workload.',
+  review: 'See who is eligible, held or blocked and why, record permission evidence and approve the drafts.',
 };
 
 /**
@@ -91,6 +90,8 @@ const SECTION_HELP: Record<BuilderSection, string> = {
  */
 export function CampaignBuilderPage() {
   const { workspace } = useWorkspaceOutlet();
+  // Without built-in AI, the optional step offers company research only.
+  const researchOnly = useAiOffered(workspace) === false;
   const { campaignId = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const client = useQueryClient();
@@ -284,7 +285,7 @@ export function CampaignBuilderPage() {
         </header>
       </div>
       <p className="notice">{d.sending.explanation}</p>
-      {d.planning ? <PlanningNotice /> : null}
+      {d.planning ? <PlanningNotice workspaceId={workspace.id} /> : null}
       {!canEdit ? (
         <p className="notice">
           {d.status === 'archived'
@@ -325,13 +326,15 @@ export function CampaignBuilderPage() {
                       {state === 'done' ? <CheckIcon /> : i + 1}
                     </span>
                     <span>
-                      {BUILDER_SECTION_LABELS[s]}
+                      {s === 'writing' && researchOnly ? 'Company research' : BUILDER_SECTION_LABELS[s]}
                       <span className="cell-sub">
                         {s === 'review'
-                          ? 'Checks, permission, simulation'
+                          ? 'Checks, permission, approval'
                           : s === 'writing'
                             ? writing
-                              ? 'AI settings and research'
+                              ? researchOnly
+                                ? 'Optional'
+                                : 'AI settings and research'
                               : settings.ai || settings.research
                                 ? 'On'
                                 : 'Optional, off'
@@ -351,7 +354,8 @@ export function CampaignBuilderPage() {
           <div key={section} className="builder__body">
             <div className="card__head">
               <h2 id="section-title" className="card__title">
-                {index + 1}. {BUILDER_SECTION_LABELS[section]}
+                {index + 1}.{' '}
+                {section === 'writing' && researchOnly ? 'Company research' : BUILDER_SECTION_LABELS[section]}
               </h2>
               {dirty ? <Badge tone="warn">Unsaved changes</Badge> : null}
             </div>
@@ -360,7 +364,9 @@ export function CampaignBuilderPage() {
                 ? 'Choose a structure and follow-ups, then prepare each person’s own emails here.'
                 : writing && section === 'writing'
                   ? 'Lead fields, writing samples and company research for the built-in AI writer.'
-                  : SECTION_HELP[section]}
+                  : section === 'writing' && researchOnly
+                    ? 'Optional: research the companies in the audience from public pages you name.'
+                    : SECTION_HELP[section]}
             </p>
             {heldText ? (
               <p ref={blockedRef} className="notice notice--warn writer-blocked" role="alert" tabIndex={-1}>
@@ -1150,8 +1156,7 @@ function SendersSection({
       <p className="empty-state empty-state--inline">
         No mailbox is connected yet, and you can carry on without one: sender fields show as [Your name] until a mailbox
         is chosen. Connect Google Workspace or Microsoft 365 mailboxes under{' '}
-        <Link to={`/w/${workspaceId}/mailboxes`}>Mailboxes</Link>, or start the local mailbox simulator to try this with
-        simulated accounts.
+        <Link to={`/w/${workspaceId}/mailboxes`}>Mailboxes</Link> before you launch.
       </p>
     );
   }
@@ -1193,7 +1198,6 @@ function SendersSection({
                   ) : (
                     <Badge tone="down">Not connected</Badge>
                   )}{' '}
-                  {m.simulated ? <Badge tone="info">Simulated</Badge> : null}{' '}
                   {m.held ? <Badge tone="down">Mailbox on hold</Badge> : null}{' '}
                   {m.domainHeld ? <Badge tone="down">Domain on hold</Badge> : null}{' '}
                   {m.signInAccount ? <Badge tone="warn">Also a sign-in account</Badge> : null}
@@ -1630,8 +1634,8 @@ function ScheduleSection({
       ) : null}
       {detail.planning ? (
         <p className="notice">
-          Planning without a mailbox. Set your days, hours and limits here, then preview completion with assumed
-          capacity under Checks and approval, Simulation.
+          Planning without a mailbox. Set your days, hours and limits here. To launch, connect a mailbox under{' '}
+          <Link to={`/w/${detail.workspaceId}/mailboxes`}>Mailboxes</Link>.
         </p>
       ) : null}
       <ScheduleSenders detail={detail} settings={settings} onChangeSenders={onChangeSenders} />
@@ -1641,7 +1645,7 @@ function ScheduleSection({
   );
 }
 // ---------------------------------------------------------------------------
-// 6. Checks, permission evidence, approval and simulation
+// 6. Checks, permission evidence and approval
 // ---------------------------------------------------------------------------
 
 const STATUS_FILTERS: { value: string; label: string }[] = [
@@ -1663,14 +1667,9 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
   const [reason, setReason] = useState('');
   const [page, setPage] = useState(1);
   const [lead, setLead] = useState<string | null>(null);
-  const [scope, setScope] = useState<'eligible' | 'approved'>('eligible');
   const recipients = useQuery({
     queryKey: [...base, 'recipients', status, reason, page],
     queryFn: () => getRecipients(workspaceId, detail.id, { status, reason, page }),
-  });
-  const [capacity, setCapacity] = usePlanningCapacity(detail.settings.limits.mailboxDaily);
-  const simulation = useMutation({
-    mutationFn: () => simulateCampaign(workspaceId, detail.id, scope, detail.planning ? capacity : undefined),
   });
   const refresh = () => {
     void client.invalidateQueries({ queryKey: base });
@@ -1838,8 +1837,8 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
 
           <h3 className="subhead">Sending readiness</h3>
           <dl className="tally" aria-label="Readiness">
-            <Tally label="Ready in a simulation" value={c.readiness.simulatedReady} tone="ok" />
-            <Tally label="Ready to send for real" value={c.readiness.realReady} />
+            <Tally label="Eligible and fully approved" value={c.readiness.approvedReady} tone="ok" />
+            <Tally label="Ready to send" value={c.readiness.realReady} />
           </dl>
           <ul className="plain-list faint">
             {c.readiness.realReasons.map((r) => (
@@ -1868,7 +1867,6 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
                     <td>
                       <span className="badges">
                         {m.connected ? <Badge tone="ok">Connected</Badge> : <Badge tone="down">Not connected</Badge>}
-                        {m.simulated ? <Badge tone="info">Simulated</Badge> : null}
                         {m.held ? <Badge tone="down">On hold</Badge> : null}
                         {m.domainHeld ? <Badge tone="down">Domain on hold</Badge> : null}
                         {m.canSend ? null : <Badge tone="muted">Reading only</Badge>}
@@ -1990,57 +1988,6 @@ function ReviewSection({ detail, onChanged }: { detail: CampaignDetail; onChange
           />
         </>
       )}
-
-      <h3 className="subhead">Simulation</h3>
-      <p className="faint">
-        A worst-case forecast: everyone eligible gets every planned step and nobody replies. It reads the campaign only;
-        the database refuses any write while it runs.
-      </p>
-      {detail.planning ? <PlanningCapacityFields value={capacity} onChange={setCapacity} /> : null}
-      {detail.settings.schedule.startDate ? null : (
-        <p className="notice notice--warn">
-          No start date is set, so a simulation cannot plan any sending day. Choose one under Schedule and limits.
-        </p>
-      )}
-      <div className="filters-row">
-        <fieldset className="segmented">
-          <legend className="visually-hidden">Who to include</legend>
-          <label>
-            <input
-              type="radio"
-              name="scope"
-              checked={scope === 'eligible'}
-              onChange={() => {
-                setScope('eligible');
-              }}
-            />{' '}
-            Everyone eligible with complete drafts
-          </label>
-          <label>
-            <input
-              type="radio"
-              name="scope"
-              checked={scope === 'approved'}
-              onChange={() => {
-                setScope('approved');
-              }}
-            />{' '}
-            Only fully approved people
-          </label>
-        </fieldset>
-        <button
-          type="button"
-          className="btn btn--primary"
-          disabled={simulation.isPending}
-          onClick={() => {
-            simulation.mutate();
-          }}
-        >
-          {simulation.isPending ? 'Simulating…' : 'Run simulation'}
-        </button>
-      </div>
-      {simulation.isError ? <ErrorNotice error={simulation.error} /> : null}
-      {simulation.data ? <ForecastView result={simulation.data} /> : null}
 
       <DraftDrawer
         workspaceId={workspaceId}

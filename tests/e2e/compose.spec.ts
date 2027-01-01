@@ -136,7 +136,7 @@ test('compose, drafts, preview, schedule and scheduled emails @desktop-only', as
   const panel = page.getByRole('region', { name: 'Sending mailboxes' });
   await expect(panel.getByRole('group', { name: 'alpha.test' })).toBeVisible();
   await expect(panel.getByRole('group', { name: 'bravo.test' })).toBeVisible();
-  await expect(panel.getByText('Simulated').first()).toBeVisible();
+  await expect(panel.getByText('Simulated')).toHaveCount(0);
   await expect(panel.locator('.from-picker__search svg')).toHaveCount(1);
   const email = panel.locator('.from-picker__item-email').first();
   expect(await email.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);

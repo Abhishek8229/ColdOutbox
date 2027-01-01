@@ -129,11 +129,13 @@ const SIMULATED_SETTINGS = [
   'HOSTED_AI',
   'PAYMENTS',
   'POSTMASTER_TOOLS',
+  'WEBSITE_ANALYTICS',
 ] as const;
 
 /**
- * S09: production refuses every simulated provider and fixed test answer up
- * front, with the setting named, instead of failing later at start-up.
+ * S09: production refuses every simulated provider, fixed test answer and test
+ * sign-in key up front, with the setting named. Callers pass the raw
+ * environment, so a process refuses settings it does not use itself.
  */
 export function productionSafetyProblems(appEnv: AppEnv, config: Record<string, unknown>): string[] {
   if (appEnv !== 'production') return [];
@@ -142,5 +144,7 @@ export function productionSafetyProblems(appEnv: AppEnv, config: Record<string, 
   );
   if (config.DOMAIN_CHECKS === 'fixture')
     problems.push('DOMAIN_CHECKS: fixed test answers are for development and tests; production refuses them');
+  if (config.AUTH_TEST_IDP_KEYS)
+    problems.push('AUTH_TEST_IDP_KEYS: test sign-in keys are for automated tests; production refuses them');
   return problems;
 }

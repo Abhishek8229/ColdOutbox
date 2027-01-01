@@ -2031,7 +2031,11 @@ function ActiveFilters({ chips, onClear }: { chips: Chip[]; onClear: () => void 
 function DomainStatus({ facets }: { facets: LeadFacetsView }) {
   const d = facets.domains;
   if (!d.enabled) {
-    return <span className="domain-status faint">Domain checks are turned off on this server.</span>;
+    return (
+      <span className="domain-status faint">
+        Domain checks are turned off on this server. The server operator turns them on with DOMAIN_CHECKS=dns.
+      </span>
+    );
   }
   if (d.checkedDomains === 0 && d.dueDomains === 0) return null;
   const detail = `${d.lastCheckedAt ? `Last checked ${formatDate(d.lastCheckedAt)}. ` : ''}Checks look at domains only, never one mailbox.`;

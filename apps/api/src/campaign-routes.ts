@@ -34,19 +34,14 @@ import {
   revisionRequest,
   saveCampaignRequest,
   senderDistribution,
-  simulateRequest,
-  type PlanningCapacity,
-  simulationResult,
   type CampaignChecks,
   type CampaignDetail,
   type DecisionView,
   type DraftView,
   type PlanView,
-  type SimulationResult,
 } from '@coldoutbox/contracts';
 import {
   ADDABLE_CATEGORIES,
-  type GlobalForecastLimits,
   AI_DEFAULT_FIELDS,
   DEFAULT_PACING,
   APPROVAL_MODE_TEXT,
@@ -60,7 +55,6 @@ import {
   type OutreachCategory,
   ELIGIBILITY_TEXT,
   HOLD_REASONS_FOR_RECIPIENT,
-  LIMITING_TEXT,
   MAX_AUDIENCE,
   MISSING_LABEL,
   PERMISSION_BASIS_TEXT,
@@ -78,7 +72,6 @@ import {
   cleanLine,
   cleanNote,
   defaultSettings,
-  forecastCampaign,
   isPersonalGoogleAddress,
   normalizeSettings,
   plannedSteps,
@@ -96,8 +89,6 @@ import {
 } from '@coldoutbox/core';
 import {
   activeEnrollments,
-  globalLimitsForMailboxes,
-  workspaceDailyLimit,
   bumpChangeSeq,
   cancelOpenSteps,
   markCampaignDeleted,
@@ -175,7 +166,7 @@ import { workspaceParams } from './workspace-routes.ts';
 
 /**
  * S05 campaign routes: drafts, audiences, exact drafts, approvals, warning
- * acknowledgments, permission evidence, pre-launch checks and the forecast.
+ * acknowledgments, permission evidence and pre-launch checks.
  * Every route checks the role on the server and runs in one row security
  * transaction. Changes lock the campaign row, so a change and an approval
  * cannot interleave. Nothing here schedules, reserves or sends anything.
@@ -218,13 +209,14 @@ type StepParams = DraftParams & { step: SequenceStep };
 const PAGE_SIZE = 50;
 export type OutboundMode = 'off' | 'simulated' | 'live';
 
-/** Why real sending is or is not available on this server (S06: OUTBOUND_SENDING). */
+/** Why sending is or is not available on this server (S06: OUTBOUND_SENDING). */
 export function sendingExplanation(outbound: OutboundMode): string {
   if (outbound === 'off')
-    return 'Sending is turned off on this server (OUTBOUND_SENDING=off, the default). Campaigns can be prepared, reviewed, approved and simulated; nothing is scheduled or sent.';
+    return 'Sending is turned off on this server (OUTBOUND_SENDING=off). Campaigns can be prepared, reviewed and approved; nothing is scheduled or sent. The server owner turns sending on with OUTBOUND_SENDING=live and MAILBOX_PROVIDERS=live for the API and the worker (see docs/sending.md).';
+  // A test double, refused in production.
   if (outbound === 'simulated')
-    return 'Sending goes only to the local mailbox simulator (OUTBOUND_SENDING=simulated). No real email leaves this machine.';
-  return 'Sending is on (OUTBOUND_SENDING=live). Every message is checked again by the worker immediately before it goes out.';
+    return 'This server uses a local test double (OUTBOUND_SENDING=simulated). No real email leaves this machine.';
+  return 'Sending is on. Every message is checked again by the worker immediately before it goes out.';
 }
 
 const pageQuery = z.object({
@@ -467,7 +459,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
   let awaiting = 0;
   let rejected = 0;
   let needsAck = 0;
-  let simulatedReady = 0;
+  let approvedReady = 0;
   let realReady = 0;
   const perSender = new Map<number, number>();
   for (const r of evaluated) {
@@ -510,7 +502,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
     if (fullyApproved(r)) {
       fully += 1;
       if (r.eligibility.status === 'eligible') {
-        simulatedReady += 1;
+        approvedReady += 1;
         if (outbound !== 'off' && r.sender?.canSend && r.sender.status === 'connected') realReady += 1;
       }
     } else if (r.steps.some((s) => s.state === 'rejected')) rejected += 1;
@@ -518,7 +510,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
     else if (!incomplete && !notAllowed) awaiting += 1;
   }
   const realReasons: string[] = outbound === 'off' ? [sendingExplanation(outbound)] : [];
-  if (ctx.planning) realReasons.push('No mailbox is connected. An eligible mailbox is required to send.');
+  if (ctx.planning) realReasons.push('No mailbox is connected. Connect one under Mailboxes before you launch.');
   const selected = ctx.senders.filter((m) => m !== null);
   if (selected.some((m) => !m.canSend))
     realReasons.push(
@@ -567,7 +559,7 @@ function checksFor(ctx: CampaignContext, evaluated: EvaluatedRecipient[], outbou
       planApproved: ctx.campaign.approvalMode === 'campaign' ? ctx.approval.planApproved : null,
       byStep,
     },
-    readiness: { simulatedReady, realReady, realReasons },
+    readiness: { approvedReady, realReady, realReasons },
     senders: ctx.senderIds.map((id, i) => {
       const m = ctx.senders[i] ?? null;
       return {
@@ -2217,48 +2209,6 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
     },
   );
 
-  // -------------------------------------------------------------------------
-  // Simulation: read-only, enforced by the database
-  // -------------------------------------------------------------------------
-
-  app.post<{ Params: CampaignParams }>(
-    `${one}/simulate`,
-    {
-      preHandler: tools.requireSession,
-      config: { rateLimit: { max: 30, timeWindow: 60_000 } },
-      schema: {
-        params: campaignParams,
-        body: jsonInput(simulateRequest),
-        response: { 200: json(simulationResult), ...errors },
-      },
-    },
-    async (request) => {
-      const input = simulateRequest.parse(request.body ?? {});
-      const scope = input.scope ?? 'eligible';
-      return tools.inWorkspace(request, request.params.workspaceId, 'campaigns.view', async (tx, access) => {
-        // From here on the transaction cannot write anything: no job, reservation, counter or record.
-        await readOnlyFromHere(tx);
-        const campaign = await loadCampaign(tx, access, request.params.campaignId);
-        const ctx = await loadContext(tx, campaign);
-        const evaluated = await evaluate(tx, ctx);
-        // The simulation meets the workspace's global limits too (reads only).
-        const limits = {
-          workspaceDaily: await workspaceDailyLimit(tx, access.workspaceId),
-          globalLimits: await globalLimitsForMailboxes(
-            tx,
-            access.workspaceId,
-            ctx.senderIds.map((id, i) => ({
-              id,
-              email: ctx.senders[i]?.email ?? '',
-              domain: ctx.senders[i]?.domain ?? '',
-            })),
-          ),
-        };
-        return simulate(ctx, evaluated, scope, outbound, limits, input.planning);
-      });
-    },
-  );
-
   // Every campaign's approval work at a glance.
   app.get<{ Params: { workspaceId: string }; Querystring: { campaign?: string } }>(
     `${API_PREFIX}/workspaces/:workspaceId/approvals`,
@@ -2306,96 +2256,3 @@ export function registerCampaignRoutes(app: ApiApp, deps: { tools: SessionTools;
 const LABELS: Record<string, string> = Object.fromEntries(
   Object.entries(QUALITY_TEXT).map(([code, text]) => [code, text.label]),
 );
-
-/** The forecast for eligible people with complete drafts (or only fully approved ones). Pure; nothing is written. */
-export function simulate(
-  ctx: CampaignContext,
-  evaluated: EvaluatedRecipient[],
-  scope: 'eligible' | 'approved',
-  outbound: OutboundMode = 'off',
-  limits?: { workspaceDaily: number; globalLimits: GlobalForecastLimits },
-  assumed?: PlanningCapacity,
-): SimulationResult {
-  const usable = (r: EvaluatedRecipient) =>
-    r.eligibility.status === 'eligible' &&
-    r.steps.every((s) => s.state !== 'needs_details' && s.state !== 'not_allowed' && s.state !== 'rejected') &&
-    (scope === 'eligible' || fullyApproved(r));
-  const included = evaluated.filter(usable);
-  // With no mailbox connected, people are shared between assumed mailboxes on one assumed domain. The
-  // campaign's own limits still apply: an assumption can lower the daily number, never raise it.
-  const planning = ctx.planning
-    ? (assumed ?? { mailboxes: 1, perMailboxDaily: ctx.settings.limits.mailboxDaily })
-    : null;
-  const mailboxes = planning
-    ? Array.from({ length: planning.mailboxes }, (_, i) => ({
-        id: `planning-${String(i + 1)}`,
-        email: `Assumed mailbox ${String(i + 1)}`,
-        domain: 'assumed domain',
-      }))
-    : ctx.senderIds.map((id, i) => {
-        const m = ctx.senders[i] ?? null;
-        return { id, email: m?.email ?? 'Removed mailbox', domain: m?.domain ?? 'unknown' };
-      });
-  const forecast = forecastCampaign({
-    settings: planning
-      ? {
-          ...ctx.settings,
-          limits: {
-            ...ctx.settings.limits,
-            mailboxDaily: Math.min(ctx.settings.limits.mailboxDaily, planning.perMailboxDaily),
-          },
-        }
-      : ctx.settings,
-    recipients: included.map((r, i) => ({
-      mailbox: planning ? i % planning.mailboxes : r.senderIndex,
-      company: r.row.personal ? null : r.row.companyGroup,
-    })),
-    mailboxes,
-    now: Date.now(),
-    ...(limits ?? {}),
-  });
-  const realReasons: string[] = [sendingExplanation(outbound)];
-  if (planning)
-    realReasons.push('No mailbox is connected. Connect an eligible mailbox and approve the drafts again to send.');
-  if (ctx.senders.some((m) => m && !m.canSend))
-    realReasons.push('Some selected mailboxes have read-only access. An owner can choose Allow sending first.');
-  if (ctx.senders.some((m) => m?.simulated))
-    realReasons.push('Some selected mailboxes are local simulations, not real accounts.');
-  return {
-    simulated: true,
-    generatedAt: new Date().toISOString(),
-    scope,
-    timeZone: ctx.settings.schedule.timeZone,
-    audience: {
-      unique: evaluated.length,
-      eligible: evaluated.filter((r) => r.eligibility.status === 'eligible').length,
-      held: evaluated.filter((r) => r.eligibility.status === 'held').length,
-      blocked: evaluated.filter((r) => r.eligibility.status === 'blocked').length,
-      awaitingApproval: evaluated.filter(
-        (r) =>
-          r.eligibility.status !== 'blocked' && !fullyApproved(r) && r.steps.every((s) => s.state !== 'needs_details'),
-      ).length,
-      approved: evaluated.filter((r) => r.eligibility.status !== 'blocked' && fullyApproved(r)).length,
-      missingDetails: evaluated.filter(
-        (r) => r.eligibility.status !== 'blocked' && r.steps.some((s) => s.state === 'needs_details'),
-      ).length,
-      included: included.length,
-    },
-    forecast: {
-      ...forecast,
-      nextEligibleAt: forecast.nextEligibleAt === null ? null : new Date(forecast.nextEligibleAt).toISOString(),
-      unfitted: forecast.unfittedRecipients
-        .slice(0, 50)
-        .map((i) => included[i])
-        .filter((r): r is EvaluatedRecipient => r !== undefined)
-        .map((r) => ({ leadId: r.row.leadId, email: r.row.email })),
-      limiting: forecast.limiting.map((l) => ({ ...l, text: LIMITING_TEXT[l.factor] })),
-    },
-    realReadiness: {
-      ready: outbound !== 'off' && ctx.senders.some((m) => m?.canSend && m.status === 'connected'),
-      reasons: realReasons,
-    },
-    planning,
-    effects: { emailsSent: 0, jobsCreated: 0, capacityReserved: 0, aiUnitsUsed: 0, countersChanged: 0 },
-  };
-}

@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import type { SequenceStep } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine, genuineMailbox } from './context.ts';
 
 /**
  * Campaign results (1.55, 1.06, 2.12) counted from recorded events only:
@@ -33,9 +34,9 @@ const n = (v: unknown): number => (typeof v === 'number' ? v : Number(v ?? 0));
  * Recycle Bin). Each campaign step of a person then counts once, as it is now.
  */
 const current = (alias: 'i' | 'x' | 'y') =>
-  sql.raw(
+  sql`${genuine(sql.raw(`${alias}.simulated`))} and ${sql.raw(
     `not exists (select 1 from coldoutbox.send_intents rep where rep.workspace_id = ${alias}.workspace_id and rep.replaces_intent_id = ${alias}.id)`,
-  );
+  )}`;
 
 /** The scope's initial intents (one per person and campaign), as a CTE body. */
 function initialScope(s: ResultsScope): SQL {
@@ -83,10 +84,10 @@ function evidenceFor(s: ResultsScope, people: SQL): SQL {
                 join coldoutbox.leads l on l.workspace_id = m.workspace_id and l.id = a.lead_id
                where m.workspace_id = ${s.workspaceId} and m.direction = 'inbound' and m.auto_kind is null
                  and m.removed_at is null and m.received_at >= a.submitted_at - interval '1 minute'
-                 and ${fromThisSend(s)}
+                 and ${genuineMailbox(sql`m.mailbox_id`)} and ${fromThisSend(s)}
              ) as replied_at,
              exists (select 1 from coldoutbox.recipient_events re
-               where re.workspace_id = ${s.workspaceId} and re.recipient_hash = a.email_hash
+               where re.workspace_id = ${s.workspaceId} and re.recipient_hash = a.email_hash and ${genuineMailbox(sql`re.mailbox_id`)}
                  and re.kind = 'delivery_failure' and re.category = 'permanent'
                  and re.occurred_at >= a.submitted_at - interval '1 minute') as bounced,
              exists (select 1 from coldoutbox.mail_messages m
@@ -94,7 +95,7 @@ function evidenceFor(s: ResultsScope, people: SQL): SQL {
                where m.workspace_id = ${s.workspaceId} and m.direction = 'inbound'
                  and m.auto_kind in ('out_of_office', 'auto_reply') and m.removed_at is null
                  and m.received_at >= a.submitted_at - interval '1 minute'
-                 and ${fromThisSend(s)}
+                 and ${genuineMailbox(sql`m.mailbox_id`)} and ${fromThisSend(s)}
              ) as automatic,
              exists (select 1 from coldoutbox.suppressions su
                where su.workspace_id = ${s.workspaceId} and su.email_hash = a.email_hash
@@ -490,7 +491,7 @@ export async function mailboxActivity(
         from coldoutbox.send_attempts a
         join coldoutbox.send_intents i on i.workspace_id = a.workspace_id and i.id = a.intent_id
        where a.workspace_id = ${input.workspaceId} and a.finished_at >= ${input.from}::timestamptz
-         and a.finished_at < ${input.to}::timestamptz
+         and a.finished_at < ${input.to}::timestamptz and ${genuine(sql`i.simulated`)}
     ),
     inb as (
       select m.mailbox_id, m.auto_kind,
@@ -499,9 +500,10 @@ export async function mailboxActivity(
         from coldoutbox.mail_messages m
        where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.removed_at is null
          and m.received_at >= ${input.from}::timestamptz and m.received_at < ${input.to}::timestamptz
+         and ${genuineMailbox(sql`m.mailbox_id`)}
     ),
     ids as (
-      select id as mailbox_id from coldoutbox.mailboxes where workspace_id = ${input.workspaceId}
+      select id as mailbox_id from coldoutbox.mailboxes where workspace_id = ${input.workspaceId} and ${genuine(sql`simulated`)}
       union select distinct mailbox_id from att
     )
     select q.mailbox_id, coalesce(mb.email, (select max(sender_email) from att where att.mailbox_id = q.mailbox_id), 'Removed mailbox') as email,
@@ -561,7 +563,7 @@ export async function activityByDay(
         from coldoutbox.send_attempts a
         join coldoutbox.send_intents i on i.workspace_id = a.workspace_id and i.id = a.intent_id
        where a.workspace_id = ${input.workspaceId} and a.finished_at >= ${input.from}::timestamptz
-         and a.finished_at < ${input.to}::timestamptz ${sentFrom}
+         and a.finished_at < ${input.to}::timestamptz ${sentFrom} and ${genuine(sql`i.simulated`)}
        group by 1
     ),
     inb as (
@@ -572,6 +574,7 @@ export async function activityByDay(
         from coldoutbox.mail_messages m
        where m.workspace_id = ${input.workspaceId} and m.direction = 'inbound' and m.removed_at is null
          and m.received_at >= ${input.from}::timestamptz and m.received_at < ${input.to}::timestamptz ${receivedBy}
+         and ${genuineMailbox(sql`m.mailbox_id`)}
        group by 1
     )
     select coalesce(att.day, inb.day)::text as day, coalesce(att.accepted, 0) as accepted,

@@ -2,7 +2,7 @@
 
 S08 adds hosted AI drafts paid with ColdOutbox drafting units, the free trial (TRY), the operator's budget protection (BUD), one-time purchases (PAY) and the remaining personal-key rules (KEY). Requirements are in [PRD.md](../PRD.md) and the design in [ARCHITECTURE.md](../ARCHITECTURE.md#ai-and-credits).
 
-**Everything here is off by default.** Writing by hand, editing, pasting text from another tool and using the workspace's own Wiro key never need a trial, a unit or a payment. Nothing in S08 was tested against a live Wiro account, a live Razorpay account or real money.
+**Everything here is off by default, and off on the hosted service.** Writing by hand, editing, pasting text from another tool and using the workspace's own Wiro key never need a trial, a unit or a payment. Nothing in S08 was tested against a live Wiro account, a live Razorpay account or real money.
 
 **Superseded in part (final revamp, after S10).** The owner is discontinuing the hosted AI monetization model, and the purchasing interface was removed on purpose together with the standalone **Writing and AI** page. In the browser:
 

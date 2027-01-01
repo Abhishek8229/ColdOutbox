@@ -168,7 +168,7 @@ export function loadApiConfig(env: Record<string, string | undefined>) {
   const config = parseEnv(apiEnvShape, env, {
     refine: (c) => {
       const problems = databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL });
-      problems.push(...productionSafetyProblems(c.APP_ENV, c));
+      problems.push(...productionSafetyProblems(c.APP_ENV, env));
       problems.push(...mailboxConfigProblems(c, c.APP_ENV));
       problems.push(...blocklistConfigProblems(c, c.APP_ENV));
       problems.push(...aiConfigProblems(c, c.APP_ENV));

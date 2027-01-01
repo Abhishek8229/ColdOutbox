@@ -1,5 +1,7 @@
 # Provider feasibility (S01)
 
+**Update (owner decision, 1 January 2027).** The hosted service at <https://coldoutbox.abhishekt.dev> now connects real Google Workspace and Microsoft 365 mailboxes and sends real email, after an explicit user launch. Google verification of the restricted Gmail scopes for public users is not confirmed. Self-hosters must register their own apps, and Google or Microsoft may require verification or admin consent. The record below is unchanged research; its build statuses and "stays simulated" notes describe 2026-12-19.
+
 This is a research record dated 2026-12-19 for stage S01 of the [build sequence](../ARCHITECTURE.md#build-sequence). No mailbox is connected and no provider account was signed in to while writing it. Nothing here authorizes live access, real mail, spending or a cloud setting change. Every statement comes from an official page fetched on 2026-12-19 and listed in [Sources](#sources) by its ID, for example (G2). Text marked **Inference** is our reading, not a provider statement. Provider rules, limits and prices change. Recheck every item before S03 starts and again before the S09 release rehearsal.
 
 Related product rules: PUB in [PRD section 3](../PRD.md#3-decisions-made-after-the-feature-review), [Identity and boundaries between customers](../ARCHITECTURE.md#identity-and-boundaries-between-customers) and [Provider connections](../ARCHITECTURE.md#provider-connections).

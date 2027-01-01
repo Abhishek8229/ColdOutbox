@@ -151,7 +151,7 @@ export const DISPATCH_REASON_TEXT: Record<DispatchHoldReason | DispatchCancelRea
     'The recorded permission is past its review date. Open it in Compose, review it and confirm it again.',
   safety_pause: 'The campaign was paused by a safety rule and needs review.',
   send_unavailable: 'The provider could not be reached several times before submission. Nothing was sent.',
-  mailbox_mode_mismatch: 'The mailbox does not match this server’s sending mode (simulated or live).',
+  mailbox_mode_mismatch: 'The mailbox does not match this server’s sending mode.',
   not_authorized: 'The person who asked for this message no longer has permission to send it.',
   test_address_not_allowed: 'The address is not on the workspace’s list of authorized test addresses.',
   do_not_contact: 'The address is on the do-not-contact list.',

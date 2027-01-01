@@ -94,7 +94,6 @@ import {
   recipientPage,
   recordPermissionResult,
   senderDistribution,
-  simulationResult,
   scheduleLoad,
   type AudienceUpdateRequest,
   type SaveCampaignRequest,
@@ -134,7 +133,6 @@ import {
   type AnalyticsConnectRequest,
   type AttributionRequest,
   type AudienceSourceInput,
-  type PlanningCapacity,
   aiProgress,
   applyStructureResult,
   externalBatchDetail,
@@ -649,7 +647,7 @@ export const getCompany = (workspaceId: string, key: string) =>
 export const holdCompany = (workspaceId: string, key: string, note: string) =>
   request(`/workspaces/${workspaceId}/company/holds`, companyDetail, { method: 'POST', body: json({ key, note }) });
 
-// Campaigns, approvals and simulation (S05). Nothing here sends.
+// Campaigns and approvals (S05). Nothing here sends.
 export const listCampaigns = (workspaceId: string) => request(`/workspaces/${workspaceId}/campaigns`, campaignList);
 export const createCampaign = (
   workspaceId: string,
@@ -792,16 +790,6 @@ export const withdrawPermission = (workspaceId: string, campaignId: string, lead
   request(`/workspaces/${workspaceId}/campaigns/${campaignId}/drafts/${leadId}/permission/withdraw`, draftView, {
     method: 'POST',
     body: json({ note }),
-  });
-export const simulateCampaign = (
-  workspaceId: string,
-  campaignId: string,
-  scope: 'eligible' | 'approved',
-  planning?: PlanningCapacity,
-) =>
-  request(`/workspaces/${workspaceId}/campaigns/${campaignId}/simulate`, simulationResult, {
-    method: 'POST',
-    body: json({ scope, planning }),
   });
 /** What the schedule preview plans from (eligible people by mailbox, other campaigns' work). Reads only. */
 export const getScheduleLoad = (workspaceId: string, campaignId: string, timeZone: string) =>

@@ -105,8 +105,8 @@ const notConfigured = (settings: PostmasterSettings) =>
   new AppError(
     'postmaster_unavailable',
     settings.mode === 'off'
-      ? 'Google Postmaster Tools is not turned on for this ColdOutbox server.'
-      : 'Google Postmaster Tools is turned on for this server but not fully configured. The server operator needs to add its Google client and encryption keys.',
+      ? 'Google Postmaster Tools is not turned on for this ColdOutbox server. The operator sets POSTMASTER_TOOLS=live with its Google client and the token keys.'
+      : 'Google Postmaster Tools is turned on but not set up yet, so nothing is connected. The operator adds POSTMASTER_GOOGLE_CLIENT_ID and POSTMASTER_GOOGLE_CLIENT_SECRET (a client of its own) and the token keys (MAILBOX_TOKEN_KEYS and MAILBOX_TOKEN_KEY_ID); ops doctor lists what is missing.',
     409,
   );
 

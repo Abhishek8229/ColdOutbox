@@ -36,7 +36,7 @@ const SECRET_SETTINGS = [
   'RAZORPAY_WEBHOOK_SECRET',
 ];
 /** Operational tables without customer data; every other table must have forced row security. */
-const OPERATIONAL_TABLES = new Set(['service_heartbeats', 'diagnostic_runs']);
+const OPERATIONAL_TABLES = new Set(['service_heartbeats', 'diagnostic_runs', 'sending_server_mode']);
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const fromSource = import.meta.url.endsWith('.ts');
@@ -114,18 +114,53 @@ function productionChecks(env: NodeJS.ProcessEnv): Finding[] {
   return out;
 }
 
-function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
-  const mode = (key: string, fallback = 'off') => env[key] ?? fallback;
+function sendingFinding(outbound: string): Finding {
+  if (outbound === 'live')
+    return {
+      level: 'pass',
+      area: 'sending',
+      message:
+        'Sending: live. Real email goes through connected mailboxes, each under a daily limit a person chose. A workspace with mail waiting from before stays stopped until someone there resumes it.',
+    };
+  return {
+    level: 'info',
+    area: 'sending',
+    message: `Sending: ${outbound}. ${outbound === 'off' ? 'Nothing is launched or sent. To send, set MAILBOX_PROVIDERS=live and OUTBOUND_SENDING=live for the API and the worker, then restart them; nothing already waiting goes out until someone resumes it.' : 'Only the local simulator receives mail; no real email is sent.'}`,
+  };
+}
+
+function researchFinding(research: string): Finding {
+  if (research === 'live')
+    return {
+      level: 'pass',
+      area: 'research',
+      message:
+        'Company research: live. The worker reads one public https page a person names, with AI off too; it needs outbound HTTPS and DNS.',
+    };
+  return {
+    level: 'info',
+    area: 'research',
+    message:
+      research === 'off'
+        ? 'Company research: off. To turn it on, set COMPANY_RESEARCH=live for the API and the worker, then restart them. It needs no AI and no key.'
+        : `Company research: ${research}. Only fixed pages of reserved example domains are read.`,
+  };
+}
+
+export function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
+  const mode = (key: string, fallback = 'off') => env[key] || fallback;
   const out: Finding[] = [
     {
       level: 'info',
       area: 'mail',
-      message: `Mailbox connections: ${mode('MAILBOX_PROVIDERS')}. Sending: ${mode('OUTBOUND_SENDING')}.`,
+      message: `Mailbox connections: ${mode('MAILBOX_PROVIDERS')}.`,
     },
+    sendingFinding(mode('OUTBOUND_SENDING')),
+    researchFinding(mode('COMPANY_RESEARCH')),
     {
       level: 'info',
       area: 'optional',
-      message: `AI drafts ${mode('AI_DRAFTS')}, hosted AI ${mode('HOSTED_AI')}, trial ${mode('TRIAL_GRANTS')}, payments ${mode('PAYMENTS')}, research ${mode('COMPANY_RESEARCH')}, blocklists ${mode('BLOCKLIST_MONITOR')}, website analytics ${mode('WEBSITE_ANALYTICS')}. Manual work needs none of them.`,
+      message: `AI drafts ${mode('AI_DRAFTS')}, hosted AI ${mode('HOSTED_AI')}, trial ${mode('TRIAL_GRANTS')}, payments ${mode('PAYMENTS')}, blocklists ${mode('BLOCKLIST_MONITOR')}, website analytics ${mode('WEBSITE_ANALYTICS')}. Manual work needs none of them.`,
     },
   ];
   if (mode('OUTBOUND_SENDING') === 'live')
@@ -142,6 +177,7 @@ function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
       message: `Register these redirect URIs exactly: ${env.PUBLIC_ORIGIN}/api/v1/mailbox-oauth/google/callback and ${env.PUBLIC_ORIGIN}/api/v1/mailbox-oauth/microsoft/callback`,
     });
   // S10: Google Postmaster Tools, read-only and optional; missing settings leave it idle, never stop the server.
+  // The API and worker start normally and nothing connects until they are set.
   const postmaster = mode('POSTMASTER_TOOLS');
   if (postmaster === 'live' || postmaster === 'simulated') {
     const gaps = postmasterGaps({
@@ -155,14 +191,14 @@ function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
       ...gaps.map((message) => ({
         level: 'warn' as const,
         area: 'postmaster',
-        message: `Postmaster Tools is idle: ${message}`,
+        message: `Postmaster Tools is ${postmaster} but idle: ${message}. Set it for the API and the worker, then restart them.`,
       })),
     );
-    if (gaps.length === 0 && postmaster === 'live' && env.PUBLIC_ORIGIN)
+    if (gaps.length === 0)
       out.push({
-        level: 'info',
+        level: 'pass',
         area: 'postmaster',
-        message: `Postmaster Tools (read-only statistics) is on. Register this redirect URI exactly: ${env.PUBLIC_ORIGIN}/api/v1/postmaster-oauth/callback`,
+        message: `Postmaster Tools: ${postmaster} (read-only statistics). Register this redirect URI exactly: ${env.PUBLIC_ORIGIN ?? '<PUBLIC_ORIGIN>'}/api/v1/postmaster-oauth/callback`,
       });
     if (
       postmaster === 'live' &&
@@ -176,7 +212,12 @@ function capabilityFindings(env: NodeJS.ProcessEnv): Finding[] {
           'POSTMASTER_GOOGLE_CLIENT_ID is the mailbox client. Use a client of its own: with a shared client ColdOutbox cannot revoke a Postmaster authorization without also ending mailbox permissions.',
       });
   } else {
-    out.push({ level: 'info', area: 'postmaster', message: 'Postmaster Tools: off.' });
+    out.push({
+      level: 'info',
+      area: 'postmaster',
+      message:
+        'Postmaster Tools: off. To turn it on, set POSTMASTER_TOOLS=live with POSTMASTER_GOOGLE_CLIENT_ID, POSTMASTER_GOOGLE_CLIENT_SECRET (a Google client of its own) and the token keys.',
+    });
   }
   const identityIn = Object.entries(env)
     .filter(([, v]) => typeof v === 'string' && containsAgeIdentity(v))

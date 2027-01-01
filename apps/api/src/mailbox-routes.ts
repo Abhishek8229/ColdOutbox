@@ -60,7 +60,7 @@ import {
   type PgBoss,
 } from '@coldoutbox/db';
 import { isConsumerTenant, isMailProviderError, type MailProviders } from '@coldoutbox/providers';
-import { AppError, type MailboxSettings } from '@coldoutbox/runtime';
+import { AppError, genuineRecordsOnly, type MailboxSettings } from '@coldoutbox/runtime';
 import type { ApiApp } from './app.ts';
 import type { ApiConfig } from './config.ts';
 import { isSecretShape, newSecret, sha256Hex } from './security.ts';
@@ -102,9 +102,12 @@ const mailboxNotFound = () =>
 const mailboxesOff = () =>
   new AppError(
     'mailboxes_unavailable',
-    'Mailbox connections are not set up on this server. The operator needs to configure them first.',
+    'Mailbox connections are not set up on this server. The operator sets MAILBOX_PROVIDERS=live, the token keys (MAILBOX_TOKEN_KEYS and MAILBOX_TOKEN_KEY_ID) and a Google or Microsoft mailbox client ID and secret; ops doctor lists what is missing.',
     409,
   );
+
+const TEST_MAILBOX =
+  'This mailbox was made by the local test simulator and is not used here. Remove it, then connect a real mailbox.';
 
 const isUniqueViolation = (error: unknown): boolean =>
   (error as { cause?: { code?: string } }).cause?.code === '23505' || (error as { code?: string }).code === '23505';
@@ -142,8 +145,11 @@ function summary(
   access: { userId: string; role: WorkspaceAccess['role'] },
   readable: Set<string>,
   grants: Map<string, { userId: string; displayName: string; role: string; grantedAt: Date }[]>,
+  /** This server reports genuine records only. */
+  genuineOnly: boolean,
 ): MailboxSummary {
   const canRead = can(access.role, 'inbox.read') && readable.has(row.id);
+  const testOnly = genuineOnly && row.simulated;
   const connectedByYou = row.connectedBy === access.userId;
   const owner = can(access.role, 'mailboxes.manage');
   const problemCode =
@@ -161,9 +167,9 @@ function summary(
     aliases: row.aliases,
     status: row.status,
     statusReason: row.statusReason,
-    statusText: row.statusReason ? STATUS_REASON_TEXT[row.statusReason] : null,
+    statusText: testOnly ? TEST_MAILBOX : row.statusReason ? STATUS_REASON_TEXT[row.statusReason] : null,
     simulated: row.simulated,
-    canSend: grantsSend(row.grantedScopes),
+    canSend: !testOnly && grantsSend(row.grantedScopes),
     connectedBy: row.connectedByName,
     connectedByYou,
     connectedAt: row.connectedAt.toISOString(),
@@ -185,14 +191,15 @@ function summary(
         : null,
     },
     canRead,
-    activity: canRead
-      ? {
-          conversations: row.conversations,
-          inbound30: row.inbound30,
-          outbound30: row.outbound30,
-          lastMessageAt: iso(row.lastMessageAt),
-        }
-      : null,
+    activity:
+      canRead && !testOnly
+        ? {
+            conversations: row.conversations,
+            inbound30: row.inbound30,
+            outbound30: row.outbound30,
+            lastMessageAt: iso(row.lastMessageAt),
+          }
+        : null,
     access:
       connectedByYou || owner
         ? (grants.get(row.id) ?? []).map((g) => ({ ...g, grantedAt: g.grantedAt.toISOString() }))
@@ -253,7 +260,8 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
           access.workspaceId,
           rows.map((r) => r.id),
         );
-        const summaries = rows.map((r) => summary(r, access, readable, grants));
+        const genuineOnly = genuineRecordsOnly(config.APP_ENV, mail.settings.mode);
+        const summaries = rows.map((r) => summary(r, access, readable, grants, genuineOnly));
         const byDomain = new Map<string, MailboxSummary[]>();
         for (const s of summaries) byDomain.set(s.domain, [...(byDomain.get(s.domain) ?? []), s]);
         const domains: DomainGroup[] = [...byDomain.entries()].map(([domain, list]) => ({
@@ -467,7 +475,11 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
         if (attempt.reconnectMailboxId) {
           mailbox = await findMailbox(tx, attempt.workspaceId, attempt.reconnectMailboxId, { lock: true });
           if (!mailbox) return { result: 'failed' as const };
-          if (mailbox.provider !== provider || mailbox.providerAccountId !== account.providerAccountId)
+          if (
+            mailbox.provider !== provider ||
+            mailbox.providerAccountId !== account.providerAccountId ||
+            (mailbox.simulated && !identity.simulated)
+          )
             return { result: 'account_mismatch' as const, mailboxId: mailbox.id };
           reconnect = true;
         } else {
@@ -560,9 +572,11 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
       },
     );
     let revocation: 'revoked' | 'not_supported' | 'failed' | 'not_needed' = 'not_needed';
-    const oauth = mail.providers?.oauth[stopped.mailbox.provider];
+    // A test simulator's authorization is never sent to a real provider.
+    const testOnly = stopped.mailbox.simulated && mail.settings.mode !== 'simulated';
+    const oauth = testOnly ? undefined : mail.providers?.oauth[stopped.mailbox.provider];
     if (stopped.credential && oauth) revocation = await oauth.revoke(stopped.credential);
-    else if (stopped.credential) revocation = 'failed';
+    else if (stopped.credential && !testOnly) revocation = 'failed';
 
     await tools.inWorkspace(request, request.params.workspaceId, 'mailboxes.manage', async (tx, access) => {
       const actorName = request.auth?.session.displayName ?? 'Owner';
@@ -618,6 +632,8 @@ export function registerMailboxRoutes(app: ApiApp, deps: MailboxRouteDeps): void
         if (!mailbox) throw mailboxNotFound();
         const readable = await readableMailboxIds(tx, access.workspaceId, access.userId);
         if (!can(access.role, 'mailboxes.manage') && !readable.includes(mailbox.id)) throw permissionDenied();
+        if (mailbox.simulated && mail.settings.mode !== 'simulated')
+          throw new AppError('mailbox_simulated', TEST_MAILBOX, 409);
         if (mailbox.status !== 'connected') {
           throw new AppError('mailbox_not_connected', 'Reconnect this mailbox before syncing it.', 409);
         }

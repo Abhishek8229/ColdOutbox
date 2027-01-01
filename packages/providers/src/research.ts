@@ -11,10 +11,13 @@ import { RESEARCH_MAX_BYTES, researchUrl, type ResearchFailure } from '@coldoutb
  * - every resolved address is checked, and the connection is made to the
  *   address that was checked (no second DNS answer can slip in);
  * - private, loopback, link-local, shared, documentation, multicast,
- *   reserved and cloud metadata ranges are refused, for IPv4 and IPv6
- *   (including IPv4-mapped and NAT64 forms);
+ *   reserved and cloud metadata ranges are refused, for IPv4 and IPv6. For
+ *   IPv6 only global unicast (2000::/3) and IPv4-mapped public addresses are
+ *   accepted, so NAT64, IPv4-compatible and translated forms are refused;
  * - redirects are followed by hand, at most three, each checked again;
- * - at most 512 KiB, 8 seconds, and only HTML or plain text.
+ * - no pooled connections: every page is read over its own checked connection;
+ * - at most 512 KiB, 8 seconds (name resolution included), and only HTML or
+ *   plain text.
  *
  * Nothing on the page runs; the text is read and closed.
  */
@@ -38,22 +41,16 @@ for (const [net, prefix] of [
   ['240.0.0.0', 4],
 ] as const)
   blocked.addSubnet(net, prefix, 'ipv4');
+// Special ranges inside global unicast. Everything outside 2000::/3 is refused by isPublicAddress().
 for (const [net, prefix] of [
-  ['::', 128],
-  ['::1', 128],
-  // IPv4-mapped addresses (::ffff:a.b.c.d) are judged by their IPv4 part in isPublicAddress().
-  ['64:ff9b::', 96],
-  ['64:ff9b:1::', 48],
-  ['100::', 64],
   ['2001::', 23],
   ['2001:db8::', 32],
   ['2002::', 16],
-  ['fc00::', 7],
-  ['fe80::', 10],
-  ['fec0::', 10],
-  ['ff00::', 8],
+  ['3fff::', 20],
 ] as const)
   blocked.addSubnet(net, prefix, 'ipv6');
+const globalUnicast = new BlockList();
+globalUnicast.addSubnet('2000::', 3, 'ipv6');
 
 /** True only for a public unicast address. */
 export function isPublicAddress(address: string): boolean {
@@ -61,8 +58,8 @@ export function isPublicAddress(address: string): boolean {
   if (family === 0) return false;
   if (family === 4) return !blocked.check(address, 'ipv4');
   const lower = address.toLowerCase();
-  // IPv4-mapped and IPv4-compatible forms are judged by their IPv4 address.
-  const mapped = /^(?:0*:)*(?:ffff:)?(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower.replace(/^::/, '0:'));
+  // IPv4-mapped addresses (::ffff:a.b.c.d) are judged by their IPv4 address.
+  const mapped = /^(?:0{0,4}:){1,5}ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(lower.replace(/^::/, '0:'));
   if (mapped?.[1]) return isIP(mapped[1]) === 4 && !blocked.check(mapped[1], 'ipv4');
   const hex = /^(?:0{0,4}:){1,5}ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(lower.replace(/^::/, '0:'));
   if (hex?.[1] && hex[2]) {
@@ -70,7 +67,7 @@ export function isPublicAddress(address: string): boolean {
     const lo = Number.parseInt(hex[2], 16);
     return !blocked.check(`${String(hi >> 8)}.${String(hi & 255)}.${String(lo >> 8)}.${String(lo & 255)}`, 'ipv4');
   }
-  return !blocked.check(address, 'ipv6');
+  return globalUnicast.check(address, 'ipv6') && !blocked.check(address, 'ipv6');
 }
 
 export interface FetchedPage {
@@ -118,6 +115,31 @@ export async function vettedAddress(
   return first;
 }
 
+/**
+ * The lookup of one request: always the address that was checked, never another DNS answer. Node asks for a
+ * list (`all`) when it picks between address families, and for a single address otherwise.
+ */
+export function pinnedLookup(target: { address: string; family: number }): LookupFunction {
+  return (_host, options, callback) => {
+    if (options.all) callback(null, [{ address: target.address, family: target.family }]);
+    else callback(null, target.address, target.family);
+  };
+}
+
+/** `work`, or a timeout once `signal` aborts: a name server that never answers cannot hold the read open. */
+function within<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      reject(new ResearchFetchError('timeout'));
+    };
+    if (signal.aborted) abort();
+    signal.addEventListener('abort', abort, { once: true });
+    void work.then(resolve, reject).finally(() => {
+      signal.removeEventListener('abort', abort);
+    });
+  });
+}
+
 const TYPES = /^(text\/html|text\/plain|application\/xhtml\+xml)\b/i;
 
 function getOnce(
@@ -126,9 +148,6 @@ function getOnce(
   signal: AbortSignal,
 ): Promise<{ status: number; location: string | null; contentType: string; body: string }> {
   return new Promise((resolve, reject) => {
-    const pinned: LookupFunction = (_host, _options, callback) => {
-      callback(null, target.address, target.family);
-    };
     const req = request(
       {
         host: url.hostname,
@@ -136,7 +155,9 @@ function getOnce(
         port: 443,
         path: `${url.pathname}${url.search}`,
         method: 'GET',
-        lookup: pinned,
+        lookup: pinnedLookup(target),
+        // A shared keep-alive connection would skip the lookup above.
+        agent: false,
         headers: {
           accept: 'text/html, text/plain;q=0.9',
           'accept-encoding': 'identity',
@@ -204,7 +225,7 @@ export function livePageReader(options: { resolve?: Resolver; timeoutMs?: number
       for (let hop = 0; hop <= 3; hop += 1) {
         if (!current) throw new ResearchFetchError('not_https');
         const url = new URL(current);
-        const target = await vettedAddress(url.hostname, resolve);
+        const target = await within(vettedAddress(url.hostname, resolve), signal);
         const res = await getOnce(url, target, signal);
         if (res.status >= 300 && res.status < 400) {
           if (!res.location) throw new ResearchFetchError('http_error');

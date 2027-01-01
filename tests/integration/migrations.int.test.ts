@@ -141,6 +141,7 @@ describe('migrations on a fresh database', () => {
       'send_schedule',
       'sender_domains',
       'sending_limits',
+      'sending_server_mode',
       'service_heartbeats',
       'sessions',
       'sources',

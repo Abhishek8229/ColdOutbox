@@ -64,7 +64,7 @@ export function loadWorkerConfig(env: Record<string, string | undefined>) {
   const config = parseEnv(workerEnvShape, env, {
     refine: (c) => [
       ...databaseUrlRules(c.APP_ENV, { DATABASE_URL: c.DATABASE_URL }),
-      ...productionSafetyProblems(c.APP_ENV, c),
+      ...productionSafetyProblems(c.APP_ENV, env),
       ...mailboxConfigProblems(c, c.APP_ENV),
       ...blocklistConfigProblems(c, c.APP_ENV),
       ...aiConfigProblems(c, c.APP_ENV),

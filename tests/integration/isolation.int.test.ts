@@ -24,7 +24,7 @@ let b: SignedIn;
 const code = (res: { json: () => unknown }) => errorBody.parse(res.json()).error.code;
 
 /** Operational S00 tables. They hold no customer data and carry no workspace identity. */
-const OPERATIONAL_TABLES = ['diagnostic_runs', 'service_heartbeats'];
+const OPERATIONAL_TABLES = ['diagnostic_runs', 'sending_server_mode', 'service_heartbeats'];
 
 beforeAll(async () => {
   database = await createTestDatabase(cluster);

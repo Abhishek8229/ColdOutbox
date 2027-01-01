@@ -17,7 +17,7 @@ test.describe('mailboxes', () => {
     await signInAs(page, google, syntheticIdentity('nine'));
     await openMailboxes(page);
     await expect(page.getByRole('heading', { level: 2, name: 'No mailboxes connected yet.' })).toBeVisible();
-    await expect(page.getByText('Simulated providers.')).toBeVisible();
+    await expect(page.getByRole('main').getByText(/simulat/i)).toHaveCount(0);
     await expectAccessible(page);
     const tag = randomBytes(3).toString('hex');
     const domains = [`alpha-${tag}.test`, `beta-${tag}.test`, `gamma-${tag}.test`];

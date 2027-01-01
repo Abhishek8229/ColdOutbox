@@ -1,6 +1,6 @@
 # Security policy
 
-ColdOutbox is in early development. No release, hosted service or production deployment exists yet, so there is no supported version to patch. Security reports about the code in this repository are still welcome.
+The hosted service at <https://coldoutbox.abhishekt.dev> is in public production. There are no versioned releases or published images; fixes land on `main`. Security reports about the code in this repository and about the hosted service are welcome.
 
 ## Reporting a vulnerability
 
@@ -29,4 +29,4 @@ The maintainer will acknowledge a report as soon as practical, confirm whether i
 
 ## Running your own installation
 
-Self-hosting operators are responsible for their installation. The [self-hosting guide](docs/self-hosting.md) and [operations guide](docs/operations.md) cover the protections ColdOutbox expects: production refuses simulated providers, test sign-in and placeholder passwords; the API and worker use a database role bound by forced row security; backups are encrypted to an age public key whose identity stays off the host; secrets are rotated as described in [docs/operations.md](docs/operations.md#secrets-and-rotation); and abuse reports are handled with `ops quarantine`. Report a weakness in these protections privately as above.
+Self-hosting operators are responsible for their installation. The [self-hosting guide](docs/self-hosting.md) and [operations guide](docs/operations.md) cover the protections ColdOutbox expects: production refuses developer test doubles, test sign-in and placeholder passwords; the API and worker use a database role bound by forced row security; backups are encrypted to an age public key whose identity stays off the host; secrets are rotated as described in [docs/operations.md](docs/operations.md#secrets-and-rotation); and abuse reports are handled with `ops quarantine`. Report a weakness in these protections privately as above.
