@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { fromDrizzle, type PgBoss } from 'pg-boss';
 import type { AiPayer, AiTaskKind, AiTaskState, OutcomeKind, ReplyLabel, SequenceStep } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine } from './context.ts';
 import { AI_TASK_QUEUE, RESEARCH_QUEUE, type AiTaskJobData, type ResearchJobData } from './queue.ts';
 
 /**
@@ -475,7 +476,7 @@ export async function insertResearch(
 export async function getResearch(tx: Transaction, workspaceId: string, id: string): Promise<ResearchRow | null> {
   const rows = await tx.execute<ResearchDbRow>(sql`
     select ${RESEARCH_COLUMNS} from coldoutbox.company_research r left join coldoutbox.users u on u.id = r.requested_by
-     where r.workspace_id = ${workspaceId} and r.id = ${id}`);
+     where r.workspace_id = ${workspaceId} and r.id = ${id} and ${genuine(sql`r.simulated`)}`);
   const r = rows.rows[0];
   return r ? toResearch(r) : null;
 }
@@ -490,7 +491,7 @@ export async function latestResearch(
   const rows = await tx.execute<ResearchDbRow>(sql`
     select distinct on (r.company_key) ${RESEARCH_COLUMNS}
       from coldoutbox.company_research r left join coldoutbox.users u on u.id = r.requested_by
-     where r.workspace_id = ${workspaceId} and r.company_key = any(${textArray(companyKeys)})
+     where r.workspace_id = ${workspaceId} and r.company_key = any(${textArray(companyKeys)}) and ${genuine(sql`r.simulated`)}
      order by r.company_key, r.created_at desc`);
   return rows.rows.map(toResearch);
 }

@@ -42,6 +42,7 @@ import {
   type PgBoss,
   type WorkspaceCreatedHook,
   recordActivity,
+  useGenuineRecordsOnly,
 } from '@coldoutbox/db';
 import { activityReason } from '@coldoutbox/core';
 import {
@@ -58,6 +59,7 @@ import {
   analyticsSettings,
   isAppError,
   mailboxSettings,
+  genuineRecordsOnly,
   paymentSettings,
   type Logger,
   type PaymentSettings,
@@ -506,6 +508,8 @@ export async function buildApp(deps: AppDependencies): Promise<ApiApp> {
   const mail = deps.mail ?? mailFromConfig(config);
   if (production && mail.settings.mode === 'simulated')
     throw new Error('Simulated mailbox providers cannot be used in production.');
+  // Production and live servers report and read no record a simulator made.
+  useGenuineRecordsOnly(db, genuineRecordsOnly(config.APP_ENV, mail.settings.mode));
   registerMailboxRoutes(app, { config, db, boss, tools, mail });
   registerInboxRoutes(app, { tools, keyring: mail.settings.keyring });
   const blocklist = blocklistSettings(config);

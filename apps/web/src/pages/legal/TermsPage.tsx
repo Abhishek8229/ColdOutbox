@@ -21,34 +21,30 @@ const SECTIONS: LegalSection[] = [
   },
   {
     id: 'the-service',
-    title: 'What you can use today',
+    title: 'What you can use',
     body: (
       <>
-        <h3>Switched on</h3>
         <ul>
           <li>Google sign-in and workspaces.</li>
           <li>Importing and managing leads.</li>
           <li>Creating campaigns and writing messages, by hand or with your own external AI tool.</li>
-          <li>Approving messages and simulating a campaign.</li>
-          <li>DNS checks on email domains.</li>
-          <li>Connecting Google Workspace and Microsoft 365 mailboxes to read your outreach conversations.</li>
-          <li>Blocklist checks with your own HetrixTools account, when you open or refresh them.</li>
+          <li>Connecting Google Workspace and Microsoft 365 mailboxes, and reading your outreach conversations.</li>
+          <li>Sending campaigns with follow-ups, manual emails, replies and placement tests from those mailboxes.</li>
+          <li>Approvals, sending limits, opt-outs, do-not-contact and an emergency stop.</li>
+          <li>
+            DNS checks, blocklist checks with your own HetrixTools account, Google Postmaster Tools statistics once its
+            connection is set up, and reading a public company page you name.
+          </li>
           <li>Website attribution links, and statistics from your own Simple Analytics account.</li>
         </ul>
         <p>
-          A simulation is an estimate and sends nothing. Sending is switched off on the hosted service, so a campaign
-          cannot be launched yet. When it is switched on, you approve the messages and confirm the launch yourself;
-          nothing starts by itself.
+          Nothing is sent until you launch it, confirm it or send it yourself. A campaign needs your approvals and
+          passes checks before each message.
         </p>
-        <h3>Not switched on yet</h3>
-        <ul>
-          <li>Sending email: campaigns, manual emails, replies, follow-ups and placement tests.</li>
-          <li>Built-in AI, company research and Google Postmaster Tools.</li>
-          <li>Payments and trial credits.</li>
-        </ul>
         <p>
-          Using ColdOutbox manually is free and we take no payment today. If paid features are added, you will see the
-          price before you choose to pay. Services you connect with your own account may charge you.
+          The hosted service offers no built-in AI, payments or trial credits. Using ColdOutbox is free and we take no
+          payment. If paid features are added, you will see the price before you choose to pay. Services you connect
+          with your own account may charge you.
         </p>
       </>
     ),
@@ -90,7 +86,7 @@ const SECTIONS: LegalSection[] = [
       <>
         <p>Cold outreach works best when it is relevant and honest. When you contact people:</p>
         <ul>
-          <li>have their permission or another lawful reason to write to them;</li>
+          <li>only email people you have permission to email;</li>
           <li>use your real identity and an honest subject line;</li>
           <li>do not use scraped or purchased lists;</li>
           <li>stop when someone asks you to.</li>
@@ -108,12 +104,12 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          When sending is switched on, your email provider’s rules apply too. Gmail and Google Workspace do not allow
-          spam or unsolicited commercial mail under the{' '}
+          You must follow Google’s or Microsoft’s rules for the mailbox you send from. Gmail and Google Workspace do not
+          allow spam or unsolicited commercial mail under the{' '}
           <a href="https://www.google.com/gmail/about/policy/" rel="noopener noreferrer">
             Gmail Program Policies
           </a>
-          , even where a law would allow the message.
+          , even where a law would allow the message. Microsoft 365 prohibits spam too.
         </p>
         <ul>
           <li>Personal Gmail and Outlook.com mailboxes cannot be connected for sending.</li>
@@ -173,8 +169,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          AI is optional. Built-in AI is not switched on. If you paste a prompt into your own AI tool, that provider’s
-          terms apply.
+          AI is optional. The hosted service offers no built-in AI. If you paste a prompt into your own AI tool, that
+          provider’s terms apply.
         </p>
         <ul>
           <li>AI never approves or sends email.</li>
@@ -192,9 +188,9 @@ const SECTIONS: LegalSection[] = [
     title: 'Third-party services',
     body: (
       <p>
-        ColdOutbox relies on services such as Google and Amazon Web Services, and can connect to others if those
-        features are switched on. Their own terms apply, and we do not control them. ColdOutbox is not endorsed by or
-        affiliated with Google or Microsoft.
+        ColdOutbox relies on services such as Google and Amazon Web Services, and connects to others that you choose.
+        Their own terms apply, and we do not control them. ColdOutbox is not endorsed by or affiliated with Google or
+        Microsoft.
       </p>
     ),
   },

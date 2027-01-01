@@ -113,20 +113,6 @@ export const LIMITING_FACTORS = [
 ] as const;
 export type LimitingFactor = (typeof LIMITING_FACTORS)[number];
 
-export const LIMITING_TEXT: Record<LimitingFactor, string> = {
-  mailbox: 'A mailbox reached its daily limit for this campaign.',
-  domain: 'A sending domain reached its daily limit.',
-  campaign: 'The campaign reached its daily limit.',
-  workspace: 'The workspace reached its fixed daily ceiling.',
-  company: 'A company reached its daily limit for people contacted.',
-  contact: 'A person already had a message that day.',
-  window: 'The sending hours left that day fit fewer emails than the limits allow, at the chosen pattern.',
-  shared: 'Other campaigns already use part of a shared mailbox, domain or workspace ceiling that day.',
-  global: 'A global sending limit for a mailbox, domain or the workspace is lower than this campaign allows.',
-  end_date: 'The end date came before every message fitted.',
-  horizon: 'The forecast stops two years ahead.',
-};
-
 export interface ForecastDay {
   date: string;
   initial: number;

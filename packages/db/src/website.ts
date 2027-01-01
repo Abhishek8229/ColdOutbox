@@ -8,6 +8,7 @@ import {
   type PlainTextMode,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine, genuineMailbox } from './context.ts';
 
 /**
  * Website attribution settings, mailbox codes and cached Simple Analytics
@@ -301,7 +302,7 @@ export async function getAnalyticsConnection(
            to_char(a.synced_from, 'YYYY-MM-DD') as synced_from, to_char(a.synced_to, 'YYYY-MM-DD') as synced_to,
            a.connected_at, (select u.display_name from coldoutbox.users u where u.id = a.connected_by) as connected_by_name
       from coldoutbox.analytics_connections a
-     where a.workspace_id = ${workspaceId} ${options.lock ? sql`for update of a` : sql``}`);
+     where a.workspace_id = ${workspaceId} and ${genuine(sql`a.simulated`)} ${options.lock ? sql`for update of a` : sql``}`);
   const r = rows.rows[0];
   if (!r) return null;
   const date = (v: Date | null) => (v ? new Date(v) : null);
@@ -336,6 +337,10 @@ export async function saveAnalyticsConnection(
   },
 ): Promise<void> {
   if (input.reset) await deleteAnalyticsConnection(tx, input.workspaceId);
+  // A connection of the other kind (simulated or real) is replaced, never reused with the new key's readings.
+  await tx.execute(sql`
+    delete from coldoutbox.analytics_connections
+     where workspace_id = ${input.workspaceId} and simulated <> ${input.simulated}`);
   await tx.execute(sql`
     insert into coldoutbox.analytics_connections
       (workspace_id, provider, hostname, key_id, sealed, events, simulated, connected_by)
@@ -391,7 +396,7 @@ export async function mailboxesWithReadCodes(tx: Transaction, workspaceId: strin
   const rows = await tx.execute<{ mailbox_id: string }>(sql`
     select distinct h.mailbox_id from coldoutbox.attribution_code_history h
       join coldoutbox.analytics_connections a on a.workspace_id = h.workspace_id
-     where h.workspace_id = ${workspaceId} and h.first_used_at <= a.last_synced_at`);
+     where h.workspace_id = ${workspaceId} and h.first_used_at <= a.last_synced_at and ${genuine(sql`a.simulated`)}`);
   return new Set(rows.rows.map((r) => r.mailbox_id));
 }
 
@@ -491,12 +496,13 @@ export async function mailboxOutcomes(
       select mailbox_id, count(*)::int as n from coldoutbox.recipient_events
        where workspace_id = ${input.workspaceId} and kind = 'delivery_failure' and category = 'permanent'
          and occurred_at >= ${input.from}::timestamptz and occurred_at < ${input.to}::timestamptz
+         and ${genuineMailbox(sql`recipient_events.mailbox_id`)}
        group by mailbox_id
     ), o as (
       select i.mailbox_id, count(*)::int as n from coldoutbox.opt_out_tokens t
         join coldoutbox.send_intents i on i.workspace_id = t.workspace_id and i.id = t.intent_id
        where t.workspace_id = ${input.workspaceId} and t.used_at >= ${input.from}::timestamptz
-         and t.used_at < ${input.to}::timestamptz
+         and t.used_at < ${input.to}::timestamptz and ${genuine(sql`i.simulated`)}
        group by i.mailbox_id
     )
     select coalesce(b.mailbox_id, o.mailbox_id) as mailbox_id, coalesce(b.n, 0) as bounces, coalesce(o.n, 0) as opt_outs
@@ -522,6 +528,7 @@ export async function latestPlacementTests(tx: Transaction, workspaceId: string)
     select distinct on (mailbox_id) mailbox_id, observed_folder as folder,
            to_char(observed_on, 'YYYY-MM-DD') as observed_on, created_at::text as created_at
       from coldoutbox.placement_tests where workspace_id = ${workspaceId}
+        and ${genuineMailbox(sql`placement_tests.mailbox_id`)}
      order by mailbox_id, created_at desc`);
   return rows.rows.map((r) => ({
     mailboxId: r.mailbox_id,

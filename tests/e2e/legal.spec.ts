@@ -70,31 +70,38 @@ test('the home page footer and the sign-in page link to both policies', async ({
   }
 });
 
-test('the policies describe what the hosted service has switched on, and that sending is off', async ({ page }) => {
+test('the policies describe what the hosted service does, including real sending', async ({ page }) => {
   await page.goto('/privacy');
   const privacy = page.getByRole('article');
   for (const heading of [
     'Google Workspace and Microsoft 365 mailboxes',
+    'Google Postmaster Tools',
+    'Company research',
     'Blocklist checks with HetrixTools',
     'Website attribution and Simple Analytics',
     'No email tracking',
   ])
     await expect(privacy.getByRole('heading', { name: heading })).toBeVisible();
   for (const statement of [
-    'Outbound sending is switched off.',
+    'ColdOutbox sends email only from a mailbox you connected and allowed to send',
+    'The hosted service offers no built-in AI',
     'gmail.readonly',
     'Mail.Read',
     'does not track email opens or individual clicks',
   ])
     await expect(privacy).toContainText(statement);
-  // Statements from before the connections were switched on must not come back.
+  // Statements from before sending and the connections were switched on must not come back.
+  await expect(privacy).not.toContainText('switched off');
+  await expect(privacy).not.toContainText(/simulat/i);
   await expect(privacy).not.toContainText('Mailbox connection is currently switched off');
   await expect(privacy).not.toContainText('mailboxes (not enabled)');
 
   await page.goto('/terms');
   const terms = page.getByRole('article');
   await expect(terms).toContainText('Connecting Google Workspace and Microsoft 365 mailboxes');
-  await expect(terms).toContainText('Sending is switched off on the hosted service');
+  await expect(terms).toContainText('Nothing is sent until you launch it');
+  await expect(terms).toContainText('only email people you have permission to email');
+  await expect(terms).not.toContainText(/switched off|simulat/i);
   await expect(terms).not.toContainText('Connecting Gmail or Microsoft mailboxes, and sending email.');
 });
 

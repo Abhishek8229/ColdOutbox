@@ -127,6 +127,7 @@ Applied migrations are never edited, and destructive changes go into a separatel
 
 - **Previous release at or above the floor** (it shipped the migration count named by the floor or more): `ops maintenance:on`, set `COLDOUTBOX_IMAGE` back to the previous tag, then `docker compose up -d --wait --no-deps api worker`, check readiness and `ops maintenance:off`. No restore is needed. Use `--no-deps`: the older `migrate` service refuses a newer schema and exits with an error, and without it Compose would not start the API and worker.
   Migration 0057 removes the warm-up structures of 0055 and 0056 and raises the floor to 58, because the release that added them cannot run without them.
+  Migration 0059 adds one operational table (`sending_server_mode`) and keeps the floor at 58. After an image-only rollback to the release before it, that release's `ops doctor` reports the unknown table; the application itself is unaffected.
 
 - **Previous release below the floor** (any release before this one, whose floor is 58): restore the pre-upgrade backup into a new database **without migrations**, then point the previous release at it:
 

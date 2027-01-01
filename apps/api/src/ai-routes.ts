@@ -141,7 +141,7 @@ export function aiExplanation(ai: AiSettings): string {
   if (ai.hosted.emergencyStop)
     return 'AI requests are stopped on this server (AI_EMERGENCY_STOP). Write drafts yourself or paste text from another tool; nothing is lost.';
   if (ai.mode === 'off' && ai.hosted.mode !== 'off')
-    return 'Your own key and the local simulation are off on this server, but hosted drafts (free trial or purchased units) may be available. Manual writing always works.';
+    return 'Your own key is off on this server, but hosted drafts (free trial or purchased units) may be available. Manual writing always works.';
   if (ai.mode === 'off')
     return 'AI writing is turned off on this server (AI_DRAFTS=off, the default). Write drafts yourself or paste text from another tool; everything else works the same.';
   if (ai.mode === 'simulated')
@@ -698,7 +698,7 @@ export function registerAiRoutes(app: ApiApp, deps: AiRouteDeps): void {
 
   const researchExplanation =
     ai.research === 'off'
-      ? 'Company research is turned off on this server (COMPANY_RESEARCH=off). Drafts never claim company facts.'
+      ? 'Company research is turned off on this server (COMPANY_RESEARCH=off). Drafts never claim company facts. The operator turns it on with COMPANY_RESEARCH=live; it works with AI off.'
       : ai.research === 'simulated'
         ? 'Research reads fixed pages for reserved example domains only (COMPANY_RESEARCH=simulated). Nothing is fetched from the internet.'
         : 'Research reads one public https page you name per company. Private and internal addresses are refused.';

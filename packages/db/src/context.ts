@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { sql, type SQL, type SQLWrapper } from 'drizzle-orm';
 import type { Database, Transaction } from './client.ts';
 
 /**
@@ -27,6 +27,8 @@ export interface DbContext {
   paymentOrderId?: string | null;
   /** S10: SHA-256 of the OAuth state Google sent back after Postmaster Tools consent. */
   postmasterStateHash?: string | null;
+  /** 'on' on a server that is not a test double (set by withDbContext, see useGenuineRecordsOnly). */
+  genuineOnly?: string | null;
 }
 
 const SETTINGS: Record<keyof DbContext, string> = {
@@ -42,6 +44,7 @@ const SETTINGS: Record<keyof DbContext, string> = {
   optOutTokenHash: 'coldoutbox.opt_out_token_hash',
   paymentOrderId: 'coldoutbox.payment_order_id',
   postmasterStateHash: 'coldoutbox.postmaster_state_hash',
+  genuineOnly: 'coldoutbox.genuine_only',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -49,7 +52,7 @@ const HASH = /^[0-9a-f]{64}$/;
 
 function validate(key: keyof DbContext, value: string): void {
   const ok =
-    key === 'scheduler'
+    key === 'scheduler' || key === 'genuineOnly'
       ? value === 'on'
       : key === 'userId' || key === 'workspaceId' || key === 'paymentOrderId'
         ? UUID.test(value)
@@ -70,6 +73,29 @@ export async function setDbContext(tx: Transaction, ctx: DbContext): Promise<voi
   await tx.execute(sql`select ${sql.join(parts, sql`, `)}`);
 }
 
+/**
+ * Records made by test doubles (the mailbox, Postmaster Tools, blocklist, research and analytics simulators,
+ * and fixed DNS answers) are marked as simulated. A server that is not a test double reports none of them as
+ * real and never reads a provider with them: it marks its database handle once, and every transaction of that
+ * handle filters them where genuine() is used. Only reporting and provider reads use it. Suppression, claims,
+ * daily limits and duplicate prevention count every record.
+ */
+const GENUINE_ONLY = new WeakSet<Database>();
+
+export function useGenuineRecordsOnly(db: Database, on: boolean): void {
+  if (on) GENUINE_ONLY.add(db);
+  else GENUINE_ONLY.delete(db);
+}
+
+const hiding = sql`coalesce(current_setting('coldoutbox.genuine_only', true), '') = 'on'`;
+
+/** True unless this server hides simulated records and `simulated` is true. */
+export const genuine = (simulated: SQLWrapper): SQL => sql`(not coalesce(${simulated}, false) or not ${hiding})`;
+
+/** The same for a record that only names its mailbox. A removed mailbox keeps its records. */
+export const genuineMailbox = (mailboxId: SQLWrapper): SQL =>
+  sql`not exists (select 1 from coldoutbox.mailboxes sim where sim.id = ${mailboxId} and sim.simulated and ${hiding})`;
+
 /** Run `fn` in a transaction that carries exactly this context. */
 export function withDbContext<T>(
   db: Database,
@@ -83,6 +109,7 @@ export function withDbContext<T>(
     async (tx) => {
       const full: DbContext = {};
       for (const key of Object.keys(SETTINGS) as (keyof DbContext)[]) full[key] = ctx[key] ?? null;
+      full.genuineOnly = GENUINE_ONLY.has(db) ? 'on' : null;
       await setDbContext(tx, full);
       return fn(tx);
     },

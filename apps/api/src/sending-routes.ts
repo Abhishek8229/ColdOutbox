@@ -198,7 +198,7 @@ const iso = (v: string | null | undefined): string | null => (v ? new Date(v).to
 export const sendingOff = () =>
   new AppError(
     'sending_off',
-    'Sending is turned off on this server (OUTBOUND_SENDING=off). Nothing can be launched or sent.',
+    'Sending is turned off on this server (OUTBOUND_SENDING=off). Nothing can be launched or sent. The operator turns it on with OUTBOUND_SENDING=live.',
     409,
   );
 /** People written per batch during a launch; the emergency stop is checked between batches. */
@@ -1492,7 +1492,11 @@ export function registerSendingRoutes(
         blockers.push('The mailbox was connected without send permission. An owner can allow sending.');
       if (mailbox.held) blockers.push('The mailbox is on hold.');
       if (mailbox.simulated !== (outbound === 'simulated') && outbound !== 'off')
-        blockers.push('The mailbox does not match this server’s sending mode.');
+        blockers.push(
+          mailbox.simulated
+            ? 'This mailbox was made by the local test simulator. Remove it and connect a real mailbox.'
+            : 'The mailbox does not match this server’s sending mode.',
+        );
       if (outbound === 'live' && full && !(await hasChosenLimit(tx, access.workspaceId, full.email, full.domain)))
         blockers.push(limitNotChosenText([full.email]));
     }

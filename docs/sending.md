@@ -2,19 +2,21 @@
 
 This guide covers what S06 added: launching a campaign, how the worker sends, the emergency stop, limits, automatic safety pauses, follow-ups, manual replies, the interested handoff, notifications, one-click opt-out and manual placement tests. Requirement IDs are from [PRD.md](../PRD.md): 1.05, 1.07, 1.10, 1.11, 1.12, 1.13, 1.41, 1.42, 1.52, 1.53, 1.56, 2.04 and 2.08.
 
-**Status.** Everything here was checked with synthetic leads and the local mailbox double only. No real email was sent and no live mailbox was used. Both provider adapters count as simulated until an authorized live test is recorded in [PROGRESS.md](../PROGRESS.md).
+**Status.** The hosted service at <https://coldoutbox.abhishekt.dev> sends real email (owner decision, 1 January 2027), and only after a person launches a campaign or sends a message. Automated tests use synthetic leads and a local mailbox double, so they do not verify a live provider; live checks are recorded in [PROGRESS.md](../PROGRESS.md). Email only people you have permission to contact, and follow the Google Workspace, Microsoft and AWS acceptable use rules.
 
 ## Turning sending on
 
 Sending is off unless the operator sets `OUTBOUND_SENDING` for both the API and the worker. It is the platform switch above every workspace stop.
 
-| Value           | What happens                                                                                                            |
-| --------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `off` (default) | Nothing is ever submitted. Campaigns can be prepared, approved and simulated; Launch explains why it is unavailable.    |
-| `simulated`     | Messages go only to the local mailbox double. Needs `MAILBOX_PROVIDERS=simulated`. Refused in production.               |
-| `live`          | Real providers. Needs `MAILBOX_PROVIDERS=live`. Set it only after the provider and recipient checks in ARCHITECTURE.md. |
+| Value           | What happens                                                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `off` (default) | Nothing is ever submitted. Campaigns can be prepared and approved; Launch explains why it is unavailable.                                         |
+| `simulated`     | Developer test double: messages go only to the local mailbox double. Needs `MAILBOX_PROVIDERS=simulated`. Production refuses it.                  |
+| `live`          | Real providers, as on the hosted service. Needs `MAILBOX_PROVIDERS=live`. Set it only after the provider and recipient checks in ARCHITECTURE.md. |
 
-A mailbox sends only when an owner chose **Allow sending** for it on the Mailboxes page. That repeats the provider's consent with one more permission, separate from signing in: `gmail.send` for Google Workspace and delegated `Mail.Send` for Microsoft 365. A mailbox connected read-only stays read-only, and the worker refuses a mailbox whose simulated or live state does not match `OUTBOUND_SENDING`.
+A mailbox sends only when an owner chose **Allow sending** for it on the Mailboxes page. That repeats the provider's consent with one more permission, separate from signing in: `gmail.send` for Google Workspace and delegated `Mail.Send` for Microsoft 365. A mailbox connected read-only stays read-only, and the worker refuses a mailbox whose live or test-double state does not match `OUTBOUND_SENDING`.
+
+Switching a server to `live` never sends by itself. When a worker starts with `OUTBOUND_SENDING=live` after another recorded mode, or for the first time, every workspace with scheduled, waiting or held mail gets the [emergency stop](#emergency-stop-107) and an urgent notification. Nothing from before goes out until someone there resumes sending. The same happens after a rollback to a release that does not record the mode, once this release starts again. Resuming releases every scheduled message of running campaigns and every scheduled manual email, reply and placement test, however old, so check them first.
 
 ## Launching a campaign
 
@@ -101,7 +103,7 @@ Every campaign message ends with a plain line: reply "stop". A reply that says s
 
 ## Trying it locally
 
-With the mailbox simulator ([docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)) set up, add `OUTBOUND_SENDING=simulated` for the API and the worker (for example in the PowerShell session that runs `pnpm dev`: `$env:OUTBOUND_SENDING='simulated'`).
+This is for developers and tests; production refuses the test double. With the mailbox simulator ([docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)) set up, add `OUTBOUND_SENDING=simulated` for the API and the worker (for example in the PowerShell session that runs `pnpm dev`: `$env:OUTBOUND_SENDING='simulated'`).
 
 1. Start `pnpm mail:simulator`, then `pnpm dev`. Import `test-results/s06-demo-prospects.csv`, which the simulator writes.
 2. On **Mailboxes**, connect a simulator mailbox and choose **Allow sending**; tick the send permission on the simulated consent screen.

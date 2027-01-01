@@ -6,7 +6,6 @@ import {
   BUILDER_SECTIONS,
   DRAFT_APPROVAL_STATES,
   HOLD_REASONS_FOR_RECIPIENT,
-  LIMITING_FACTORS,
   OUTREACH_CATEGORIES,
   OUTREACH_FLAGS,
   PACING_LIMITS,
@@ -20,7 +19,7 @@ import {
 
 /**
  * S05 contracts: campaign drafts, audiences, exact drafts, approvals,
- * quality warnings, pre-launch checks and the forecast. Nothing here
+ * quality warnings, pre-launch checks and the schedule preview. Nothing here
  * schedules or sends; responses say so where it matters.
  */
 
@@ -266,7 +265,7 @@ export const campaignDetail = z.object({
   updatedAt: isoDateTime,
   updatedBy: z.string().nullable(),
   problems: z.array(problem),
-  /** No mailbox is connected yet: the campaign can be prepared, approved and simulated, but not sent. */
+  /** No mailbox is connected yet: the campaign can be prepared and approved, but not launched. */
   planning: z.boolean(),
   lists: z.array(z.object({ id: z.uuid(), name: z.string(), members: z.number().int() })),
   pendingListMembers: z.number().int(),
@@ -493,7 +492,8 @@ export const campaignChecks = z.object({
     byStep: z.array(stepCounts),
   }),
   readiness: z.object({
-    simulatedReady: z.number().int(),
+    /** People who are eligible and have every step approved. */
+    approvedReady: z.number().int(),
     realReady: z.number().int(),
     realReasons: z.array(z.string()),
   }),
@@ -797,102 +797,6 @@ export const recordPermissionResult = z.object({
   skippedWithdrawn: z.number().int(),
 });
 export const withdrawPermissionRequest = z.object({ note: z.string().min(1).max(300) });
-
-// ---------------------------------------------------------------------------
-// Simulation
-// ---------------------------------------------------------------------------
-
-/** Assumed mailboxes for a campaign with none connected. Used by the simulation only; never stored. */
-export const planningCapacity = z.object({
-  mailboxes: z.number().int().min(1).max(10),
-  perMailboxDaily: z.number().int().min(1).max(200),
-});
-export type PlanningCapacity = z.infer<typeof planningCapacity>;
-
-export const simulateRequest = z.object({
-  scope: z.enum(['eligible', 'approved']).optional(),
-  planning: planningCapacity.optional(),
-});
-
-export const simulationResult = z.object({
-  simulated: z.literal(true),
-  generatedAt: isoDateTime,
-  scope: z.enum(['eligible', 'approved']),
-  timeZone: z.string(),
-  audience: z.object({
-    unique: z.number().int(),
-    eligible: z.number().int(),
-    held: z.number().int(),
-    blocked: z.number().int(),
-    awaitingApproval: z.number().int(),
-    approved: z.number().int(),
-    missingDetails: z.number().int(),
-    included: z.number().int(),
-  }),
-  forecast: z.object({
-    startDate: isoDate.nullable(),
-    firstSendDate: isoDate.nullable(),
-    lastSendDate: isoDate.nullable(),
-    nextEligibleAt: isoDateTime.nullable(),
-    sendingDays: z.number().int(),
-    calendarDays: z.number().int(),
-    days: z.array(
-      z.object({
-        date: isoDate,
-        initial: z.number().int(),
-        followUp1: z.number().int(),
-        followUp2: z.number().int(),
-      }),
-    ),
-    totals: z.object({
-      initial: z.number().int(),
-      followUp1: z.number().int(),
-      followUp2: z.number().int(),
-      total: z.number().int(),
-      maxPossible: z.number().int(),
-    }),
-    peakDay: z.number().int(),
-    averagePerSendingDay: z.number(),
-    perMailbox: z.array(
-      z.object({
-        id: z.string(),
-        email: z.string(),
-        domain: z.string(),
-        initial: z.number().int(),
-        followUps: z.number().int(),
-        total: z.number().int(),
-        peak: z.number().int(),
-      }),
-    ),
-    perDomain: z.array(
-      z.object({ domain: z.string(), mailboxes: z.number().int(), total: z.number().int(), peak: z.number().int() }),
-    ),
-    unfinished: z.object({
-      contacts: z.number().int(),
-      messages: z.number().int(),
-      initial: z.number().int(),
-      followUp1: z.number().int(),
-      followUp2: z.number().int(),
-    }),
-    unfitted: z.array(z.object({ leadId: z.uuid(), email: z.string() })),
-    limiting: z.array(z.object({ factor: z.enum(LIMITING_FACTORS), days: z.number().int(), text: z.string() })),
-    clockChanges: z.array(z.object({ date: isoDate, from: z.string(), to: z.string() })),
-    windowNotes: z.array(z.string()),
-    spacingMinutes: z.number().int().nullable(),
-    problems: z.array(z.string()),
-  }),
-  realReadiness: z.object({ ready: z.boolean(), reasons: z.array(z.string()) }),
-  /** The hypothetical capacity used when no mailbox is connected; null when real mailboxes were used. */
-  planning: planningCapacity.nullable(),
-  effects: z.object({
-    emailsSent: z.literal(0),
-    jobsCreated: z.literal(0),
-    capacityReserved: z.literal(0),
-    aiUnitsUsed: z.literal(0),
-    countersChanged: z.literal(0),
-  }),
-});
-export type SimulationResult = z.infer<typeof simulationResult>;
 
 const dayCount = z.object({ date: isoDate, n: z.number().int() });
 const workLoad = z.object({

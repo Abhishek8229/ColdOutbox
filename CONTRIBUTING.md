@@ -1,6 +1,6 @@
 # Contributing to ColdOutbox
 
-ColdOutbox is in early development. We welcome bug reports and focused contributions within the current stage. See the [stage workflow](AGENTS.md#stage-workflow) for owner-directed work by coding agents.
+ColdOutbox is in public production at <https://coldoutbox.abhishekt.dev>. We welcome bug reports and focused contributions. See the [stage workflow](AGENTS.md#stage-workflow) for owner-directed work by coding agents.
 
 ## Before you start
 

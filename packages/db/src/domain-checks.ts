@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import { fromDrizzle, type PgBoss } from 'pg-boss';
 import type { DomainCheck } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine } from './context.ts';
 import { DOMAIN_CHECK_QUEUE, type DomainCheckJobData } from './queue.ts';
 
 /**
@@ -21,7 +22,7 @@ export async function domainsDue(tx: Transaction, workspaceId: string, limit: nu
       from coldoutbox.leads l
       left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
      where l.workspace_id = ${workspaceId} and l.archived_at is null
-       and (d.domain is null or d.expires_at <= now())
+       and (d.domain is null or d.expires_at <= now() or not ${genuine(sql`d.method = 'fixture'`)})
      group by l.email_domain
      order by count(*) desc, l.email_domain
      limit ${limit}`);
@@ -35,7 +36,7 @@ export async function countDomainsDue(tx: Transaction, workspaceId: string): Pro
         from coldoutbox.leads l
         left join coldoutbox.domain_checks d on d.workspace_id = l.workspace_id and d.domain = l.email_domain
        where l.workspace_id = ${workspaceId} and l.archived_at is null
-         and (d.domain is null or d.expires_at <= now())`)
+         and (d.domain is null or d.expires_at <= now() or not ${genuine(sql`d.method = 'fixture'`)})`)
   ).rows;
   return row?.n ?? 0;
 }

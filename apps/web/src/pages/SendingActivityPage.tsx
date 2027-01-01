@@ -278,11 +278,6 @@ function DomainTable({ data, zone }: { data: ActivityToday; zone: string }) {
                               History only
                             </span>
                           ) : null}
-                          {m.simulated ? (
-                            <span className="badge" data-tone="info">
-                              Simulated
-                            </span>
-                          ) : null}
                         </span>
                       </th>
                       <td className="num">{n(m.sent)}</td>
@@ -434,11 +429,6 @@ function Records({
                     >
                       {r.statusLabel}
                     </span>
-                    {r.simulated ? (
-                      <span className="badge" data-tone="info">
-                        Simulated
-                      </span>
-                    ) : null}
                     {r.reasonText ? <p className="act-reason">{r.reasonText}</p> : null}
                   </td>
                   <td>{r.recipient}</td>

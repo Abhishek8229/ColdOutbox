@@ -120,6 +120,14 @@ export interface MailboxSettings {
   outbound: 'off' | 'simulated' | 'live';
 }
 
+/**
+ * Whether this server reports genuine records only: in production, and whenever mailboxes are real. Elsewhere it
+ * may be a test double, and records the simulators made are shown (marked simulated).
+ */
+export function genuineRecordsOnly(appEnv: AppEnv, providers: MailboxMode): boolean {
+  return appEnv === 'production' || providers === 'live';
+}
+
 /** Settings from validated configuration. Call only after mailboxConfigProblems() returned nothing. */
 export function mailboxSettings(c: MailboxEnv): MailboxSettings {
   const base = {

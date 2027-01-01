@@ -5,8 +5,8 @@
  * any change (also an undone one), follow-ups are approved in order, a mode
  * switch never carries approvals over, batch and plan approval refuse stale
  * requests, new people never inherit approval, blocked people cannot be
- * approved, the simulation writes nothing, and another workspace is refused
- * everything.
+ * approved, the pre-launch checks write nothing, the removed simulation route is
+ * gone, and another workspace is refused everything.
  */
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import {
@@ -16,7 +16,7 @@ import {
   campaignDetail,
   draftView,
   planView,
-  simulationResult,
+  scheduleLoad,
   type CampaignDetail,
   type DraftView,
 } from '@coldoutbox/contracts';
@@ -296,7 +296,7 @@ describe('campaign drafts', () => {
     expect((await draft('ana')).steps.every((s) => s.state !== 'approved')).toBe(true);
   });
 
-  it('simulates without writing anything or creating work', async () => {
+  it('runs the pre-launch checks and schedule preview without writing anything or creating work', async () => {
     const counts = async () =>
       admin<{ decisions: number; revisions: number; activity: number; jobs: number; campaigns: string }>(
         `select (select count(*)::int from coldoutbox.campaign_decisions) as decisions,
@@ -306,22 +306,24 @@ describe('campaign drafts', () => {
                 (select string_agg(change_seq::text || ':' || revision::text, ',') from coldoutbox.campaigns) as campaigns`,
       );
     const before = await counts();
-    const res = await call('POST', `${base()}/simulate`, { scope: 'eligible' });
+    const checks = campaignChecks.parse((await call('GET', `${base()}/checks`)).json());
+    expect(checks.eligibility.blocked).toBe(1);
+    expect(checks.readiness.realReady).toBe(0);
+    expect(checks.readiness.realReasons.join(' ')).toMatch(/OUTBOUND_SENDING=off/);
+    const res = await call('GET', `${base()}/schedule-load`);
     expect(res.statusCode, res.body).toBe(200);
-    const sim = simulationResult.parse(res.json());
-    expect(sim.simulated).toBe(true);
-    expect(sim.effects).toEqual({
-      emailsSent: 0,
-      jobsCreated: 0,
-      capacityReserved: 0,
-      aiUnitsUsed: 0,
-      countersChanged: 0,
-    });
-    expect(sim.realReadiness.ready).toBe(false);
-    expect(sim.audience.blocked).toBe(1);
-    expect(sim.forecast.totals.maxPossible).toBe(sim.audience.included * 3);
-    expect(sim.forecast.totals.total).toBe(sim.forecast.totals.maxPossible);
+    const load = scheduleLoad.parse(res.json());
+    // Only eligible people are planned; held and blocked people are counted apart.
+    expect(load.recipients.mailbox).toHaveLength(checks.eligibility.eligible);
+    expect(load.notEligible).toBe(checks.eligibility.held + checks.eligibility.blocked);
     expect(await counts()).toEqual(before);
+  });
+
+  it('has no simulation route', async () => {
+    for (const payload of [{}, { scope: 'eligible' }, { scope: 'approved' }]) {
+      const res = await call('POST', `${base()}/simulate`, payload);
+      expect(res.statusCode, res.body).toBe(404);
+    }
   });
 
   it('shows people per mailbox by the actual assignment, for the current choice, matching the checks', async () => {
@@ -402,7 +404,8 @@ describe('campaign drafts', () => {
       ['GET', `${url}/checks`, undefined],
       ['GET', `${url}/sender-distribution?mailboxIds=${mailboxId}`, undefined],
       ['GET', `${url}/drafts/${leads.ana ?? ''}`, undefined],
-      ['POST', `${url}/simulate`, {}],
+      ['GET', `${url}/plan`, undefined],
+      ['GET', `${url}/schedule-load`, undefined],
       ['POST', `${url}/plan-approval`, { fingerprint: 'a'.repeat(64), revision: 1 }],
       [
         'POST',

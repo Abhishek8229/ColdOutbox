@@ -414,6 +414,13 @@
       "when": 1798738643715,
       "tag": "0058_analytics_90_day_events",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1798748391575,
+      "tag": "0059_sending_server_mode",
+      "breakpoints": true
     }
   ]
 }

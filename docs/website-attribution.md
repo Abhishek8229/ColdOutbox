@@ -1,6 +1,8 @@
 # Website attribution and Simple Analytics
 
-Optional and off by default. Neither feature tracks email opens or clicks,
+Optional, and off in a fresh installation. The hosted service at
+<https://coldoutbox.abhishekt.dev> offers Simple Analytics with each
+workspace's own API key. Neither feature tracks email opens or clicks,
 identifies a recipient or decides whether a message is sent.
 
 This is a narrow exception to the rule against analytics parameters (owner
@@ -122,17 +124,14 @@ by campaigns or Compose until it is edited and saved again.
 
 The server's operator allows it with `WEBSITE_ANALYTICS=live` (and
 `MAILBOX_TOKEN_KEYS`, which seal each workspace's API key).
-`WEBSITE_ANALYTICS=simulated` uses synthetic numbers for development only.
+`WEBSITE_ANALYTICS=simulated` is a developer test double with synthetic numbers;
+production refuses it.
 
-ColdOutbox needs Stats API access to that website. It does not check which
-subscription the account has: any API key that can read the website through the
-Stats API works. At the time of writing, Simple Analytics includes no APIs in
-its free tier, and creating a key needs a trial or subscription with API access
-([pricing](https://www.simpleanalytics.com/pricing),
-[API keys](https://docs.simpleanalytics.com/api/authenticate)). A website that
-must show the
-[Simple Analytics badge](https://docs.simpleanalytics.com/free-plan-badge) and
-does not is locked out of the API until the badge is back.
+Each workspace needs a Simple Analytics API key with Stats API access to that
+website ([API keys](https://docs.simpleanalytics.com/api/authenticate)).
+ColdOutbox does not check what kind of account it is: any key that can read the
+website through the Stats API works. A website that Simple Analytics requires to
+show its badge and does not is locked out of the API until the badge is back.
 
 An owner then connects the workspace's own Simple Analytics website in the same
 settings: the website name as Simple Analytics shows it, an API key
@@ -145,16 +144,16 @@ ColdOutbox reads the Stats API at `https://simpleanalytics.com/<website>.json`
 only: daily pageviews for the last 180 days for the whole site (unfiltered) and
 for each mailbox code, and event totals for 7, 14, 30 and 90 days. Events must be
 sent by the website itself. A manual refresh needs the permission to run checks
-(owners and operators), is paused by maintenance and quarantine like other paid
+(owners and operators), is paused by maintenance and quarantine like other external
 calls, and is accepted at most every five minutes. A failure keeps the last
 numbers and says so; disconnecting deletes the key and the cached counts.
 
 A refused request is reported as one of: the key is wrong, the key has no access
-to the website, the subscription has no API access, the badge is missing, the
+to the website, the account has no API access, the badge is missing, the
 website was not found, too many requests (including Simple Analytics' temporary
 block after repeated wrong keys), unavailable, or an unreadable answer. Simple
-Analytics documents no separate answer for a subscription without API access, so
-that case, or an expired trial, may show as no access to the website.
+Analytics documents no separate answer for an account without API access, so
+that case may show as no access to the website.
 
 ### How a code is counted
 

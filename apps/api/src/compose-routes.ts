@@ -230,10 +230,12 @@ async function mailboxFacts(
       // Access to a mailbox is per person (mailbox_access), as for the Inbox; a role alone never grants it.
       problem =
         connectors.get(m.id) === access.userId
-          ? 'You connected this mailbox but have no access record for it. Give yourself access under Mailboxes, or run the development repair for simulated mailboxes.'
+          ? 'You connected this mailbox but have no access record for it. Give yourself access under Mailboxes.'
           : 'You do not have access to this mailbox. The person who connected it can give you access under Mailboxes.';
     else if (outbound !== 'off' && m.simulated !== (outbound === 'simulated'))
-      problem = 'It does not match this server’s sending mode (simulated or live).';
+      problem = m.simulated
+        ? 'It was made by the local test simulator. Remove it and connect a real mailbox.'
+        : 'It does not match this server’s sending mode.';
     else if (outbound === 'live' && !(await hasChosenLimit(tx, access.workspaceId, m.email, identity.domain)))
       problem = limitNotChosenText([m.email]);
     out.push({

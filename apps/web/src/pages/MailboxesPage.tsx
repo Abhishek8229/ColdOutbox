@@ -347,28 +347,16 @@ function ConnectButtons({
 
 function ModeNotice({ settings }: { settings: MailboxOverview['settings'] | undefined }) {
   if (!settings) return null;
-  if (settings.mode === 'off') {
-    return (
-      <div className="notice notice--warn">
-        <p>
-          Mailbox connections are not set up on this server. The operator adds their own Google and Microsoft app
-          registrations and an encryption key first. Everything else in ColdOutbox works without them.
-        </p>
-      </div>
-    );
-  }
-  if (settings.mode === 'simulated') {
-    return (
-      <p className="status-line">
-        <Badge tone="info">Simulated</Badge>
-        <span>
-          <strong>Simulated providers.</strong> This server uses a local provider double for development and tests. No
-          real Google or Microsoft account is involved.
-        </span>
+  if (settings.mode !== 'off') return null;
+  return (
+    <div className="notice notice--warn">
+      <p>
+        Mailbox connections are not set up on this server. The operator adds their own Google and Microsoft app
+        registrations and an encryption key, then sets MAILBOX_PROVIDERS=live. Everything else in ColdOutbox works
+        without them.
       </p>
-    );
-  }
-  return null;
+    </div>
+  );
 }
 
 function ConnectAndConfirmDialogs({
@@ -597,7 +585,6 @@ function MailboxRow({
           <p className="mailbox__email">{breakAtSign(m.email)}</p>
           <p className="meta-line">
             <span>{providerLabel(m.provider)}</span>
-            {m.simulated ? <span>Simulated</span> : null}
           </p>
           <p className="faint mailbox__by">
             Connected by {m.connectedByYou ? 'you' : (m.connectedBy ?? 'a former member')} on{' '}

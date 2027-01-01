@@ -19,11 +19,21 @@ import {
   purgeStaleImports,
   pruneHeartbeats,
   pruneTrialNetworks,
+  confirmSendingServerMode,
   recordHeartbeat,
+  recordSendingServerMode,
+  useGenuineRecordsOnly,
   withDbContext,
   type PgBoss,
 } from '@coldoutbox/db';
-import { aiSettings, blocklistSettings, mailboxSettings, postmasterSettings, type Logger } from '@coldoutbox/runtime';
+import {
+  aiSettings,
+  blocklistSettings,
+  genuineRecordsOnly,
+  mailboxSettings,
+  postmasterSettings,
+  type Logger,
+} from '@coldoutbox/runtime';
 import type pg from 'pg';
 import type { WorkerConfig } from './config.ts';
 import { createDiagnosticRunHandler } from './jobs/diagnostic-run.ts';
@@ -101,6 +111,14 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
       );
     }
 
+    const settings = mailboxSettings(config);
+    // Production and live servers report and read no record a simulator made.
+    useGenuineRecordsOnly(db, genuineRecordsOnly(config.APP_ENV, settings.mode));
+    // Before any dispatcher starts: turning real sending on stops workspaces with waiting mail until resumed.
+    const activation = await recordSendingServerMode(db, settings.outbound);
+    if (activation.stopped > 0)
+      log.warn({ workspaces: activation.stopped }, 'real sending turned on: waiting mail is stopped until resumed');
+
     boss = createBoss({
       connectionString: config.DATABASE_URL,
       role: 'worker',
@@ -132,6 +150,7 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
       inFlight = inFlight.then(() =>
         beating
           ? recordHeartbeat(db, identity)
+              .then(() => confirmSendingServerMode(db))
               .then(touch)
               .catch((err: unknown) => {
                 log.error({ err }, 'heartbeat write failed');
@@ -199,7 +218,6 @@ export async function startWorker(config: WorkerConfig, logger: Logger): Promise
         createPostmasterSyncHandler({ db, settings: postmaster, logger: log.child({ component: 'postmaster' }) }),
       );
     }
-    const settings = mailboxSettings(config);
     const providers = createMailProviders(settings);
     // S07: optional AI and company research, each off unless the operator turned it on.
     const ai = aiSettings(config);

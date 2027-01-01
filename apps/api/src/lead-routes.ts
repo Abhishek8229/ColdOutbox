@@ -307,7 +307,11 @@ export function registerLeadRoutes(app: ApiApp, deps: LeadRouteDeps): void {
     },
     async (request, reply) => {
       if (!checksOn) {
-        throw new AppError('domain_checks_off', 'Domain checks are turned off on this ColdOutbox server.', 409);
+        throw new AppError(
+          'domain_checks_off',
+          'Domain checks are turned off on this ColdOutbox server. The operator turns them on with DOMAIN_CHECKS=dns.',
+          409,
+        );
       }
       const actor = request.auth;
       const result = await tools.inWorkspace(request, request.params.workspaceId, 'leads.edit', async (tx, access) => {

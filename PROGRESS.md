@@ -2,9 +2,21 @@
 
 - **Owner:** Abhishek Kumar Tiwari ([@Abhishek8229](https://github.com/Abhishek8229))
 - **Repository:** <https://github.com/Abhishek8229/ColdOutbox> (default branch `main`)
-- **Current work:** pre-deployment readiness pass on `fix/pre-deployment-readiness` (from `main` commit `fef6d5b`, after main CI #92 passed). The dispatcher pass fix (`fix/backlog-pass-determinism`) merged as `fef6d5b`; scheduling and reliability fixes merged through [PR #28](https://github.com/Abhishek8229/ColdOutbox/pull/28) as `f3bd9f4`; follow-up delay enforcement merged through [PR #27](https://github.com/Abhishek8229/ColdOutbox/pull/27) as `1d6a48e`; follow-up delay precision merged through [PR #26](https://github.com/Abhishek8229/ColdOutbox/pull/26) as `9b5db76`; deliverability checks and follow-up recovery merged through [PR #25](https://github.com/Abhishek8229/ColdOutbox/pull/25) as `8fdf57b`; sending safety and campaign reliability merged through [PR #24](https://github.com/Abhishek8229/ColdOutbox/pull/24) as `c2ab0c4`; warm-up removal merged through [PR #22](https://github.com/Abhishek8229/ColdOutbox/pull/22) as `414dfe6`; SPF address lookups merged through [PR #20](https://github.com/Abhishek8229/ColdOutbox/pull/20) as `4a2ad52`; SPF lookup evaluation and External AI change detection merged through [PR #19](https://github.com/Abhishek8229/ColdOutbox/pull/19) as `04bc4a4`; reliability and safety fixes merged through [PR #18](https://github.com/Abhishek8229/ColdOutbox/pull/18) as `8f66f40`. Nothing is deployed yet.
+- **Current work:** production activation on `feat/sending-production-activation` (see [Production activation](#production-activation)). The pre-deployment readiness pass and public policy pages merged to `main`; the hosted service runs at <https://coldoutbox.abhishekt.dev>.
 - **Previous work:** S10 merged through [PR #15](https://github.com/Abhishek8229/ColdOutbox/pull/15) as `45b9766`; post-merge CI run #58 on `main` passed. S09 merged through [PR #14](https://github.com/Abhishek8229/ColdOutbox/pull/14) as `15f8663`; pre-merge CI run #55 and post-merge run #56 passed. The frontend and UX revamp merged through [PR #13](https://github.com/Abhishek8229/ColdOutbox/pull/13) as `611fbc6`.
 - **Next stage:** none planned. S10 is the last stage in the build sequence; production release work needs the owner's decisions listed under S10.
+
+## Production activation
+
+On `feat/sending-production-activation` from `main` commit `fbe89a7`. The owner authorized the whole release for this task: CI, merge and deployment.
+
+- **Campaign simulation removed.** The `/simulate` endpoint, the Run simulation section, assumed capacity and all simulation wording are gone (PRD 2.13). Approvals, pre-launch checks and launch confirmation are unchanged. Simulated provider modes remain only as developer test doubles that production refuses.
+- **Records made by test doubles** are never submitted, synced or reported on a live server. They still count for suppression, claims, limits and duplicate prevention.
+- **Turning sending on sends nothing by itself** (migration 0059): a worker that starts live after another mode stops every workspace with waiting mail until a person resumes.
+- **Company research in live mode** failed on every page because the pinned DNS lookup did not answer Node 24's request for all addresses. Fixed, and non-public IPv6 forms are now refused.
+- **AI off:** AI screens are hidden and company research is reachable without AI.
+- **Not offered, unchanged:** self-service account or workspace deletion does not exist. A/B testing works only for older shared-template campaigns, because every new campaign has a writing method.
+- **External checks still needed:** Google OAuth verification of the mailbox client, Microsoft publisher verification, and a separate Postmaster Tools OAuth client. No real email was sent during this work.
 
 ## Stage handoff from S04 onward
 

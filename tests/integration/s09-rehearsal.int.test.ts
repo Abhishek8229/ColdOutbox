@@ -6,8 +6,9 @@
  *   workspace imports and reads, with the second workspace's warmed read
  *   times, memory, CPU, queue backlog and database growth recorded;
  * - a campaign over those 12,000 contacts with two follow-ups across nine
- *   simulated mailboxes simulated (36,000 possible steps) without creating
- *   any message, job, reservation or counter.
+ *   synthetic mailboxes, checked and planned as a launch would plan it
+ *   (36,000 possible steps) without creating any message, job, reservation or
+ *   counter.
  * Measurements are printed as one `S09-REHEARSAL` line for PROGRESS.md. The
  * ceilings are generous; they catch a regression, not a tuning target. The
  * stop, crash, two-worker, trial and payment races are covered by
@@ -16,7 +17,8 @@
  */
 import { performance } from 'node:perf_hooks';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
-import { campaignDetail, simulationResult, type CampaignDetail } from '@coldoutbox/contracts';
+import { campaignChecks, campaignDetail, scheduleLoad, type CampaignDetail } from '@coldoutbox/contracts';
+import { normalizeSettings, planLaunchTimes, sharedByDate } from '@coldoutbox/core';
 import type { RunningWorker } from '../../apps/worker/src/worker.ts';
 import { TestBrowser, adminQuery, apiHarness, type ApiHarness } from '../support/api-harness.ts';
 import { createTestDatabase, type TestDatabase } from '../support/db-harness.ts';
@@ -70,7 +72,7 @@ afterAll(async () => {
 });
 
 describe('S09 capacity rehearsal', () => {
-  it('stays within bounds for 12,000 contacts, nine mailboxes and 36,000 simulated steps', async () => {
+  it('stays within bounds for 12,000 contacts, nine mailboxes and 36,000 planned steps', async () => {
     const a = await signIn('rehearsal-a');
     const b = await signIn('rehearsal-b');
     const results: Record<string, unknown> = {};
@@ -136,7 +138,7 @@ describe('S09 capacity rehearsal', () => {
     results.databaseGrowthMiB = Number((((await dbBytes()) - sizeBefore) / 1_048_576).toFixed(1));
     expect(percentile(reads, 95)).toBeLessThan(2_000);
 
-    // Nine simulated mailboxes and a campaign with two follow-ups over every imported contact.
+    // Nine synthetic mailboxes and a campaign with two follow-ups over every imported contact.
     const boxes = await admin<{ id: string }>(
       `insert into coldoutbox.mailboxes (workspace_id, provider, provider_account_id, email, domain, connected_by, simulated)
        select $1, 'google', 'sender' || n || '@sending.example.com', 'sender' || n || '@sending.example.com',
@@ -188,7 +190,7 @@ describe('S09 capacity rehearsal', () => {
     detail = campaignDetail.parse(saved.json());
     expect(detail.audienceCount).toBe(file.distinct);
 
-    // Synthetic permission evidence for everyone, so the forecast covers every possible step.
+    // Synthetic permission evidence for everyone, so the plan covers every possible step.
     t = performance.now();
     const permitted = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/campaigns/${detail.id}/permissions`, {
       payload: {
@@ -211,27 +213,39 @@ describe('S09 capacity rehearsal', () => {
       );
     const before = await counts();
     t = performance.now();
-    const sim = await a.browser.request('POST', `/api/v1/workspaces/${a.ws}/campaigns/${detail.id}/simulate`, {
-      payload: { scope: 'eligible' },
+    const checked = await a.browser.request('GET', `/api/v1/workspaces/${a.ws}/campaigns/${detail.id}/checks`);
+    results.checks12000Ms = Math.round(performance.now() - t);
+    expect(checked.statusCode, checked.body).toBe(200);
+    const checks = campaignChecks.parse(checked.json());
+    expect(checks.audience).toBe(file.distinct);
+    expect(checks.eligibility.eligible).toBeGreaterThan(11_000);
+
+    // The launch planning input, then the same scheduling function the launch runs.
+    t = performance.now();
+    const loaded = await a.browser.request('GET', `/api/v1/workspaces/${a.ws}/campaigns/${detail.id}/schedule-load`);
+    expect(loaded.statusCode, loaded.body).toBe(200);
+    const load = scheduleLoad.parse(loaded.json());
+    expect(load.recipients.mailbox).toHaveLength(checks.eligibility.eligible);
+    const { forecast } = planLaunchTimes({
+      settings: normalizeSettings(detail.settings),
+      mailboxes: load.mailboxes,
+      recipients: load.recipients.mailbox.map((mailbox, i) => {
+        const company = load.recipients.company[i];
+        return { mailbox, company: company === null || company === undefined ? null : String(company) };
+      }),
+      now: Date.now(),
+      seed: detail.id,
+      shared: sharedByDate(load.shared),
+      workspaceDaily: load.workspaceDaily,
+      globalLimits: load.globalLimits,
     });
-    results.simulate36000Ms = Math.round(performance.now() - t);
-    expect(sim.statusCode, sim.body).toBe(200);
-    const s = simulationResult.parse(sim.json());
-    expect(s.effects).toEqual({
-      emailsSent: 0,
-      jobsCreated: 0,
-      capacityReserved: 0,
-      aiUnitsUsed: 0,
-      countersChanged: 0,
-    });
-    expect(s.forecast.totals.maxPossible).toBe(s.audience.included * 3);
-    expect(s.audience.included).toBeGreaterThan(11_000);
-    expect(s.audience.unique).toBe(file.distinct);
-    results.simulatedTotalSteps = s.forecast.totals.total;
-    results.simulatedSendingDays = s.forecast.sendingDays;
-    results.simulatedPeople = s.audience.unique;
-    results.simulatedIncluded = s.audience.included;
-    results.simulatedMaxSteps = s.forecast.totals.maxPossible;
+    results.plan36000Ms = Math.round(performance.now() - t);
+    expect(forecast.totals.maxPossible).toBe(load.recipients.mailbox.length * 3);
+    results.plannedTotalSteps = forecast.totals.total;
+    results.plannedSendingDays = forecast.sendingDays;
+    results.plannedPeople = checks.audience;
+    results.plannedIncluded = load.recipients.mailbox.length;
+    results.plannedMaxSteps = forecast.totals.maxPossible;
     expect(await counts()).toEqual(before);
     // No import created send work, in either workspace.
     expect(before[0]?.intents).toBe(0);

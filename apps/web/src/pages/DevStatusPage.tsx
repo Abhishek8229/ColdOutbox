@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { useEffect, useId } from 'react';
+import { Navigate } from 'react-router';
 import type { DiagnosticRunList, DiagnosticRunRequest, SystemStatus } from '@coldoutbox/contracts';
 import { ApiError, createRun, getSystemStatus, listRuns } from '../api.ts';
 import { Mark } from '../components/shell/Brand.tsx';
@@ -19,9 +20,13 @@ const mode = import.meta.env.MODE;
 
 /** S00 development status page. Development and test only: the API serves no status data in production. */
 export function DevStatusPage() {
+  const status = useQuery({ queryKey: ['system-status'], queryFn: getSystemStatus });
   useEffect(() => {
     document.title = 'ColdOutbox · development preview';
   }, []);
+  // A production server has no diagnostics: nobody is shown this page there.
+  if (status.error instanceof ApiError && status.error.code === 'diagnostics_disabled')
+    return <Navigate to="/" replace />;
   return (
     <div className="shell dev-status">
       <header className="topbar">

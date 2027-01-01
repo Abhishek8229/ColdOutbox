@@ -131,11 +131,6 @@ export function scheduleFields(iso: string, zone: string): ComposeScheduleInput 
 function MailboxBadges({ m }: { m: ComposeMailbox }) {
   return (
     <span className="badges">
-      {m.simulated ? (
-        <span className="badge" data-tone="info">
-          Simulated
-        </span>
-      ) : null}
       {m.status !== 'connected' ? (
         <span className="badge" data-tone="warn">
           {m.status.replace(/_/g, ' ')}
@@ -995,11 +990,6 @@ export function PreviewDialog({
                 {p.from ? (
                   <>
                     {p.from.name ? <strong>{p.from.name}</strong> : null} <span>&lt;{p.from.address}&gt;</span>
-                    {p.from.simulated ? (
-                      <span className="badge" data-tone="info">
-                        Simulated
-                      </span>
-                    ) : null}
                   </>
                 ) : (
                   <span className="faint">No mailbox chosen</span>

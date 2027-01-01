@@ -334,24 +334,11 @@ function ModeNotices({ data }: { data: DeliverabilityOverview }) {
     <>
       {data.dnsChecks === 'off' ? (
         <div className="notice notice--warn">
-          <p>DNS checks are turned off on this server (DOMAIN_CHECKS=off), so domain records are not checked.</p>
+          <p>
+            DNS checks are turned off on this server, so domain records are not checked. The server operator turns them
+            on with DOMAIN_CHECKS=dns.
+          </p>
         </div>
-      ) : data.dnsChecks === 'fixture' ? (
-        <p className="status-line">
-          <Badge tone="info">Test answers</Badge>
-          <span>
-            <strong>Test answers.</strong> This server answers DNS lookups with fixed test results.
-          </span>
-        </p>
-      ) : null}
-      {data.blocklist.mode === 'simulated' ? (
-        <p className="status-line">
-          <Badge tone="info">Simulated</Badge>
-          <span>
-            <strong>Simulated blocklist results.</strong> No HetrixTools account is used. Results are fixed examples for
-            development and say nothing about your real domains.
-          </span>
-        </p>
       ) : null}
     </>
   );
@@ -378,7 +365,6 @@ function MailboxReadinessCard({
       </div>
       <p className="meta-line">
         <span>{providerLabel(m.provider)}</span>
-        {m.simulated ? <span>Simulated</span> : null}
         <span>{overall.explanation}</span>
       </p>
       <ul className="readiness__items" aria-label={`Readiness of ${m.email}`}>
@@ -580,7 +566,7 @@ function DomainHealthCard({
             Checking now…
           </>
         ) : d.health ? (
-          `Records last checked ${ago(d.health.checkedAt)} (${formatDateTime(d.health.checkedAt)})${d.health.method === 'fixture' ? ' with test answers' : d.health.method === 'none' ? ', not looked up' : ''}.`
+          `Records last checked ${ago(d.health.checkedAt)} (${formatDateTime(d.health.checkedAt)})${d.health.method === 'none' ? ', not looked up' : ''}.`
         ) : (
           'Not checked yet.'
         )}
@@ -636,7 +622,6 @@ function DomainHealthCard({
           <h4 className="evidence__title">Blocklists (HetrixTools)</h4>
           <p className="badges">
             <Badge tone={blTone}>{BLOCKLIST_TEXT[bl.state].label}</Badge>
-            {bl.simulated ? <Badge tone="muted">Simulated</Badge> : null}
           </p>
           <p className="faint">{BLOCKLIST_TEXT[bl.state].explanation}</p>
           {bl.listed.length > 0 ? (
@@ -797,19 +782,11 @@ function BlocklistSettingsCard({
           Blocklist monitoring
         </h2>
         <Badge tone={b.mode === 'off' ? 'muted' : b.configured ? 'ok' : 'warn'}>
-          {b.mode === 'off'
-            ? 'Not set up'
-            : b.mode === 'simulated'
-              ? 'Simulated'
-              : b.configured
-                ? 'Connected'
-                : 'No account'}
+          {b.mode === 'off' ? 'Not set up' : b.configured ? 'Connected' : 'No account'}
         </Badge>
       </div>
       {b.mode === 'off' ? (
-        <p>The server operator turns this on with BLOCKLIST_MONITOR. Everything else works without it.</p>
-      ) : b.mode === 'simulated' ? (
-        <p>Simulated results need no account.</p>
+        <p>The server operator turns this on with BLOCKLIST_MONITOR=live. Everything else works without it.</p>
       ) : (
         <>
           {b.configured ? (

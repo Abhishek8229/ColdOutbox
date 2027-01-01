@@ -1,5 +1,5 @@
-import { createBoss, createDatabase, createPool } from '@coldoutbox/db';
-import type { Logger } from '@coldoutbox/runtime';
+import { createBoss, createDatabase, createPool, recordSendingServerMode } from '@coldoutbox/db';
+import { mailboxSettings, type Logger } from '@coldoutbox/runtime';
 import { buildApp, type ApiApp } from './app.ts';
 import { DEFAULT_WEB_DIST, type ApiConfig } from './config.ts';
 
@@ -36,6 +36,11 @@ export async function startServer(config: ApiConfig, logger: Logger): Promise<Ru
     throw err;
   }
 
+  // Sending turned on again later needs a person's resume (see recordSendingServerMode).
+  if (mailboxSettings(config).outbound === 'off')
+    await recordSendingServerMode(db, 'off').catch((err: unknown) => {
+      logger.warn({ err }, 'could not record that sending is off; the worker records it too');
+    });
   const app = await buildApp({ config, logger, pool, db, boss, webDist: config.WEB_DIST_DIR ?? DEFAULT_WEB_DIST });
   let address: string;
   try {

@@ -2,7 +2,7 @@
 
 This guide covers the S04 screens and settings: **Deliverability**, **Protection**, **Companies** and **Recycle Bin**, plus the holds and recipient history shown in each lead's panel. Requirement IDs are from [PRD.md](../PRD.md): 1.03, 1.08, 1.09, 1.14, 1.17, 1.31, 1.37, 1.54, 2.05 and 2.07.
 
-**Status.** Everything here was checked with synthetic data, the local mailbox provider double, fixed DNS answers and simulated HetrixTools results. No real DNS record, mailbox, delivery report or HetrixTools account has been used. Nothing in S04 sends mail, changes DNS or creates monitors.
+**Status.** The hosted service at <https://coldoutbox.abhishekt.dev> runs real DNS checks, HetrixTools monitoring with each workspace's own key and read-only Gmail Postmaster Tools (owner decision, 1 January 2027). Fresh self-hosted installations have monitoring and Postmaster Tools off. Automated tests use synthetic data, fixed DNS answers and local test doubles, so they do not verify live services; live checks are recorded in [PROGRESS.md](../PROGRESS.md). Nothing described here sends mail on its own, changes DNS or creates monitors.
 
 ## Domain health (1.03)
 
@@ -116,7 +116,7 @@ ColdOutbox reads the results of blacklist monitors that a workspace creates in i
 `BLOCKLIST_MONITOR` (API and worker):
 
 - `off` (default): no blocklist data. The screens say monitoring is not set up.
-- `simulated`: fixed answers for development and tests, marked **Simulated**. Domains containing `listed` are reported on two lists, `unmonitored` have no monitor, `stale` were checked five days ago, `hxerror` fail. Refused in production.
+- `simulated`: developer test double with fixed answers, marked **Simulated**. Domains containing `listed` are reported on two lists, `unmonitored` have no monitor, `stale` were checked five days ago, `hxerror` fail. Production refuses it at start-up.
 - `live`: an owner pastes the workspace's own API key under Deliverability. It is sealed with `MAILBOX_TOKEN_KEYS` and `MAILBOX_TOKEN_KEY_ID`, bound to the workspace, and never returned. One account is never shared between workspaces.
 
 States are kept apart: **Listed**, **Not listed**, **Not monitored**, **Out of date** (older than two days), **Not set up**, **Could not read** and **Not read yet**. Only a fresh check with no listing is "not listed". A listing puts the domain on hold for an owner. An error keeps the previous result with its date. Results are read when the page is opened and the last read is more than a day old, or on **Read blocklist results**. A public blocklist says nothing about a mailbox provider's private rating.
@@ -146,7 +146,7 @@ The consent uses the authorization code flow with state, PKCE (S256), a ten-minu
 2. On the OAuth consent screen, add the scopes `openid`, `.../auth/userinfo.email` and `.../auth/postmaster.traffic.readonly`. Confirm the classification Google shows for the Postmaster scope and whether the app needs verification before the public can use it. That is not verified here.
 3. Create an OAuth client of type **Web application** for Postmaster Tools only. Do not reuse the mailbox client: revoking a Postmaster authorization at Google ends every permission that client holds for that account. With a shared client, ColdOutbox does not revoke and `ops doctor` warns.
 4. Add the authorized redirect URI exactly `https://<your PUBLIC_ORIGIN>/api/v1/postmaster-oauth/callback` (locally `http://localhost:5310/api/v1/postmaster-oauth/callback` with `pnpm dev`, or `http://127.0.0.1:4310/api/v1/postmaster-oauth/callback` when serving the built API directly).
-5. Set `POSTMASTER_TOOLS=live`, `POSTMASTER_GOOGLE_CLIENT_ID` and `POSTMASTER_GOOGLE_CLIENT_SECRET` for the API and the worker. `MAILBOX_TOKEN_KEYS` and `MAILBOX_TOKEN_KEY_ID` must be set. When the client or the keys are missing, the integration says **not fully configured** and the rest of ColdOutbox starts normally; `ops doctor` names the missing setting. Production refuses `POSTMASTER_TOOLS=simulated`.
+5. Set `POSTMASTER_TOOLS=live`, `POSTMASTER_GOOGLE_CLIENT_ID` and `POSTMASTER_GOOGLE_CLIENT_SECRET` for the API and the worker. `MAILBOX_TOKEN_KEYS` and `MAILBOX_TOKEN_KEY_ID` must be set. When the client or the keys are missing, the integration says **not fully configured** and the rest of ColdOutbox starts normally; `ops doctor` names the missing setting. Production refuses the developer test double (`POSTMASTER_TOOLS=simulated`). Self-hosters need their own client, and Google may require app verification before other people can use it.
 
 Before connecting, the domain owner adds and verifies the sending domain at [postmaster.google.com](https://postmaster.google.com) with a DNS TXT record, or adds the connecting Google account as a user of the domain.
 
@@ -174,6 +174,8 @@ Before connecting, the domain owner adds and verifies the sending domain at [pos
 
 ### Trying it locally
 
+For developers and tests only; production refuses the double.
+
 1. In `.env`, add `POSTMASTER_TOOLS=simulated` and `POSTMASTER_SIMULATOR_URL=http://127.0.0.1:4398` next to the mailbox simulator settings (`MAILBOX_TOKEN_KEYS` must be set).
 2. Start `pnpm mail:simulator`, `pnpm postmaster:simulator` and `pnpm dev`, sign in and connect `ana@alpha.test` and `ben@beta.test` under Mailboxes.
 3. Under Deliverability, choose **Connect Postmaster Tools** and continue as `postmaster@alpha.test`. alpha.test has 120 days of synthetic history with gaps, beta.test only a few low-volume days, and gamma.test is refused as unverified.
@@ -187,6 +189,8 @@ Each mailbox lists its evidence item by item: connection, reply monitoring (sync
 
 ## Trying it locally
 
+For developers and tests only.
+
 1. Set up the mailbox provider double as in [docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double).
 2. In `.env`, add `BLOCKLIST_MONITOR=simulated` and `DOMAIN_CHECKS=fixture`. The fixture DNS answers are accepted outside tests only with `APP_ENV=development` and `MAILBOX_PROVIDERS=simulated`.
 3. Run `pnpm db:migrate`, start `pnpm mail:simulator` and `pnpm dev`, sign in and import `test-results/s03-demo-leads.csv`.
@@ -197,9 +201,11 @@ The simulator script prints the exact mailbox names. Remove the added lines from
 
 ## What has not been verified
 
+The automated tests do not cover the following, and no live verification of them is recorded here:
+
 - Real delivery reports from Gmail and Microsoft 365, including their exact wording and headers. The rules use standard status codes and common phrases; unrecognised reports are held as unclear.
 - Graph returns automation headers only with a message's details, so a Microsoft delivery report is recognised by its sender and subject.
 - Real DNS lookups of real sending domains. Nested includes, redirects, mail server addresses and the SPF limits are checked only against fixed DNS answers.
 - The live HetrixTools API, its rate limits and its response for a disabled monitor.
 - Return dates in languages other than English month names.
-- Google Postmaster Tools (S10) against a real Google account and a verified domain. Checked only against the local double: Google's acceptance of the consent and scopes, whether postmaster.traffic.readonly needs app verification for public use, the exact filter syntax for error types and reasons, rate values as fractions from 0 to 1 (as in API v1), how Google encodes an explicit zero, its quotas and Retry-After behaviour, and the answer for an unverified domain.
+- Google Postmaster Tools (S10) against a real Google account and a verified domain. Tested only against the local double: Google's acceptance of the consent and scopes, whether postmaster.traffic.readonly needs app verification for public use, the exact filter syntax for error types and reasons, rate values as fractions from 0 to 1 (as in API v1), how Google encodes an explicit zero, its quotas and Retry-After behaviour, and the answer for an unverified domain.

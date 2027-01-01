@@ -708,10 +708,7 @@ function MessageRow({
           <span className="faint">{m.status === 'scheduled' ? 'No confirmed time' : 'After the previous step'}</span>
         )}
       </td>
-      <td>
-        {m.sender}
-        {m.simulated ? <span className="cell-sub">Simulated</span> : null}
-      </td>
+      <td>{m.sender}</td>
       <td>
         {canResolve && (m.status === 'unknown' || m.status === 'accepted') ? (
           <>

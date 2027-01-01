@@ -12,6 +12,7 @@ import {
   type SequenceStep,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine } from './context.ts';
 import { COMPANY_GROUP } from './company-group.ts';
 import { armIntent } from './sending.ts';
 import { getAttributionSettings, listAttributionCodes, mailboxWebsiteLinks } from './website.ts';
@@ -264,7 +265,7 @@ export async function listManualEmails(
       from coldoutbox.compose_emails c
       join coldoutbox.send_intents i on i.workspace_id = c.workspace_id and i.id = c.intent_id
       left join coldoutbox.users u on u.id = c.created_by
-     where c.workspace_id = ${workspaceId} and i.kind = 'manual' and ${filter}
+     where c.workspace_id = ${workspaceId} and i.kind = 'manual' and ${filter} and ${genuine(sql`i.simulated`)}
        and (c.created_by = ${viewer.userId} or i.mailbox_id = any(${sql.param(viewer.readableMailboxIds)}::uuid[]))
      order by ${order} limit ${limit}`);
   return rows.rows.map((r) => ({
@@ -708,7 +709,7 @@ export async function manualRecipients(
       select i.email_hash, lower(i.recipient_email) as email, i.sender_email, i.mailbox_id, i.conversation_id,
              coalesce(i.accepted_at, i.sent_at) as at
         from coldoutbox.send_intents i
-       where i.workspace_id = ${workspaceId} and i.kind = 'manual' and i.status in ('accepted', 'sent')
+       where i.workspace_id = ${workspaceId} and i.kind = 'manual' and i.status in ('accepted', 'sent') and ${genuine(sql`i.simulated`)}
          and coalesce(i.accepted_at, i.sent_at) is not null
          and i.mailbox_id = any(${sql.param([...input.readableMailboxIds])}::uuid[])
          ${input.emailHash ? sql`and i.email_hash = ${input.emailHash}` : sql``}),

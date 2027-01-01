@@ -16,6 +16,7 @@ import {
   resolveMatchReview,
   type InboxFilter,
 } from '../api.ts';
+import { useAiOffered } from '../components/ai-offered.ts';
 import { useWorkspaceOutlet, workspaceKey } from '../components/AppShell.tsx';
 import {
   ErrorNotice,
@@ -541,6 +542,8 @@ function Thread({
   });
   const titleId = useId();
   const labels = useConversationLabels(workspaceId, conversationId);
+  const { workspace } = useWorkspaceOutlet();
+  const aiOffered = useAiOffered(workspace);
   return (
     <article className="thread" aria-labelledby={titleId}>
       <button type="button" className="btn btn--ghost btn--small thread__back" onClick={onBack}>
@@ -592,7 +595,7 @@ function Thread({
               </MessageItem>
             ))}
           </ol>
-          {labels.data && labels.data.messages.length > 0 && labels.data.suggestions.reason ? (
+          {aiOffered === true && labels.data && labels.data.messages.length > 0 && labels.data.suggestions.reason ? (
             <p className="faint">{labels.data.suggestions.reason}</p>
           ) : null}
           <ConversationActions workspaceId={workspaceId} conversationId={conversationId} />

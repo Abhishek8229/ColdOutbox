@@ -3,7 +3,7 @@
  * every AI setting at its default (off) and synthetic leads only: the
  * creation dialog's defaults, choosing a structure, an External AI batch
  * prepared and its sample answer imported, editing an imported draft,
- * switching to Manual and filling missing drafts, and Built-in AI explaining
+ * switching to Manual and filling missing drafts, and Built-in AI not offered while
  * that it is unavailable. Nothing is sent and no AI request is made.
  */
 import type { Page } from '@playwright/test';
@@ -39,7 +39,7 @@ async function createWithDialog(page: Page, name: string) {
 }
 
 test.describe('campaign writing methods', () => {
-  test('create, structure, External AI import, edit, Manual fill and Built-in AI off @desktop-only', async ({
+  test('create, structure, External AI import, edit, Manual fill and no Built-in AI when off @desktop-only', async ({
     page,
     google,
   }) => {
@@ -156,15 +156,14 @@ test.describe('campaign writing methods', () => {
     await expect(page.getByText(/filled for 1 person/)).toBeVisible();
     await expect(page.getByText(/3 of 3|2 of 3/)).toBeVisible();
 
-    // Built-in AI with AI off on this server: explained, nothing turned on.
+    // AI is off on this server: Built-in AI is not a choice, and company research stays reachable.
     await page.getByRole('button', { name: 'Change method' }).first().click();
-    await page.getByRole('dialog').getByRole('radio', { name: 'Built-in AI', exact: true }).check({ force: true });
-    await expect(page.getByRole('dialog').getByText(/Not available on this server right now/)).toBeVisible();
-    await page.getByRole('dialog').getByRole('button', { name: 'Switch to Built-in AI' }).click();
-    await page.getByRole('tab', { name: 'Generate' }).click();
-    await expect(page.getByText('Built-in AI is not available right now.')).toBeVisible();
-    await expect(page.getByRole('button', { name: /Writing help and research/ })).toBeVisible();
-    await page.screenshot({ path: shots('6-builtin-off') });
+    await expect(page.getByRole('dialog').getByRole('radio', { name: 'Manual', exact: true })).toBeChecked();
+    await expect(page.getByRole('dialog').getByRole('radio', { name: 'Built-in AI', exact: true })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await page.getByRole('tab', { name: 'Structure and sequence' }).click();
+    await expect(page.getByLabel('Research the companies in this audience')).toBeVisible();
+    await page.screenshot({ path: shots('6-ai-off') });
   });
 
   test('an imported draft whose recipient changed since the export waits for review', async ({ page, google }) => {

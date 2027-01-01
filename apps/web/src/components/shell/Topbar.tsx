@@ -147,12 +147,12 @@ function CreditBalance({ workspace }: { workspace: WorkspaceDetail }) {
   const bought = data.purchased.available;
   const total = trial + bought;
   const reserved = data.trial.balance.reserved + data.purchased.reserved;
-  // Credits pay only for hosted drafting. Where it is off and nothing is held, there is nothing to show.
-  if (!data.hosted.available && total === 0 && reserved === 0) return null;
+  // Credits pay only for hosted drafting. A server without it shows nothing about credits.
+  if (data.hosted.mode === 'off' || (!data.hosted.available && total === 0 && reserved === 0)) return null;
   const detail = [
     `${plural(trial, 'free trial draft')} and ${plural(bought, 'purchased unit')}`,
     ...(reserved > 0 ? [`${n(reserved)} held by requests without a confirmed result`] : []),
-    ...(data.hosted.available ? [] : ['Hosted drafting is off on this server']),
+    ...(data.hosted.available ? [] : ['Hosted drafting is paused on this server']),
   ].join('. ');
   return (
     <span className="credit-chip" data-tip={`${n(total)} AI drafts left`} data-tip-sub={detail} data-tip-side="bottom">

@@ -12,6 +12,7 @@ import {
   type HoldSource,
 } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuineMailbox } from './context.ts';
 import { emailHash, textArray } from './leads.ts';
 import { dismissHash } from './mail-sync.ts';
 import { recordPermanentRefusals } from './refusals.ts';
@@ -439,7 +440,7 @@ export async function listRecipientEvents(
   workspaceId: string,
   filter: EventFilter = {},
 ): Promise<RecipientEventRow[]> {
-  const parts = [sql`e.workspace_id = ${workspaceId}`];
+  const parts = [sql`e.workspace_id = ${workspaceId}`, genuineMailbox(sql`e.mailbox_id`)];
   if (filter.kinds?.length) parts.push(sql`e.kind = any(${textArray(filter.kinds)})`);
   if (filter.recipientHashes) parts.push(sql`e.recipient_hash = any(${textArray(filter.recipientHashes)})`);
   if (filter.mailboxEmails) parts.push(sql`e.mailbox_email = any(${textArray(filter.mailboxEmails)})`);
@@ -502,7 +503,7 @@ export async function failureCountsByMailbox(
   const rows = await tx.execute<{ mailbox_email: string; category: string; n: number }>(sql`
     select mailbox_email, category, count(*)::int as n from coldoutbox.recipient_events
      where workspace_id = ${workspaceId} and kind = 'delivery_failure'
-       and occurred_at > now() - make_interval(days => ${days})
+       and occurred_at > now() - make_interval(days => ${days}) and ${genuineMailbox(sql`recipient_events.mailbox_id`)}
      group by 1, 2`);
   const out = new Map<string, FailureCounts>();
   for (const r of rows.rows) {

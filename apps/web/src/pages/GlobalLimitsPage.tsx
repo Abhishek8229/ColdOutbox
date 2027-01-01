@@ -614,11 +614,6 @@ function LimitsEditor({ workspace }: { workspace: WorkspaceDetail }) {
                                       {m.status.replace(/_/g, ' ')}
                                     </span>
                                   ) : null}
-                                  {m.simulated ? (
-                                    <span className="badge" data-tone="info">
-                                      Simulated
-                                    </span>
-                                  ) : null}
                                 </span>
                               </th>
                               <td data-label="Limit">

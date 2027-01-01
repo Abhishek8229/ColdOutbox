@@ -123,6 +123,9 @@ function failureText(kind: AnalyticsFailure, retryAfterSeconds: number | null): 
     : FAILURE_TEXT[kind];
 }
 
+const ANALYTICS_SETUP =
+  'Website analytics are not set up on this server. The operator sets WEBSITE_ANALYTICS=live with MAILBOX_TOKEN_KEYS and MAILBOX_TOKEN_KEY_ID; then each workspace owner adds their own Simple Analytics API key here.';
+
 export interface WebsiteDeps {
   tools: SessionTools;
   db: Database;
@@ -266,7 +269,7 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
   /** Refresh one workspace's cache. Returns the status code recorded. */
   const sync = async (request: Parameters<SessionTools['inWorkspace']>[0], workspaceId: string, manual: boolean) => {
     const client = statsClient(deps);
-    if (!client) throw new AppError('analytics_off', 'Website analytics are not set up on this server.', 409);
+    if (!client) throw new AppError('analytics_off', ANALYTICS_SETUP, 409);
     // A person asking for fresh numbers calls a paid provider, so it needs the permission to run checks.
     const permission = manual ? 'deliverability.check' : 'results.view';
     const prepared = await tools.inWorkspace(request, workspaceId, permission, async (tx, access) => {
@@ -519,7 +522,7 @@ export function registerWebsiteRoutes(app: ApiApp, deps: WebsiteDeps): void {
     },
     async (request) => {
       const client = statsClient(deps);
-      if (!client) throw new AppError('analytics_off', 'Website analytics are not set up on this server.', 409);
+      if (!client) throw new AppError('analytics_off', ANALYTICS_SETUP, 409);
       const input = analyticsConnectRequest.parse(request.body);
       const hostname = input.hostname
         .trim()

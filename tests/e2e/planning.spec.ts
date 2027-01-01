@@ -1,7 +1,7 @@
 /**
  * Planning without a mailbox, in the browser against the production build: a fresh workspace imports people for a
- * campaign, writes and approves their emails and simulates with assumed capacity. No mailbox is connected, so
- * nothing can be sent. Synthetic reserved-domain addresses only.
+ * campaign and writes and approves their emails. No mailbox is connected, so nothing can be sent. Synthetic
+ * reserved-domain addresses only.
  */
 import type { Page } from '@playwright/test';
 import { expectAccessible, expectNoHorizontalScroll } from './a11y.ts';
@@ -46,10 +46,7 @@ async function approveCurrent(page: Page, label: 'Initial email' | 'Follow-up 1'
   await settle(page);
 }
 
-test('a campaign is prepared, approved and simulated before any mailbox is connected', async ({
-  page,
-  google,
-}, testInfo) => {
+test('a campaign is prepared and approved before any mailbox is connected', async ({ page, google }, testInfo) => {
   test.setTimeout(150_000);
   const project = testInfo.project.name;
   await signInAs(page, google, syntheticIdentity(`planner-${project}`));
@@ -65,6 +62,8 @@ test('a campaign is prepared, approved and simulated before any mailbox is conne
   const campaignUrl = page.url().split('?')[0] ?? '';
   const notice = page.getByText('Planning mode.', { exact: true });
   await expect(notice).toBeVisible();
+  // The notice says how to launch, with a way there.
+  await expect(page.locator('.notice').filter({ has: notice }).getByRole('link', { name: 'Mailboxes' })).toBeVisible();
 
   // Import people for this campaign, then review who joins.
   await page.getByRole('link', { name: 'Import from file' }).click();
@@ -118,7 +117,7 @@ test('a campaign is prepared, approved and simulated before any mailbox is conne
     }
   }
 
-  // A start date: without one there is nothing to forecast.
+  // A start date, as a launch will need one.
   await step(page, /Schedule and limits/);
   await expect(page.getByText(/Planning without a mailbox\. Set your days/)).toBeVisible();
   await page.getByLabel('Start date').fill('2099-01-05');
@@ -149,41 +148,22 @@ test('a campaign is prepared, approved and simulated before any mailbox is conne
   const approved = page.getByRole('group').or(page.getByLabel('Drafts', { exact: true }));
   await expect(approved.locator('.tally__item', { hasText: 'Fully approved' }).first()).toContainText('2');
 
-  // Simulate with assumed capacity.
-  const simulate = async () => {
-    await page.getByText('Only fully approved people').click();
-    await expect(page.getByRole('radio', { name: 'Only fully approved people' })).toBeChecked();
-    await page.getByRole('button', { name: 'Run simulation' }).click();
-    await expect(page.getByText('Hypothetical capacity.')).toBeVisible();
-  };
-  await page.getByLabel('Mailboxes', { exact: true }).fill('1');
-  await page.getByLabel('Emails per mailbox per day').fill('1');
-  await simulate();
-  await expect(notice).toBeVisible();
-  await expect(page.getByText(/1 assumed mailbox at up to 1 emails? a day/)).toBeVisible();
-  await expect(page.getByText('Simulation only.')).toBeVisible();
-  await expect(page.getByText('Assumed mailbox 1').first()).toBeVisible();
-  // Two people with one follow-up each: every message is planned, and more assumed capacity finishes sooner.
-  const tally = (label: string) => page.locator('.tally__item').filter({ has: page.getByText(label, { exact: true }) });
-  await expect(tally('Initial emails')).toContainText('2');
-  await expect(tally('Follow-up 1')).toContainText('2');
-  const span = page.locator('dt', { hasText: 'First and last sending day' }).locator('+ dd');
-  const slow = await span.innerText();
-  await page.getByLabel('Emails per mailbox per day').fill('5');
-  await simulate();
-  await expect(span).not.toHaveText(slow);
-  await page.getByLabel('Emails per mailbox per day').fill('1');
-  await simulate();
-  await expect(span).toHaveText(slow);
+  // The checks name what is ready and what still stops a launch: there is no mailbox.
+  const readiness = page.getByLabel('Readiness', { exact: true });
+  const tally = (label: string) =>
+    readiness.locator('.tally__item').filter({ has: page.getByText(label, { exact: true }) });
+  await expect(tally('Eligible and fully approved')).toContainText('2');
+  await expect(tally('Ready to send')).toContainText('0');
+  await expect(page.getByText(/No mailbox is connected\. Connect one under Mailboxes/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run simulation' })).toHaveCount(0);
   await expectNoHorizontalScroll(page);
   await expectAccessible(page);
-  await page.screenshot({ path: shot(project, 'simulation'), fullPage: true });
+  await page.screenshot({ path: shot(project, 'checks'), fullPage: true });
 
-  // Everything is still there after a reload, including the assumed figures in this browser.
+  // Everything is still there after a reload.
   await settle(page);
   await page.reload();
   await expect(notice).toBeVisible();
-  await expect(page.getByLabel('Emails per mailbox per day')).toHaveValue('1');
   await expect(approved.locator('.tally__item', { hasText: 'Fully approved' }).first()).toContainText('2');
   for (const name of PEOPLE) {
     const drawer = await openPerson(page, name);
@@ -194,9 +174,6 @@ test('a campaign is prepared, approved and simulated before any mailbox is conne
     await expect(drawer).toBeHidden();
     await settle(page);
   }
-  await simulate();
-  await settle(page);
-
   // Nothing was launched, and the sending screen offers no way to launch.
   await page.goto(`${campaignUrl}/sending`);
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();

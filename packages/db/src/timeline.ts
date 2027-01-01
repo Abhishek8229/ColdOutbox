@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import type { Transaction } from './client.ts';
+import { genuine, genuineMailbox } from './context.ts';
 
 /**
  * One contact's history in order (1.32): imports, campaign enrollment,
@@ -86,13 +87,13 @@ export async function leadTimeline(
              c.name, null, i.sender_email || coalesce(' · variant ' || upper(i.variant), '')
         from coldoutbox.send_intents i
         left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
-       where i.workspace_id = ${ws} and i.kind = 'campaign' and i.lead_id = ${lead}
+       where i.workspace_id = ${ws} and i.kind = 'campaign' and i.lead_id = ${lead} and ${genuine(sql`i.simulated`)}
          and (i.submitted_at is not null or i.status in ('cancelled', 'held', 'unknown', 'failed'))
       union all
       select i.submitted_at, 'send', 'submitted', i.step, i.campaign_id, c.name, null, i.sender_email
         from coldoutbox.send_intents i
         left join coldoutbox.campaigns c on c.workspace_id = i.workspace_id and c.id = i.campaign_id
-       where i.workspace_id = ${ws} and i.kind = 'campaign' and i.lead_id = ${lead} and i.submitted_at is not null
+       where i.workspace_id = ${ws} and i.kind = 'campaign' and i.lead_id = ${lead} and i.submitted_at is not null and ${genuine(sql`i.simulated`)}
          and i.status in ('accepted', 'sent')
       union all
       select m.received_at, case when m.auto_kind is null then 'reply' when m.auto_kind = 'delivery_report' then 'delivery_report' else 'automatic_reply' end,
@@ -100,14 +101,14 @@ export async function leadTimeline(
         from coldoutbox.mail_messages m
         join l on true
         join coldoutbox.mailboxes mb on mb.workspace_id = m.workspace_id and mb.id = m.mailbox_id
-       where m.workspace_id = ${ws} and m.direction = 'inbound' and m.removed_at is null
+       where m.workspace_id = ${ws} and m.direction = 'inbound' and m.removed_at is null and ${genuine(sql`mb.simulated`)}
          and m.mailbox_id = any(${mailboxes})
          and (m.from_address = l.email_key or exists (select 1 from coldoutbox.conversation_leads cl
                where cl.workspace_id = m.workspace_id and cl.conversation_id = m.conversation_id and cl.lead_id = l.id))
       union all
       select re.occurred_at, 'delivery_report', coalesce(re.category, re.kind), null, null, null, null, re.status_code
         from coldoutbox.recipient_events re join l on true
-       where re.workspace_id = ${ws} and re.recipient_hash = l.email_hash and re.kind = 'delivery_failure'
+       where re.workspace_id = ${ws} and re.recipient_hash = l.email_hash and re.kind = 'delivery_failure' and ${genuineMailbox(sql`re.mailbox_id`)}
       union all
       select s.created_at, 'do_not_contact', s.reason, null, null, null, u.display_name,
              case when s.withdrawn_at is not null then 'withdrawn' else null end

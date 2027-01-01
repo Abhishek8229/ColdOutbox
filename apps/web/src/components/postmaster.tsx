@@ -277,7 +277,8 @@ function PostmasterBody({
   if (data.mode === 'off')
     return (
       <p className="pm__plain">
-        Not set up on this server. The operator turns it on with POSTMASTER_TOOLS; everything else works without it.
+        Not set up on this server. The operator turns it on with POSTMASTER_TOOLS=live and its own Google client;
+        everything else works without it.
       </p>
     );
   if (!data.configured)
@@ -308,7 +309,6 @@ function PostmasterBody({
         <span>
           Google account <strong className="cell-mono">{conn.account}</strong>
         </span>
-        {conn.simulated ? <Badge tone="info">Simulated</Badge> : null}
         <span>
           {conn.lastSuccessAt
             ? `Last read ${ago(conn.lastSuccessAt)}`

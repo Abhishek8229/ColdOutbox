@@ -25,6 +25,8 @@ import {
   requestResearch,
   startAiBatch,
 } from '../api.ts';
+import { useAiOffered } from './ai-offered.ts';
+import { useWorkspaceOutlet } from './AppShell.tsx';
 import { ErrorNotice, SkeletonRows, errorText, formatDateTime } from './common.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import { FieldPicker } from './field-picker.tsx';
@@ -55,15 +57,20 @@ export function WritingSection({
   canManageSamples: boolean;
 }) {
   const workspaceId = detail.workspaceId;
+  const { workspace } = useWorkspaceOutlet();
+  const aiOffered = useAiOffered(workspace);
   const overview = useQuery({ queryKey: ['workspace', workspaceId, 'ai'], queryFn: () => getAiOverview(workspaceId) });
   const samples = useQuery({
     queryKey: ['workspace', workspaceId, 'samples'],
     queryFn: () => getSamples(workspaceId),
-    enabled: canManageSamples,
+    enabled: canManageSamples && aiOffered === true,
   });
-  const ids = { ai: useId(), brief: useId(), research: useId() };
+  const ids = { ai: useId(), brief: useId() };
   const ai = settings.ai;
-  const researchSaved = Boolean(detail.settings.research);
+  const research = (
+    <CompanyResearchSection detail={detail} settings={settings} change={change} canEdit={canEdit} dirty={dirty} />
+  );
+  if (aiOffered !== true) return <div className="stack">{research}</div>;
   return (
     <div className="stack">
       {overview.data ? <p className="notice">{overview.data.explanation}</p> : null}
@@ -181,42 +188,79 @@ export function WritingSection({
         ) : null}
       </fieldset>
 
-      <fieldset className="stack stack--tight">
-        <legend className="subhead">Company research</legend>
-        <label className="check" htmlFor={ids.research}>
-          <input
-            id={ids.research}
-            type="checkbox"
-            checked={Boolean(settings.research)}
-            disabled={!canEdit}
-            onChange={(e) => {
-              const on = e.target.checked;
-              change((s) => {
-                const next = { ...s };
-                if (on) next.research = { enabled: true };
-                else delete next.research;
-                return next;
-              });
-            }}
-          />{' '}
-          Research the companies in this audience
-        </label>
-        <p className="faint">
-          Optional. You name one public page per company; ColdOutbox reads it and lists sentences found there with the
-          address and date. You approve each one before an AI draft may use it. No people or contact details are looked
-          up, and without approved facts no company claim is made.
-        </p>
-        {researchSaved && !dirty ? (
-          <ResearchPanel workspaceId={workspaceId} campaignId={detail.id} />
-        ) : settings.research ? (
-          <p className="faint">Save to start researching.</p>
-        ) : null}
-      </fieldset>
+      {research}
     </div>
   );
 }
 
-function ResearchPanel({ workspaceId, campaignId }: { workspaceId: string; campaignId: string }) {
+/**
+ * Company research (2.10) uses no AI, so it stays available on a server without built-in AI. Approving a fact
+ * only matters for AI drafts, so that step shows only where AI is offered.
+ */
+export function CompanyResearchSection({
+  detail,
+  settings,
+  change,
+  canEdit,
+  dirty,
+}: {
+  detail: CampaignDetail;
+  settings: CampaignSettings;
+  change: Change;
+  canEdit: boolean;
+  dirty: boolean;
+}) {
+  const { workspace } = useWorkspaceOutlet();
+  const aiOffered = useAiOffered(workspace);
+  const id = useId();
+  const saved = Boolean(detail.settings.research);
+  return (
+    <fieldset className="stack stack--tight">
+      <legend className="subhead">Company research</legend>
+      <label className="check" htmlFor={id}>
+        <input
+          id={id}
+          type="checkbox"
+          checked={Boolean(settings.research)}
+          disabled={!canEdit}
+          onChange={(e) => {
+            const on = e.target.checked;
+            change((s) => {
+              const next = { ...s };
+              if (on) next.research = { enabled: true };
+              else delete next.research;
+              return next;
+            });
+          }}
+        />{' '}
+        Research the companies in this audience
+      </label>
+      <p className="faint">
+        Optional. You name one public page per company; ColdOutbox reads it and lists sentences found there with the
+        address and date.{' '}
+        {aiOffered === true
+          ? 'You approve each one before an AI draft may use it. Without approved facts no company claim is made.'
+          : 'Check them on the page before you use one in an email.'}{' '}
+        No people or contact details are looked up.
+      </p>
+      {saved && !dirty ? (
+        <ResearchPanel workspaceId={detail.workspaceId} campaignId={detail.id} review={aiOffered === true} />
+      ) : settings.research ? (
+        <p className="faint">Save to start researching.</p>
+      ) : null}
+    </fieldset>
+  );
+}
+
+function ResearchPanel({
+  workspaceId,
+  campaignId,
+  review,
+}: {
+  workspaceId: string;
+  campaignId: string;
+  review: boolean;
+}) {
   const client = useQueryClient();
   const research = useQuery({
     queryKey: researchKey(workspaceId, campaignId),
@@ -240,6 +284,7 @@ function ResearchPanel({ workspaceId, campaignId }: { workspaceId: string; campa
               campaignId={campaignId}
               company={c}
               canRun={r.canRun}
+              review={review}
               onChanged={() => void client.invalidateQueries({ queryKey: researchKey(workspaceId, campaignId) })}
             />
           ))}
@@ -255,12 +300,15 @@ function ResearchCompany({
   campaignId,
   company,
   canRun,
+  review,
   onChanged,
 }: {
   workspaceId: string;
   campaignId: string;
   company: ResearchOverview['companies'][number];
   canRun: boolean;
+  /** Show the approve and reject step for AI drafts. */
+  review: boolean;
   onChanged: () => void;
 }) {
   const [url, setUrl] = useState(company.research?.url ?? company.website ?? '');
@@ -284,7 +332,6 @@ function ResearchCompany({
             {r.status === 'done' ? 'Read' : r.status === 'queued' ? 'Reading…' : 'Not available'}
           </Badge>
         ) : null}
-        {r?.simulated ? <Badge tone="muted">Simulated page</Badge> : null}
       </div>
       {canRun ? (
         <form
@@ -330,11 +377,13 @@ function ResearchCompany({
                   {f.sourceUrl}
                 </a>{' '}
                 · read {formatDateTime(f.retrievedAt)}{' '}
-                <Badge tone={f.status === 'approved' ? 'ok' : f.status === 'rejected' ? 'muted' : 'warn'}>
-                  {f.status === 'approved' ? 'Approved' : f.status === 'rejected' ? 'Rejected' : 'Waiting for review'}
-                </Badge>
+                {review ? (
+                  <Badge tone={f.status === 'approved' ? 'ok' : f.status === 'rejected' ? 'muted' : 'warn'}>
+                    {f.status === 'approved' ? 'Approved' : f.status === 'rejected' ? 'Rejected' : 'Waiting for review'}
+                  </Badge>
+                ) : null}
               </p>
-              {canRun ? (
+              {canRun && review ? (
                 <div className="actions">
                   <button
                     type="button"
@@ -579,19 +628,21 @@ export function ExperimentEditor({
 // Review panel: AI draft for one person and step (1.43, 1.49, KEY)
 // ---------------------------------------------------------------------------
 
-export function AiDraftPanel({
-  workspaceId,
-  campaignId,
-  draft,
-  s,
-  onWritten,
-}: {
+interface DraftWriterProps {
   workspaceId: string;
   campaignId: string;
   draft: DraftView;
   s: DraftStepView;
   onWritten: () => void;
-}) {
+}
+
+/** Nothing at all on a server without built-in AI. */
+export function AiDraftPanel(props: DraftWriterProps) {
+  const { workspace } = useWorkspaceOutlet();
+  return useAiOffered(workspace) === true ? <DraftWriter {...props} /> : null;
+}
+
+function DraftWriter({ workspaceId, campaignId, draft, s, onWritten }: DraftWriterProps) {
   const client = useQueryClient();
   const key = ['workspace', workspaceId, 'campaign', campaignId, 'draft-ai', draft.lead.id, s.step] as const;
   const preview = useQuery({
@@ -838,15 +889,18 @@ export function VersionInputs({ workspaceId, taskId }: { workspaceId: string; ta
  * uses and who pays are shown first; the server refuses the batch if the
  * count changed, and reserves every unit in one step or none at all.
  */
-export function AiBatchPanel({
-  workspaceId,
-  campaignId,
-  onQueued,
-}: {
+export function AiBatchPanel(props: BatchWriterProps) {
+  const { workspace } = useWorkspaceOutlet();
+  return useAiOffered(workspace) === true ? <BatchWriter {...props} /> : null;
+}
+
+interface BatchWriterProps {
   workspaceId: string;
   campaignId: string;
   onQueued: () => void;
-}) {
+}
+
+function BatchWriter({ workspaceId, campaignId, onQueued }: BatchWriterProps) {
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<SequenceStep>('initial');
   const [payer, setPayer] = useState('');

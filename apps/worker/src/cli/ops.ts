@@ -8,7 +8,7 @@
  * an address or message text. See docs/self-hosting.md and
  * docs/backup-and-recovery.md.
  */
-import { ConfigError, createLogger } from '@coldoutbox/runtime';
+import { ConfigError, createLogger, productionSafetyProblems } from '@coldoutbox/runtime';
 import { HoldConflictError } from '@coldoutbox/db';
 import {
   checkRecovery,
@@ -65,6 +65,9 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   const settings = loadOpsSettings(process.env);
+  // Like the API and worker, operator commands refuse test-only settings in production. Doctor reports them.
+  const unsafe = command === 'doctor' ? [] : productionSafetyProblems(settings.APP_ENV, process.env);
+  if (unsafe.length > 0) throw new ConfigError(unsafe);
   const log = createLogger({
     service: 'ops',
     level: process.env.OPS_LOG_LEVEL === 'debug' ? 'debug' : 'warn',

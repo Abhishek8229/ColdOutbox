@@ -8,6 +8,8 @@ import {
   type WritingMethod,
 } from '@coldoutbox/core';
 import { getAiOverview } from '../api.ts';
+import { useAiOffered } from './ai-offered.ts';
+import { useWorkspaceOutlet } from './AppShell.tsx';
 import { ConfirmDialog } from './ConfirmDialog.tsx';
 import {
   ApprovalsIcon,
@@ -49,7 +51,7 @@ export function OptionCards<T extends string>({
   value: T;
   onChange: (v: T) => void;
   disabled?: boolean;
-  columns?: 1 | 3;
+  columns?: 1 | 2 | 3;
 }) {
   const legendId = useId();
   return (
@@ -169,6 +171,14 @@ export function useBuiltinAvailability(workspaceId: string): { available: boolea
   };
 }
 
+/** The short cost line of a method. A server without built-in AI mentions no credits. */
+export function methodCost(method: WritingMethod, aiOffered: boolean | null): string {
+  if (aiOffered !== false) return WRITING_METHOD_TEXT[method].cost;
+  if (method === 'manual') return 'No AI needed';
+  if (method === 'external_ai') return 'Your own AI tool';
+  return 'Not offered on this server';
+}
+
 export function WritingMethodPicker({
   workspaceId,
   value,
@@ -183,20 +193,30 @@ export function WritingMethodPicker({
   legend?: string;
 }) {
   const builtin = useBuiltinAvailability(workspaceId);
+  const { workspace } = useWorkspaceOutlet();
+  const aiOffered = useAiOffered(workspace);
+  // Built-in AI is a choice only where the server offers it; a campaign already using it still shows it.
+  const methods = WRITING_METHODS.filter((m) => m !== 'builtin_ai' || aiOffered === true || value === 'builtin_ai');
   return (
     <OptionCards
+      columns={methods.length === 2 ? 2 : 3}
       legend={legend}
       name="writing-method"
       value={value}
       onChange={onChange}
       disabled={disabled}
-      options={WRITING_METHODS.map((m) => ({
+      options={methods.map((m) => ({
         value: m,
         title: WRITING_METHOD_TEXT[m].label,
         description: WRITING_METHOD_TEXT[m].description,
         icon: METHOD_ICONS[m],
-        badge: WRITING_METHOD_TEXT[m].cost,
-        note: m === 'builtin_ai' ? builtin.reason : null,
+        badge: methodCost(m, aiOffered),
+        note:
+          m !== 'builtin_ai'
+            ? null
+            : aiOffered === false
+              ? 'Built-in AI is off on this server. Choose Manual or External AI.'
+              : builtin.reason,
       }))}
     />
   );

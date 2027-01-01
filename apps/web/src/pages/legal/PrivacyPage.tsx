@@ -61,34 +61,30 @@ const SECTIONS: LegalSection[] = [
   },
   {
     id: 'enabled-features',
-    title: 'What is switched on today',
+    title: 'What the service does',
     body: (
       <>
         <p>
-          This table shows what the hosted service does today. An optional connection is used only after a workspace
-          owner sets it up. Before we switch on another feature, we will update this policy to describe the data it
-          uses.
+          This table shows what the hosted service does. An optional connection is used only after a workspace owner
+          sets it up. Before we add a feature that uses more data, we will update this policy to describe it.
         </p>
         <Pairs
-          head={['Status on the hosted service', 'Features']}
+          head={['On the hosted service', 'Features']}
           rows={[
             [
-              'Enabled',
-              'Google sign-in, workspaces and team invitations, lead import and management, campaign setup, writing messages by hand or with your own external AI tool, approving them, simulating a campaign, and DNS checks on email domains.',
+              'Included',
+              'Google sign-in, workspaces and team invitations, lead import and management, campaigns with follow-ups, writing messages by hand or with your own external AI tool, approvals, sending from your connected mailboxes (campaigns, manual emails, replies and placement tests), sending limits, opt-outs and do-not-contact, DNS checks on email domains, and reading a public company page you name.',
             ],
             [
-              'Enabled, optional',
-              'Connecting Google Workspace and Microsoft 365 mailboxes to read outreach conversations, blocklist checks with your own HetrixTools account, website attribution links, and website statistics from your own Simple Analytics account.',
+              'Optional connections',
+              'Google Workspace and Microsoft 365 mailboxes, blocklist checks with your own HetrixTools account, Google Postmaster Tools statistics, website attribution links, and website statistics from your own Simple Analytics account.',
             ],
-            [
-              'Not enabled',
-              'Sending email from ColdOutbox (campaigns, manual emails, replies, follow-ups and placement tests), built-in AI drafting, company website research, Google Postmaster Tools, payments and trial credits.',
-            ],
+            ['Not offered', 'Built-in AI writing or AI reply labels, payments and trial credits.'],
           ]}
         />
         <p>
-          <strong>Outbound sending is switched off.</strong> ColdOutbox sends no email for you today. A simulation
-          contacts no one and sends nothing to an email provider.
+          ColdOutbox sends email only from a mailbox you connected and allowed to send, and only after a person launches
+          a campaign, confirms an email, sends a reply or starts a placement test.
         </p>
       </>
     ),
@@ -201,11 +197,26 @@ const SECTIONS: LegalSection[] = [
             ],
           ]}
         />
-        <p>
-          Sending is switched off on the hosted service, so nothing is sent even if you grant a send permission. The
-          Allow sending button can still ask your provider for that permission, so use it only if you want to grant it
-          in advance.
-        </p>
+        <h3>Sending</h3>
+        <ul>
+          <li>
+            A mailbox can send only after you choose Allow sending and grant the send permission. ColdOutbox sends
+            messages you approved, or wrote and confirmed, from that mailbox. Scheduled campaign steps go out within
+            your schedule and daily limits.
+          </li>
+          <li>
+            Before each message it checks again for a stop, a reply, a bounce, an opt-out, approval and limits. A
+            message whose outcome is unknown is held and not sent again automatically.
+          </li>
+          <li>
+            For every message it sends it keeps a send record with the sending address, recipient address, subject,
+            text, times and result.
+          </li>
+          <li>
+            Campaign messages and Compose emails carry an opt-out line and a one-click unsubscribe header that leads to
+            a ColdOutbox page. Using it adds the address to the workspace’s do-not-contact list.
+          </li>
+        </ul>
         <h3>What is read and stored</h3>
         <ul>
           <li>
@@ -235,8 +246,8 @@ const SECTIONS: LegalSection[] = [
         <p>
           Mailbox access tokens and the bodies of synced messages are encrypted with AES-256-GCM. The encryption key is
           kept in the server’s configuration, not in the database. Addresses, names and subject lines, and the text of
-          messages you write in ColdOutbox, are not separately encrypted in the database. In a workspace, synced
-          conversations are shown only to the owners and operators who were given access to that mailbox.
+          messages you write or send with ColdOutbox, are not separately encrypted in the database. In a workspace,
+          synced conversations are shown only to the owners and operators who were given access to that mailbox.
         </p>
         <h3>Disconnecting and removing</h3>
         <ul>
@@ -297,10 +308,55 @@ const SECTIONS: LegalSection[] = [
         <p>
           Your sign-in name and email address are shown to members of your workspaces, and we use them to run and
           support your account. Members of your workspace can read synced conversations only if they are given access to
-          that mailbox. On the hosted service, content from connected mailboxes is not sent to any AI provider. If a
-          workspace owner connects HetrixTools, it receives the domain name of each connected mailbox, which for a
-          Google mailbox comes from your Google data. We would update this policy and ask for your consent before any
-          new use of Google data.
+          that mailbox. On the hosted service, nothing from your Google data is sent to any AI provider. If a workspace
+          owner connects HetrixTools, it receives the domain name of each connected mailbox, which for a Google mailbox
+          comes from your Google data. We would update this policy and ask for your consent before any new use of Google
+          data.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: 'postmaster',
+    title: 'Google Postmaster Tools',
+    body: (
+      <>
+        <p>
+          This is optional and read-only. A workspace owner gives a separate Google consent, apart from sign-in and from
+          any mailbox. It is available once we have set up its Google connection; until then the Deliverability page
+          says it is not set up.
+        </p>
+        <ul>
+          <li>
+            The permissions are openid, email and postmaster.traffic.readonly. They let ColdOutbox confirm which Google
+            account you used and read Postmaster Tools statistics. They give no access to mail.
+          </li>
+          <li>
+            ColdOutbox asks Google for statistics about the domains of your sending mailboxes, such as spam rate and
+            authentication results. It changes nothing in Postmaster Tools.
+          </li>
+          <li>
+            It stores the Google account’s email address, a hash of its account identifier, an encrypted refresh token
+            and the daily statistics by domain. The first read covers up to 120 days.
+          </li>
+          <li>
+            While a mailbox is connected, you can disconnect on the Deliverability page. This deletes the token and the
+            statistics and asks Google to revoke the access. Otherwise, email us.
+          </li>
+        </ul>
+      </>
+    ),
+  },
+  {
+    id: 'company-research',
+    title: 'Company research',
+    body: (
+      <>
+        <p>
+          When you turn research on for a campaign and enter the address of a public page, our server requests that
+          page. The website sees the request come from our server, identified as ColdOutbox company research. ColdOutbox
+          sends it no lead details. It keeps the page address, its title and a few sentences from it, with the date
+          read. No AI is involved, and it does not look up people or contact details.
         </p>
       </>
     ),
@@ -389,7 +445,7 @@ const SECTIONS: LegalSection[] = [
         </p>
         <p>
           A message carries a standard message identifier and, for campaign and Compose emails, a random unsubscribe
-          token used only to stop further messages. While sending is switched off, no messages go out.
+          token used only to stop further messages. ColdOutbox stores a hash of that token.
         </p>
       </>
     ),
@@ -399,26 +455,17 @@ const SECTIONS: LegalSection[] = [
     title: 'AI features and third-party AI',
     body: (
       <>
-        <h3>Your own AI tool (enabled)</h3>
+        <h3>Your own AI tool</h3>
         <p>
           ColdOutbox can prepare a prompt that you copy into an AI tool you choose, and you import the answer yourself.
           ColdOutbox sends nothing to that tool. What you paste there is handled under that provider’s terms, so check
           the prompt before you share it.
         </p>
-        <h3>Built-in AI drafting with Wiro (not enabled)</h3>
+        <h3>Built-in AI</h3>
         <p>
-          If built-in AI were enabled, ColdOutbox would send a drafting request to Wiro (api.wiro.ai) only when you ask
-          for it. The request can contain the lead fields you allow (by default name, job title, company, company
-          domain, website and industry), your campaign purpose and background text, message structure, approved company
-          facts, writing samples, an earlier draft and your sender name, which can come from a connected mailbox.
-          ColdOutbox filters out email addresses and phone numbers by pattern, which may not catch every personal
-          detail.
+          The hosted service offers no built-in AI, so ColdOutbox sends none of your data to an AI provider. If that
+          changes, we will update this policy first.
         </p>
-        <p>
-          The software can also be configured to label replies with AI. Sending mailbox content to an outside AI
-          provider is off unless the operator turns it on, and it is off on the hosted service.
-        </p>
-        <p>AI never approves or sends a message.</p>
       </>
     ),
   },
@@ -436,10 +483,13 @@ const SECTIONS: LegalSection[] = [
               'Keeps you signed in. Ends after 12 hours without activity, and after 7 days at the latest.',
             ],
             ['Sign-in cookie (__Host-co_login_…)', 'Protects one sign-in attempt. Lasts 10 minutes.'],
-            ['Connection cookies', 'Protect a mailbox connection while you give consent. Last 10 minutes.'],
+            [
+              'Connection cookies',
+              'Protect a mailbox or Postmaster Tools connection while you give consent. Last 10 minutes.',
+            ],
             [
               'Browser storage',
-              'Remembers your theme, sidebar, table columns and simulation figures, and the identifier of a running AI task. It holds no password or session token.',
+              'Remembers your theme, sidebar and table columns. It holds no password or session token.',
             ],
           ]}
         />
@@ -493,8 +543,12 @@ const SECTIONS: LegalSection[] = [
               'Amazon Web Services',
               'Hosting, database disk, encrypted backups, DNS resolution and delivery of the site through Amazon CloudFront.',
             ],
-            ['Google', 'Sign-in, and Gmail access if you connect a Google Workspace mailbox.'],
-            ['Microsoft', 'Microsoft Graph access if you connect a Microsoft 365 mailbox.'],
+            [
+              'Google',
+              'Sign-in; reading and sending mail if you connect a Google Workspace mailbox; statistics if you connect Postmaster Tools.',
+            ],
+            ['Microsoft', 'Reading and sending mail if you connect a Microsoft 365 mailbox.'],
+            ['People you email, and their providers', 'Receive the messages you send from your mailbox.'],
             [
               'HetrixTools (your account)',
               'Only if a workspace owner saves a key: receives the domain names of connected mailboxes.',
@@ -503,10 +557,7 @@ const SECTIONS: LegalSection[] = [
               'Simple Analytics (your account)',
               'Only if a workspace owner saves a key: receives your website name, date ranges, mailbox codes and event names.',
             ],
-            [
-              'Optional, not enabled',
-              'Wiro (AI drafting), company websites you choose to research, Google Postmaster Tools and Razorpay (payments).',
-            ],
+            ['Company websites you name', 'Receive a request from our server for the page you entered.'],
           ]}
         />
         <p>
@@ -534,7 +585,10 @@ const SECTIONS: LegalSection[] = [
           <li>Connections to the site are encrypted with HTTPS.</li>
           <li>The server disk and its snapshots are encrypted.</li>
           <li>Database backups are encrypted, and the key needed to open them is not kept on the server.</li>
-          <li>Mailbox tokens, synced message bodies and saved provider API keys are also encrypted in the database.</li>
+          <li>
+            Mailbox and Postmaster Tools tokens, synced message bodies and saved provider API keys are also encrypted in
+            the database.
+          </li>
           <li>
             HetrixTools and Simple Analytics keys belong to the workspace that added them. ColdOutbox uses them only for
             that workspace and does not show them again.
@@ -564,7 +618,7 @@ const SECTIONS: LegalSection[] = [
               'Until deletion is requested. Deleting in the app moves them to a recycle bin or hides them; it does not erase them.',
             ],
             [
-              'Send records, approvals and activity history',
+              'Send records (with recipient, subject and text), approvals and activity history',
               'For as long as the workspace exists, so that what was done can be checked.',
             ],
             [
@@ -581,6 +635,12 @@ const SECTIONS: LegalSection[] = [
               'Mailbox access tokens',
               'Until you disconnect or remove the mailbox, or your provider refuses the access.',
             ],
+            [
+              'Postmaster Tools token',
+              'Until you disconnect, connect another Google account or the access stops working.',
+            ],
+            ['Postmaster Tools statistics', 'Until you disconnect or connect another Google account.'],
+            ['Company research results', 'With the workspace, until you ask us to delete them.'],
             ['HetrixTools and Simple Analytics keys', 'Until you remove or disconnect them.'],
             ['Blocklist results', 'With the workspace, until you ask us to delete them.'],
             ['Website statistics', 'Replaced at each refresh and deleted when you disconnect Simple Analytics.'],
@@ -612,8 +672,9 @@ const SECTIONS: LegalSection[] = [
           that snapshot. If we restore a backup, we repeat your deletion by hand.
         </p>
         <p>
-          You can disconnect integrations yourself: disconnect or remove a mailbox under Mailboxes, remove a HetrixTools
-          key on the Deliverability page, and disconnect Simple Analytics in workspace Settings.
+          You can disconnect integrations yourself: disconnect or remove a mailbox under Mailboxes, and disconnect
+          Simple Analytics in workspace Settings. While a mailbox is connected, you can also disconnect Postmaster Tools
+          and remove a HetrixTools key on the Deliverability page. Otherwise, email us.
         </p>
         <p>
           You can also remove ColdOutbox’s access at{' '}
@@ -649,8 +710,8 @@ const SECTIONS: LegalSection[] = [
     body: (
       <>
         <p>
-          People who use ColdOutbox choose whom to contact and are responsible for having a lawful reason to do so. Your
-          details may be stored in their workspace.
+          People who use ColdOutbox choose whom to contact and are responsible for having your permission and a lawful
+          reason to do so. Your details may be stored in their workspace.
         </p>
         <p>
           Reply “stop” to their message, or use your mail app’s unsubscribe button if it shows one. You can also email{' '}

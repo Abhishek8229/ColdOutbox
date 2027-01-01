@@ -44,7 +44,7 @@ import {
   type SenderDomainRow,
   type Transaction,
 } from '@coldoutbox/db';
-import { AppError, type BlocklistSettings } from '@coldoutbox/runtime';
+import { AppError, genuineRecordsOnly, type BlocklistSettings } from '@coldoutbox/runtime';
 import type { ApiApp } from './app.ts';
 import type { ApiConfig } from './config.ts';
 import { toEventView, toHoldView } from './protection-views.ts';
@@ -64,6 +64,9 @@ const domainParams = {
   },
   required: ['workspaceId', 'domain'],
 } as const;
+
+const BLOCKLIST_SETUP =
+  'Blocklist monitoring is not set up on this ColdOutbox server. The operator sets BLOCKLIST_MONITOR=live with MAILBOX_TOKEN_KEYS and MAILBOX_TOKEN_KEY_ID; then each workspace owner adds their own HetrixTools API key here.';
 
 /** Ask for a fresh check at most this often when the page is opened. */
 const AUTO_REQUEST_MINUTES = 10;
@@ -188,41 +191,43 @@ async function overview(
       lastCheckedAt: integration?.lastCheckedAt?.toISOString() ?? null,
     },
     domains: domainViews,
-    mailboxes: mailboxes.map((m) => {
-      const domain = byDomain.get(m.domain);
-      const own = holds.filter(
-        (h) =>
-          h.releasedAt === null &&
-          ((h.scope === 'mailbox' && h.target === m.email) || (h.scope === 'domain' && h.target === m.domain)),
-      );
-      const statuses = Object.fromEntries((domain?.health?.checks ?? []).map((c) => [c.check, c.status])) as Partial<
-        Record<HealthCheck, CheckStatus>
-      >;
-      return {
-        id: m.id,
-        email: m.email,
-        domain: m.domain,
-        provider: m.provider,
-        status: m.status,
-        simulated: m.simulated,
-        holds: own,
-        readiness: mailboxReadiness({
-          mailbox: {
-            status: m.status,
-            coverage: m.coverage as 'none' | 'partial' | 'complete',
-            lastSuccessAt: m.lastSuccessAt,
-            canSend: grantsSend(m.grantedScopes),
-          },
-          domain: domain?.health ? { checkedAt: new Date(domain.health.checkedAt), statuses } : null,
-          blocklist: domain?.blocklist.state ?? (deps.blocklist.mode === 'off' ? 'unconfigured' : 'not_checked'),
-          holds: own
-            .filter((h) => holdApplies({ reason: h.reason, untilOn: h.untilOn }, today))
-            .map((h) => ({ reason: h.reason, scope: h.scope === 'mailbox' ? 'mailbox' : 'domain' })),
-          failures30: failures.get(m.email) ?? { permanent: 0, temporary: 0, senderRestriction: 0, unclear: 0 },
-          now,
-        }),
-      };
-    }),
+    mailboxes: mailboxes
+      .filter((m) => !(m.simulated && genuineRecordsOnly(deps.config.APP_ENV, deps.config.MAILBOX_PROVIDERS)))
+      .map((m) => {
+        const domain = byDomain.get(m.domain);
+        const own = holds.filter(
+          (h) =>
+            h.releasedAt === null &&
+            ((h.scope === 'mailbox' && h.target === m.email) || (h.scope === 'domain' && h.target === m.domain)),
+        );
+        const statuses = Object.fromEntries((domain?.health?.checks ?? []).map((c) => [c.check, c.status])) as Partial<
+          Record<HealthCheck, CheckStatus>
+        >;
+        return {
+          id: m.id,
+          email: m.email,
+          domain: m.domain,
+          provider: m.provider,
+          status: m.status,
+          simulated: m.simulated,
+          holds: own,
+          readiness: mailboxReadiness({
+            mailbox: {
+              status: m.status,
+              coverage: m.coverage as 'none' | 'partial' | 'complete',
+              lastSuccessAt: m.lastSuccessAt,
+              canSend: grantsSend(m.grantedScopes),
+            },
+            domain: domain?.health ? { checkedAt: new Date(domain.health.checkedAt), statuses } : null,
+            blocklist: domain?.blocklist.state ?? (deps.blocklist.mode === 'off' ? 'unconfigured' : 'not_checked'),
+            holds: own
+              .filter((h) => holdApplies({ reason: h.reason, untilOn: h.untilOn }, today))
+              .map((h) => ({ reason: h.reason, scope: h.scope === 'mailbox' ? 'mailbox' : 'domain' })),
+            failures30: failures.get(m.email) ?? { permanent: 0, temporary: 0, senderRestriction: 0, unclear: 0 },
+            now,
+          }),
+        };
+      }),
     failures: events.map(toEventView),
   };
 }
@@ -252,7 +257,11 @@ export function registerDeliverabilityRoutes(app: ApiApp, deps: DeliverabilityDe
     },
     async (request, reply) => {
       if (dnsMode(deps.config) === 'off')
-        throw new AppError('domain_checks_off', 'DNS checks are turned off on this ColdOutbox server.', 409);
+        throw new AppError(
+          'domain_checks_off',
+          'DNS checks are turned off on this ColdOutbox server. The operator turns them on with DOMAIN_CHECKS=dns.',
+          409,
+        );
       const result = await tools.inWorkspace(
         request,
         request.params.workspaceId,
@@ -282,8 +291,7 @@ export function registerDeliverabilityRoutes(app: ApiApp, deps: DeliverabilityDe
       schema: { params: workspaceParams, response: { 202: json(queuedResponse), 409: errorSchema, ...errors } },
     },
     async (request, reply) => {
-      if (deps.blocklist.mode === 'off')
-        throw new AppError('blocklist_off', 'Blocklist monitoring is not set up on this ColdOutbox server.', 409);
+      if (deps.blocklist.mode === 'off') throw new AppError('blocklist_off', BLOCKLIST_SETUP, 409);
       const result = await tools.inWorkspace(
         request,
         request.params.workspaceId,
@@ -367,7 +375,7 @@ export function registerDeliverabilityRoutes(app: ApiApp, deps: DeliverabilityDe
           'blocklist_not_live',
           deps.blocklist.mode === 'simulated'
             ? 'This server uses simulated blocklist results, so no API key is needed.'
-            : 'Blocklist monitoring is not set up on this ColdOutbox server.',
+            : BLOCKLIST_SETUP,
           409,
         );
       const apiKey = integrationKeyRequest.parse(request.body).apiKey.trim();

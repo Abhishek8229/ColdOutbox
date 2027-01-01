@@ -220,8 +220,7 @@ export function ConversationActions({ workspaceId, conversationId }: { workspace
               </>
             ) : (
               <>
-                This mailbox is simulated, so there is no provider page to open. With a real mailbox, a link appears
-                here.
+                Open the conversation in {v.provider === 'google' ? 'Gmail' : 'Outlook'} (signed in as {v.sender}).
               </>
             )}
           </li>

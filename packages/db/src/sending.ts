@@ -1,6 +1,7 @@
 import { sql, type SQL } from 'drizzle-orm';
 import { SAFETY_RULE, type IntentStatus, type SendKind, type SequenceStep } from '@coldoutbox/core';
 import type { Transaction } from './client.ts';
+import { genuine, genuineMailbox } from './context.ts';
 import { recordPermanentRefusals } from './refusals.ts';
 
 /**
@@ -1167,7 +1168,7 @@ export async function intentCounts(
   workspaceId: string,
   filter: { campaignId?: string; kind?: SendKind } = {},
 ): Promise<IntentCounts> {
-  const parts = [sql`workspace_id = ${workspaceId}`];
+  const parts = [sql`workspace_id = ${workspaceId}`, genuine(sql`simulated`)];
   if (filter.campaignId) parts.push(sql`campaign_id = ${filter.campaignId}`);
   if (filter.kind) parts.push(sql`kind = ${filter.kind}`);
   const rows = await tx.execute<{ status: IntentStatus; n: number }>(sql`
@@ -1184,7 +1185,7 @@ export async function reasonCounts(
 ): Promise<{ status: IntentStatus; reason: string; n: number }[]> {
   const rows = await tx.execute<{ status: IntentStatus; reason: string; n: number }>(sql`
     select status, reason, count(*)::int as n from coldoutbox.send_intents
-     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and reason is not null
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and reason is not null and ${genuine(sql`simulated`)}
        and status in ('held', 'cancelled', 'failed', 'unknown', 'scheduled')
      group by status, reason order by n desc limit 50`);
   return rows.rows;
@@ -1204,7 +1205,7 @@ interface IntentListFilter {
 }
 
 const intentListWhere = (workspaceId: string, filter: IntentListFilter) => {
-  const parts = [sql`i.workspace_id = ${workspaceId}`];
+  const parts = [sql`i.workspace_id = ${workspaceId}`, genuine(sql`i.simulated`)];
   if (filter.campaignId) parts.push(sql`i.campaign_id = ${filter.campaignId}`);
   if (filter.kind) parts.push(sql`i.kind = ${filter.kind}`);
   if (filter.statuses?.length) parts.push(sql`i.status = any(${textArray(filter.statuses)})`);
@@ -1342,7 +1343,7 @@ export async function nextScheduledDueAt(
 ): Promise<string | null> {
   const rows = await tx.execute<{ due_at: string | null }>(sql`
     select min(due_at)::text as due_at from coldoutbox.send_intents
-     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'scheduled'
+     where workspace_id = ${workspaceId} and campaign_id = ${campaignId} and status = 'scheduled' and ${genuine(sql`simulated`)}
        and not (id = any(${sql.param(except)}::uuid[]))`);
   return iso(rows.rows[0]?.due_at ?? null);
 }
@@ -1892,12 +1893,13 @@ export async function listNotifications(
          where n.kind = 'reply' and m.workspace_id = n.workspace_id and m.removed_at is null
            and m.id = (case when n.dedupe_key ~ '^reply:[0-9a-f-]{36}$' then substring(n.dedupe_key from 7)::uuid end)
       ) d on true
-     where n.workspace_id = ${workspaceId} and ${visible} ${options.includeDismissed ? sql`` : sql`and n.dismissed_at is null`}
+     where n.workspace_id = ${workspaceId} and ${visible} and ${genuineMailbox(sql`n.mailbox_id`)} ${options.includeDismissed ? sql`` : sql`and n.dismissed_at is null`}
      order by n.dismissed_at is not null, n.created_at desc limit ${options.limit}`);
   const counts = await tx.execute<{ open: number; urgent: number }>(sql`
     select count(*)::int as open, count(*) filter (where n.severity = 'urgent')::int as urgent
       from coldoutbox.notifications n
-     where n.workspace_id = ${workspaceId} and n.dismissed_at is null and ${visible}`);
+     where n.workspace_id = ${workspaceId} and n.dismissed_at is null and ${visible}
+       and ${genuineMailbox(sql`n.mailbox_id`)}`);
   return {
     rows: rows.rows.map((r) => ({
       id: r.id,
@@ -2116,7 +2118,7 @@ export async function listPlacementTests(
       join coldoutbox.send_intents i on i.workspace_id = t.workspace_id and i.id = t.intent_id
       left join coldoutbox.users ou on ou.id = t.observed_by
       left join coldoutbox.users cu on cu.id = t.created_by
-     where t.workspace_id = ${workspaceId}
+     where t.workspace_id = ${workspaceId} and ${genuine(sql`i.simulated`)}
      order by t.created_at desc limit ${limit}`);
   return rows.rows.map((r) => ({
     id: r.id,

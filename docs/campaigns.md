@@ -1,8 +1,8 @@
-# Manual campaigns, approvals and simulation (S05)
+# Manual campaigns and approvals (S05)
 
 This guide covers the S05 screens: **Campaigns** (the step-by-step builder) and **Approvals**. Requirement IDs are from [PRD.md](../PRD.md): 1.15, 1.16, 1.38, 1.39, 1.40, 1.45, 1.46, 1.47, 1.48, 1.50, 2.13 and 2.14.
 
-**Status.** Everything here works without AI, payment or operator credentials and was checked with synthetic leads and simulated mailboxes. Preparing, approving and simulating never schedules, reserves or sends anything. Launching and sending arrived in S06 and are described in [docs/sending.md](sending.md); every check and approval runs again at dispatch.
+**Status.** Everything here works without AI or payment credentials and is in use on the hosted service. Automated tests use synthetic leads and local test doubles. Preparing and approving never schedules, reserves or sends anything. Launching and sending arrived in S06 and are described in [docs/sending.md](sending.md); every check and approval runs again at dispatch.
 
 ## The builder (1.38, 1.39, 1.40)
 
@@ -13,7 +13,7 @@ A campaign is a draft worked through in six steps. Each step shows what is still
 3. **Senders.** Only connected mailboxes of the workspace, grouped by domain, with their state. **Nothing is selected by default and the sign-in account is never used implicitly**; a mailbox that is also a member's sign-in address is labelled. Personal Gmail is refused. People are shared equally between the chosen mailboxes (71 over two: 36 and 35; the counts never differ by more than one), by a fixed, deterministic assignment that keeps a person with their mailbox when the audience or the selection changes unless balance requires a move, so only a few people move and the rest keep their reviewed drafts. Once a person has a campaign message, their mailbox never changes, and every follow-up comes from it. Campaigns launched before equal assignment keep the mailboxes they launched with. The Senders, Messages and Schedule and limits steps show how many people each mailbox gets. A held mailbox keeps its people on hold; work is never moved to another mailbox to get around a restriction.
 4. **Messages and follow-ups.** Zero, one or two follow-ups (owner decision, 19 December 2026), each with its own text and delay in days after the previous step. A follow-up without its own subject replies under the initial subject ("Re: …"). One signature is added to every step. Placeholders such as `{{first_name}}`, with an optional fallback `{{first_name|there}}`, and custom import fields as `{{custom.Field name}}`. Merge tags pasted from other tools (`*|FNAME|*`, `[First Name]`, `%FIRSTNAME%`) are flagged so nothing goes out unrendered. Text stays plain: nothing is added, no link is rewritten. With optional mailbox-specific website attribution turned on for the campaign, `{{portfolio_link}}` is filled with the sending mailbox’s own link before approval ([website attribution](website-attribution.md)).
 5. **Schedule and limits.** An IANA time zone, start date, optional end date, sending days, a daily window, and quiet days or excluded periods. The step shows the next eligible time and the clock changes of the coming year. A wall time skipped in spring moves to the first valid minute; a repeated hour in autumn uses its first occurrence. Limits per mailbox, per sending domain, per campaign and per company per day, each below a fixed ceiling; the workspace has a fixed ceiling of 2,000 a day and each person gets at most one message a day. **ColdOutbox never raises a limit to meet a date.**
-6. **Checks and approval.** Pre-launch checks, permission evidence, sending readiness, the list of people and the simulation.
+6. **Checks and approval.** Pre-launch checks, permission evidence, sending readiness and the list of people.
 
 ## Exact drafts (1.15, 1.50)
 
@@ -57,31 +57,28 @@ Eligibility, approval and sending readiness are shown separately, with counts an
 
 **Permission evidence.** An imported, checked or "VALID" address is never permission. A person records the basis (they asked to be contacted, an existing relationship, a referral, or an assessment that the message is expected and lawful) and where the evidence is kept. It is stored per address hash (`contact_permissions`), applies across the workspace, is due for review after a year and can be withdrawn with a reason. Nothing is preselected: the basis is chosen each time. Recording it for everyone missing it at once shows where those people came from (each source, how many, and since when), requires confirming the same basis applies to each person, and applies only to the people shown: if that set changes before the confirmation, nothing is recorded. Someone whose evidence was withdrawn is never included; recording it again for them is a separate, explicit decision from their drafts. Owners and operators record evidence (`permissions.record`).
 
-**Sending readiness.** Simulated readiness counts eligible people whose every planned draft is approved. Real readiness (S06) counts those of them whose mailbox is connected with send permission, and is zero while OUTBOUND_SENDING is off; the reasons say what is missing.
+**Sending readiness.** _Eligible and fully approved_ counts eligible people whose every planned draft is approved. _Ready to send_ (S06) counts those of them whose mailbox is connected with send permission, and is zero while `OUTBOUND_SENDING` is off; the reasons say what is missing. Launch then asks for confirmation before anything is scheduled.
 
-## Simulation (2.13)
+## Simulation (2.13, removed)
 
-**Run simulation** forecasts the worst case: every eligible person with complete drafts (or only fully approved people) gets every planned step and nobody replies. It shows the unique audience, eligible, held, blocked and pending people, initial and follow-up counts, the most possible messages, daily workload, workload per mailbox and domain, the next eligible time, first and last sending day, the estimated completion, clock changes, the limits that set the pace, and the people and messages that do not fit before the end date.
-
-The simulation runs in a database transaction switched to read-only before it reads the campaign, so it cannot create a job, a reservation, a counter or any record. It consumes no AI units. The response states `simulated: true` and zero effects, and the screen says the real readiness separately. The forecast for the target workload (12,000 people, nine mailboxes on three domains, two follow-ups, 36,000 messages) runs in well under a second.
+The campaign simulation (**Run simulation** and its `/simulate` endpoint) was removed by owner decision on 1 January 2027, when real sending went into public production. Pre-launch checks, permission evidence, approvals and the launch confirmation remain, and the worker repeats every safety check before each message ([docs/sending.md](sending.md#what-the-worker-checks-before-each-message)). Requirement 2.13 stays in the [PRD](../PRD.md) register, marked removed.
 
 ## Planning without a mailbox
 
-A campaign can be prepared, approved and simulated before any mailbox is connected, including on an installation with `MAILBOX_PROVIDERS=off`. Planning mode applies only while the campaign was never launched, chooses no sender and its workspace has no connected mailbox.
+A campaign can be prepared and approved before any mailbox is connected, including on an installation with `MAILBOX_PROVIDERS=off`. Planning mode applies only while the campaign was never launched, chooses no sender and its workspace has no connected mailbox.
 
 - Choosing senders is not required to finish setup or approve. Sender placeholders show as `[Your name]`, `[Your first name]` and `[your email address]`; a fallback such as `{{sender_name|Asha}}` is used instead. `{{portfolio_link}}` still needs a mailbox.
 - Every person-level check still applies: do-not-contact, permission evidence, holds, duplicates and address problems.
-- The simulation uses assumed capacity: 1 to 10 mailboxes on one assumed domain, at 1 to 200 emails a day each. The campaign's own limits still apply, so an assumption can lower the daily number but not raise it. The screen marks the figures as hypothetical. The browser remembers them; the server does not store them.
 - Nothing can be sent. Launch still needs sending switched on, a connected mailbox with send permission and a confirmation.
 - After a mailbox is connected, choose it under Senders. Each message then has a different sender address and fingerprint, so drafts need approval again. Drafts and the campaign's settings are kept. Nothing launches by itself.
 
 ## Trying it locally
 
-With the local stack running (`pnpm dev`) and the mailbox simulator (`pnpm mail:simulator`, see [docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)):
+This is for developers and tests; production refuses the mailbox test double. With the local stack running (`pnpm dev`) and the mailbox simulator (`pnpm mail:simulator`, see [docs/mailboxes.md](mailboxes.md#trying-it-locally-with-the-provider-double)):
 
 1. Connect a few of the simulator's nine mailboxes under **Mailboxes** and import the synthetic leads the simulator prints, or any file with reserved example domains.
 2. Put some of them on a list under **Leads**.
 3. Under **Campaigns**, create a draft, choose the list, choose two or three mailboxes, write the messages with `{{first_name}}`, choose two follow-ups and a start date.
 4. On **Checks and approval**, record permission evidence, open a person's drafts, acknowledge any warnings and approve. Edit the template and watch the approval stop counting.
 5. Switch to batch or campaign approval under **Name and purpose** and try **Approvals**.
-6. Run the simulation. The mailboxes are labelled simulated and nothing is sent.
+6. Open the campaign's **Sending** page to see readiness. With `OUTBOUND_SENDING` off, nothing can be launched; [docs/sending.md](sending.md#trying-it-locally) covers launching against the test double.
